@@ -565,7 +565,12 @@ def synchronize(index_path: Path, base: Path, *, apply: bool, publish: bool,
         skipped_installations = sorted(set(accounts) - configured - {owner})
         client.authorize(writable_repositories(index), owner)
         for org in sorted(configured):
-            membership = client.get(f'orgs/{org}/memberships/{owner}')
+            try:
+                membership = client.get(f'orgs/{org}/memberships/{owner}')
+            except SyncError as exc:
+                if exc.code == 'github_read_failed':  # e.g. 404: the owner is no longer a member.
+                    raise SyncError('organization_access_changed', owner=org) from exc
+                raise
             if membership.get('role') != 'admin' or membership.get('state') != 'active':
                 raise SyncError('organization_access_changed', owner=org)
         owned = set(configured)

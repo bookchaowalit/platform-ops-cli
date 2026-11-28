@@ -52,8 +52,13 @@ def render_units(index: Path, checkouts: Path) -> dict[str, str]:
     return {SERVICE: service, TIMER: timer}
 
 
+# The service units carry no GitHub App variables, so the service always uses the gh login (PAT).
+# The readiness check must test that same credential, never App variables exported in this shell.
+SERVICE_UNSET = ('GITHUB_APP_ID', 'GITHUB_APP_PRIVATE_KEY')
+
+
 def _run(args: list[str], *, timeout: int = 60) -> subprocess.CompletedProcess:
-    env = os.environ.copy()
+    env = {key: value for key, value in os.environ.items() if key not in SERVICE_UNSET}
     runtime = Path('/run/user') / str(os.getuid())
     if not env.get('XDG_RUNTIME_DIR') and runtime.is_dir():
         env['XDG_RUNTIME_DIR'] = str(runtime)

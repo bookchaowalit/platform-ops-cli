@@ -90,6 +90,19 @@ class HubTimerTest(unittest.TestCase):
             self.installer._run(['systemd-analyze', '--user', 'verify', '/tmp/example.service'])
         self.assertEqual(captured.get('env', {}).get('XDG_RUNTIME_DIR'), '/run/user/' + str(os.getuid()))
 
+    def test_readiness_check_uses_the_service_credential_not_shell_app_variables(self):
+        captured = {}
+        def external(args, **kwargs):
+            captured.update(kwargs)
+            return subprocess.CompletedProcess(args, 0, '', '')
+        with patch.dict(os.environ, {'GITHUB_APP_ID': '1', 'GITHUB_APP_PRIVATE_KEY': 'shell-only'}), \
+             patch.object(self.installer.subprocess, 'run', side_effect=external):
+            self.installer._run(['true'])
+        self.assertNotIn('GITHUB_APP_ID', captured['env'])
+        self.assertNotIn('GITHUB_APP_PRIVATE_KEY', captured['env'])
+        units = self.installer.render_units(Path('/tmp/index.json'), Path('/tmp'))
+        self.assertNotIn('GITHUB_APP', ''.join(units.values()))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -88,7 +88,9 @@ jobs:
           print()
           for row in report.get('results', []):
               print(f"- {row['repository']}: {row['status']}" + why(row))
-          for row in report.get('skipped_installations', []):
-              print(f"- App installation {row['account']}: {row['status']}" + why(row))
+          # Public log: count only; the account names stay in the unpublished report.
+          skipped = len(report.get('skipped_installations', []))
+          if skipped:
+              print(f"- skipped App installations on unregistered accounts: {skipped}")
           EOF
           exit "$code"

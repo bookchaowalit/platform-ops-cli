@@ -523,6 +523,17 @@ class RegistrySyncTest(unittest.TestCase):
                 self.m.synchronize(index, self.base, apply=False, publish=False,
                                    client=self.app_client(provider, installations, memberships), today='2026-10-15')
             self.assertEqual((error.exception.code, error.exception.owner), (code, owner))
+        # A missing membership (GitHub answers 404) names the organization.
+        client = self.app_client(provider, [user, org], {})
+        original_get = client.get
+        def get(endpoint, owner=None):
+            if endpoint == 'orgs/test-org/memberships/test':
+                raise self.m.SyncError('github_read_failed')
+            return original_get(endpoint, owner)
+        client.get = get
+        with self.assertRaises(self.m.SyncError) as error:
+            self.m.synchronize(index, self.base, apply=False, publish=False, client=client, today='2026-10-15')
+        self.assertEqual((error.exception.code, error.exception.owner), ('organization_access_changed', 'test-org'))
         # An outsider's owner-prefixed organization cannot stop the run.
         squatter = {'account': {'login': 'test-new', 'type': 'Organization'}, 'repository_selection': 'selected'}
         report = self.m.synchronize(index, self.base, apply=False, publish=False,

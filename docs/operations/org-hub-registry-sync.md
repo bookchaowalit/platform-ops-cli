@@ -111,7 +111,10 @@ All repositories (`github_app_not_installed`, `github_app_installation_not_all_r
 (3) `GET /orgs/<org>/memberships/bookchaowalit` ต้องได้ `role: admin` และ `state: active`
 ทุก Org ไม่เช่นนั้นล้มแบบ fail closed ด้วย `organization_access_changed` installation บนบัญชีที่ไม่อยู่
 ในทะเบียน (เช่นคนนอกสร้าง Org ชื่อ `bookchaowalit-*` แล้วติดตั้ง App) จะถูกข้ามและแสดงใน
-`skipped_installations` (`unregistered_installation`) โดยไม่หยุด run และไม่มีการขอ token ให้บัญชีนั้น
+`skipped_installations` (`unregistered_installation`) ของรายงานภายใน โดยไม่หยุด run และไม่มีการขอ
+token ให้บัญชีนั้น summary ของ workflow (public) แสดงเพียงจำนวนที่ข้าม ไม่แสดงชื่อบัญชี
+ถ้าตรวจ membership ไม่ได้ (เช่น GitHub ตอบ 404 เพราะเจ้าของไม่ได้เป็นสมาชิกแล้ว) จะได้
+`organization_access_changed` พร้อมชื่อ Org
 ความต่างจาก PAT: App mode ไม่แจ้ง `unregistered_owned_organizations` เมื่อมี Org ใหม่ที่เจ้าของเป็น
 admin แต่ยังไม่ลงทะเบียนและยังไม่ติดตั้ง App ให้เพิ่ม Org ใหม่ลงทะเบียนและติดตั้ง App เอง
 Code ของ App ที่ล้มจะมี `http_status` และ `owner` ในรายงาน ไม่มี key, JWT หรือ token
@@ -140,6 +143,8 @@ infisical run --projectId "$INFISICAL_PROJECT_ID" --env dev --path /github --sil
 ```
 
 การรันในเครื่องด้วย `task hubs:sync` ใช้ gh ที่ล็อกอินอยู่ (PAT mode) เว้นแต่ export ตัวแปร App ทั้งสองไว้
+ส่วน timer ในเครื่อง (`task hubs:timer`) ใช้ gh login เสมอ เพราะ unit ไม่มีตัวแปร App installer จึงตรวจ
+ความพร้อมโดยตัด `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` ออกจาก environment ให้ตรงกับ service
 
 Log ของ run แสดงเฉพาะสถานะต่อ target (`unchanged`, `updated` หรือ `blocked` พร้อม code)
 และ job ล้มเมื่อมี target ที่ blocked ซึ่ง GitHub แจ้งเจ้าของทางอีเมล รายงานเต็ม
