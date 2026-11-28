@@ -85,6 +85,12 @@ class ParseTest(unittest.TestCase):
         gaps = {g["id"]: g["status"] for g in report.parse_doc(STANDARD.replace("| todo | owner | x |", "| waiting | owner | x |"), TODAY)["gaps"]}
         self.assertEqual(gaps, {"G1": "done", "G2": "todo", "G3": "todo", "G4": "decide"})
 
+    def test_reviewed_line_only_counts_in_header(self):
+        body = STANDARD.replace("Last reviewed: 2026-11-20 · commit `abc1234`\n", "")
+        doc = report.parse_doc(body + "\n```text\nLast reviewed: 2026-11-20 · commit `abc1234`\n```\n", TODAY)
+        self.assertIn("no Last reviewed line", doc["problems"])
+        self.assertFalse(doc["standard"])
+
     def test_legacy_file_is_not_standard(self):
         doc = report.parse_doc(LEGACY, TODAY)
         self.assertFalse(doc["standard"])

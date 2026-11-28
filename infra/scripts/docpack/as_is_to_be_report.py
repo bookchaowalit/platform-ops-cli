@@ -38,6 +38,7 @@ STALE_DAYS = 30
 # Problems that make the Gap table itself unreadable; the bar judges only these.
 TABLE_PROBLEMS = ("Gap ", "no Gap", "duplicate Gap", "G0 ", "no To-Be and no decide gap")
 
+FENCED_RE = re.compile(r"^(```|~~~).*?^\1", re.M | re.S)
 REVIEWED_RE = re.compile(r"^Last reviewed:\s*(\d{4}-\d{2}-\d{2})(?:.*?commit\s+`([0-9a-f]{6,40})`)?", re.M)
 MERMAID_RE = re.compile(r"```mermaid\s*\n(.*?)```", re.S)
 
@@ -198,7 +199,10 @@ def parse_doc(text: str, today: dt.date) -> dict:
                 to_be_note = section_text(body)
         elif low == "gap" and gaps is None:
             gaps = parse_gaps(body)
-    reviewed = REVIEWED_RE.search(text)
+    # The contract puts the line in the header, before the first section: a sample line in a code
+    # fence further down must not count as the file's own review.
+    header = re.split(r"^## ", text, maxsplit=1, flags=re.M)[0]
+    reviewed = REVIEWED_RE.search(FENCED_RE.sub("", header))
     reviewed_on = reviewed.group(1) if reviewed else None
     problems = []
     bad = [g for g in gaps or [] if g["status"] == "malformed"]
