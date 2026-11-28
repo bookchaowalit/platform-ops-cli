@@ -68,4 +68,4 @@ Sources: ตามตารางด้านบน, `docs/superpowers/specs/202
 ## Open questions
 
 - จะย้าย Book Dev builder เข้า OS sandbox (เช่น bubblewrap) ตามที่ doc แนะนำหรือไม่
-- เมื่อไรจะ mint PAT แบบ `repo` + `read:org` เพื่อแทน `ORG_HUB_SYNC_TOKEN` ตัวปัจจุบัน
+- เมื่อไรจะสร้าง GitHub App และตั้ง `GH_APP_ID` / `GH_APP_PRIVATE_KEY` เพื่อแทน `ORG_HUB_SYNC_TOKEN` (workflow รองรับตั้งแต่ 2026-11-28: token ต่อ owner, contents:write เฉพาะ hub)

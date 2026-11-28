@@ -3,8 +3,14 @@
 
 Preview is read-only. --check exits 1 on drift; --apply writes and commits scoped
 projections; --apply --publish also pushes. --clone-missing clones hubs that have no
-checkout yet (hosted runs start empty). Blockers exit 2. No credentials or project
-contents are copied into reports or the umbrella index.
+checkout yet (hosted runs start empty); --clone-umbrella REPO clones the umbrella too.
+Blockers exit 2. No credentials or project contents are copied into reports or the umbrella index.
+
+Credentials: with GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY set, every owner gets its own GitHub App
+installation tokens (a metadata:read token for listings and a contents:write token limited to that
+owner's hub repositories for refs, clones, fetches and pushes); Git receives them as per-owner
+http.extraheader entries in the child environment only. Without them the ambient GitHub CLI login
+(GH_TOKEN, the classic PAT) is used exactly as before.
 """
 from __future__ import annotations
 
@@ -20,9 +26,13 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import subprocess
+import sys
 import tempfile
 from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'utils'))
+from github_app import GitHubApp, GitHubAppError, git_auth_env  # noqa: E402
 
 
 SCHEMA = 'bookchaowalit.org-hub-sync.v1'
@@ -34,16 +44,37 @@ INDEX_SCHEMA = 'bookchaowalit.empire-hubs.v1'
 CLONE_URL = 'https://github.com/{}.git'
 
 
+READ_PERMISSIONS = {'metadata': 'read'}
+WRITE_PERMISSIONS = {'contents': 'write', 'metadata': 'read'}
+# Per-owner Git credentials (GIT_CONFIG_* extraheader entries) in App mode; empty in PAT mode.
+GIT_ENV: dict[str, str] = {}
+
+
 class SyncError(RuntimeError):
-    def __init__(self, code: str):
-        self.code = code
+    def __init__(self, code: str, *, status: int | None = None, owner: str | None = None):
+        self.code, self.status, self.owner = code, status, owner
         super().__init__(code)
 
 
-def _command(args: list[str], code: str = 'command_failed') -> str:
+def _blocked(exc: BaseException, fallback: str) -> dict:
+    """Report fields for a failure: the code plus, for App errors, the HTTP status and owner."""
+    if not isinstance(exc, SyncError):
+        return {'code': fallback}
+    row = {'code': exc.code}
+    if exc.status is not None:
+        row['http_status'] = exc.status
+    if exc.owner:
+        row['owner'] = exc.owner
+    return row
+
+
+def _command(args: list[str], code: str = 'command_failed', env: dict[str, str] | None = None) -> str:
+    # Child processes get tokens only through env; the App private key never leaves this process.
+    child = {key: value for key, value in os.environ.items() if key != 'GITHUB_APP_PRIVATE_KEY'}
     try:
         proc = subprocess.run(args, capture_output=True, text=True, timeout=60,
-                              env={**os.environ, 'GIT_TERMINAL_PROMPT': '0', 'GH_PROMPT_DISABLED': '1'})
+                              env={**child, 'GIT_TERMINAL_PROMPT': '0', 'GH_PROMPT_DISABLED': '1',
+                                   **(env or {})})
     except (OSError, subprocess.SubprocessError) as exc:
         raise SyncError(code) from exc
     if proc.returncode:
@@ -52,27 +83,100 @@ def _command(args: list[str], code: str = 'command_failed') -> str:
 
 
 def _git(root: Path, *args: str) -> str:
-    return _command(['git', '-C', str(root), *args], 'git_command_failed')
+    return _command(['git', '-C', str(root), *args], 'git_command_failed', GIT_ENV)
+
+
+def _app_error(exc: GitHubAppError) -> SyncError:
+    return SyncError(exc.code, status=exc.status, owner=exc.owner)
 
 
 class GitHub:
-    def get(self, endpoint: str) -> dict:
+    """GitHub CLI reads; with an App, each call carries the token of the owner it addresses."""
+
+    def __init__(self, app: GitHubApp | None = None):
+        self.app = app
+        self.writable: dict[str, list[str]] = {}
+
+    def _token(self, owner: str, write: bool) -> str:
         try:
-            result = json.loads(_command(['gh', 'api', endpoint], 'github_read_failed'))
+            if write:
+                return self.app.token(owner, WRITE_PERMISSIONS, self.writable[owner])
+            return self.app.token(owner, READ_PERMISSIONS)
+        except GitHubAppError as exc:
+            raise _app_error(exc) from None
+
+    def _env(self, endpoint: str, owner: str | None) -> dict[str, str] | None:
+        if self.app is None:
+            return None
+        parts = endpoint.split('?', 1)[0].split('/')
+        repository = '/'.join(parts[1:3]) if parts[0] == 'repos' and len(parts) >= 3 else None
+        owner = owner or (parts[1] if parts[0] in {'repos', 'orgs'} and len(parts) >= 2 else None)
+        if not owner:
+            raise SyncError('github_app_unrouted_endpoint')
+        return {'GH_TOKEN': self._token(owner, repository in self.writable.get(owner, ()))}
+
+    def authorize(self, writable: dict[str, list[str]]) -> None:
+        """App mode: mint each owner's write token and hand Git a per-owner header."""
+        if self.app is None:
+            return
+        self.writable = {owner: sorted(names) for owner, names in writable.items()}
+        tokens = {owner: self._token(owner, True) for owner in self.writable}
+        GIT_ENV.clear()
+        GIT_ENV.update(git_auth_env(tokens))
+
+    def installed_accounts(self) -> dict[str, dict]:
+        """App mode: login -> {'type', 'repository_selection'} for every installation."""
+        try:
+            rows = self.app.installations()
+        except GitHubAppError as exc:
+            raise _app_error(exc) from None
+        result = {}
+        for row in rows:
+            account = row.get('account') if isinstance(row.get('account'), dict) else {}
+            if isinstance(account.get('login'), str):
+                result[account['login']] = {'type': account.get('type'),
+                                            'repository_selection': row.get('repository_selection')}
+        return result
+
+    def get(self, endpoint: str, owner: str | None = None) -> dict:
+        try:
+            result = json.loads(_command(['gh', 'api', endpoint], 'github_read_failed', self._env(endpoint, owner)))
         except ValueError as exc:
             raise SyncError('invalid_github_json') from exc
         if not isinstance(result, dict):
             raise SyncError('invalid_github_json')
         return result
 
-    def pages(self, endpoint: str) -> list[dict]:
+    def pages(self, endpoint: str, owner: str | None = None, key: str | None = None) -> list[dict]:
+        """All items of a paginated list; key names the list inside object pages."""
         try:
-            pages = json.loads(_command(['gh', 'api', '--paginate', '--slurp', endpoint], 'github_read_failed'))
+            pages = json.loads(_command(['gh', 'api', '--paginate', '--slurp', endpoint], 'github_read_failed',
+                                        self._env(endpoint, owner)))
         except ValueError as exc:
             raise SyncError('invalid_github_json') from exc
+        if key is not None and isinstance(pages, list) and all(isinstance(page, dict) for page in pages):
+            pages = [page.get(key) for page in pages]
         if not isinstance(pages, list) or any(not isinstance(page, list) for page in pages):
             raise SyncError('invalid_github_pagination')
         return [item for page in pages for item in page]
+
+
+def make_client() -> GitHub:
+    """The App client when GITHUB_APP_ID and GITHUB_APP_PRIVATE_KEY are set, else the PAT client."""
+    try:
+        return GitHub(GitHubApp.from_env())
+    except GitHubAppError as exc:
+        raise _app_error(exc) from None
+
+
+def writable_repositories(index: dict) -> dict[str, list[str]]:
+    """The repositories the sync writes, by owner: the umbrella, synced hubs."""
+    umbrella = index['repository']
+    owner = umbrella.split('/')[0]
+    result = {owner: [umbrella] + ([index['personal_hub']['repository']] if 'sync' in index['personal_hub'] else [])}
+    for row in index['organizations']:
+        result.setdefault(row['organization'], []).append(row['repository'])
+    return result
 
 
 def _name(value: object) -> str:
@@ -309,7 +413,7 @@ def clone_checkout(root: Path, repository: str, branch: str) -> None:
     if root.exists() or root.is_symlink():
         return
     _command(['git', 'clone', '--quiet', '--single-branch', '--branch', branch, '--',
-              CLONE_URL.format(repository), str(root)], 'git_clone_failed')
+              CLONE_URL.format(repository), str(root)], 'git_clone_failed', GIT_ENV)
 
 
 def _atomic(path: Path, content: bytes) -> None:
@@ -387,7 +491,8 @@ def _revision(client: GitHub, repository: str, branch: str) -> str:
 
 def synchronize(index_path: Path, base: Path, *, apply: bool, publish: bool,
                 client: GitHub | None = None, today: str | None = None, clone: bool = False) -> dict:
-    client = client or GitHub()
+    client = client or make_client()
+    app_mode = getattr(client, 'app', None) is not None
     today = today or datetime.now(ZoneInfo('Asia/Bangkok')).date().isoformat()
     index_path, base = index_path.resolve(), base.resolve()
     root = index_path.parent.parent
@@ -397,6 +502,8 @@ def synchronize(index_path: Path, base: Path, *, apply: bool, publish: bool,
     _safe_file(root, root / 'README.md')
     index = _json(index_path)
     validate_index(index, base)
+    if app_mode:
+        client.authorize(writable_repositories(index))
     umbrella = index['repository']
     root_meta = _metadata(client, {'repository': umbrella})
     if root_meta['visibility'] != 'private':
@@ -409,14 +516,27 @@ def synchronize(index_path: Path, base: Path, *, apply: bool, publish: bool,
     validate_index(index, base)
     if index['repository'] != umbrella:
         raise SyncError('hub_identity_changed')
-    if client.get('user').get('login') != umbrella.split('/')[0]:
-        raise SyncError('unexpected_github_account')
-    memberships = client.pages('user/memberships/orgs?per_page=100')
     owner = umbrella.split('/')[0]
-    owned = {m['organization']['login'] for m in memberships
-             if m.get('state') == 'active' and m.get('role') == 'admin'
-             and m.get('organization', {}).get('login', '').startswith(owner + '-')}
     configured = {row['organization'] for row in index['organizations']}
+    if app_mode:
+        client.authorize(writable_repositories(index))  # The fast-forward may have changed the hubs.
+        # Installations stand in for /user and admin memberships: the App must sit on the personal
+        # account and on exactly the registered owner-prefixed organizations, with all repositories.
+        accounts = client.installed_accounts()
+        if accounts.get(owner, {}).get('type') != 'User':
+            raise SyncError('github_app_not_installed', owner=owner)
+        owned = {login for login, row in accounts.items()
+                 if row.get('type') == 'Organization' and login.startswith(owner + '-')}
+        for login in {owner} | (configured & owned):
+            if accounts[login].get('repository_selection') != 'all':
+                raise SyncError('github_app_installation_not_all_repositories', owner=login)
+    else:
+        if client.get('user').get('login') != owner:
+            raise SyncError('unexpected_github_account')
+        memberships = client.pages('user/memberships/orgs?per_page=100')
+        owned = {m['organization']['login'] for m in memberships
+                 if m.get('state') == 'active' and m.get('role') == 'admin'
+                 and m.get('organization', {}).get('login', '').startswith(owner + '-')}
     if configured - owned:
         raise SyncError('organization_access_changed')
     if owned - configured:
@@ -437,9 +557,11 @@ def synchronize(index_path: Path, base: Path, *, apply: bool, publish: bool,
         snapshots = list(pool.map(fetch, index['organizations']))
     hubs = [(entry, ORGANIZATION_SCOPE, *snapshot) for entry, snapshot in zip(index['organizations'], snapshots)]
     if 'sync' in personal:
-        # /user/repos also covers private repos; affiliation=owner can still include
-        # repos of other owners in edge cases, so keep only the personal account's own.
-        rows = [row for row in client.pages('user/repos?per_page=100&affiliation=owner')
+        # /user/repos (PAT) and /installation/repositories (App, all repositories) cover private
+        # repos; either can include repos of other owners in edge cases, so keep only the account's own.
+        listing = (client.pages('installation/repositories?per_page=100', owner=owner, key='repositories')
+                   if app_mode else client.pages('user/repos?per_page=100&affiliation=owner'))
+        rows = [row for row in listing
                 if isinstance(row, dict) and isinstance(row.get('owner'), dict)
                 and row['owner'].get('login') == owner]
         normalize_repositories(owner, personal['repository'], rows)
@@ -476,7 +598,7 @@ def synchronize(index_path: Path, base: Path, *, apply: bool, publish: bool,
                              str(readme_path.relative_to(hub_root)): readme}))
         except (SyncError, OSError) as exc:
             results.append({'repository': entry['repository'], 'status': 'blocked',
-                            'code': exc.code if isinstance(exc, SyncError) else 'projection_file_unavailable'})
+                            **_blocked(exc, 'projection_file_unavailable')})
     for name, path, meta, revision, contents in targets:
         try:
             changed = [file for file, text in contents.items() if not (path / file).is_file() or (path / file).read_text() != text]
@@ -488,7 +610,7 @@ def synchronize(index_path: Path, base: Path, *, apply: bool, publish: bool,
             results.append({'repository': name, **result})
         except (SyncError, OSError) as exc:
             results.append({'repository': name, 'status': 'blocked',
-                            'code': exc.code if isinstance(exc, SyncError) else 'projection_write_failed'})
+                            **_blocked(exc, 'projection_write_failed')})
     blocked = sum(row['status'] == 'blocked' for row in results)
     changed = sum(row['status'] in {'drift', 'updated'} for row in results)
     return {'schema': SCHEMA, 'status': 'blocked' if blocked else ('updated' if apply else 'drift') if changed else 'unchanged',
@@ -496,6 +618,21 @@ def synchronize(index_path: Path, base: Path, *, apply: bool, publish: bool,
             'references_verified': len(snapshots) + 1,
             'inventory_records': sum(len(rows) - 1 for *_, rows in hubs),
             'changed_targets': changed, 'blocked_targets': blocked, 'results': results}
+
+
+def clone_umbrella(client: GitHub, umbrella: str, root: Path, index_path: Path) -> None:
+    """Hosted runs start empty: clone the umbrella that holds the index (default branch)."""
+    if index_path.resolve() != root / 'registry/hubs.json':
+        raise SyncError('invalid_index_path')
+    if root.exists() or root.is_symlink():
+        return
+    if getattr(client, 'app', None) is not None:
+        client.authorize({umbrella.split('/')[0]: [umbrella]})
+    meta = _metadata(client, {'repository': umbrella})
+    if meta['visibility'] != 'private':
+        raise SyncError('umbrella_must_be_private')
+    root.parent.mkdir(parents=True, exist_ok=True)
+    clone_checkout(root, umbrella, meta['default_branch'])
 
 
 @contextmanager
@@ -526,19 +663,24 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--apply', action='store_true')
     parser.add_argument('--publish', action='store_true')
     parser.add_argument('--clone-missing', action='store_true')
+    parser.add_argument('--clone-umbrella', metavar='OWNER/REPO',
+                        help='clone this umbrella into the folder that holds --index when it is missing')
     args = parser.parse_args(argv)
     if (args.publish and not args.apply) or (args.check and args.apply):
         parser.error('--publish requires --apply; --check and --apply are mutually exclusive')
     root = args.index.resolve().parent.parent
     try:
+        client = make_client()
+        if args.clone_umbrella:
+            clone_umbrella(client, _name(args.clone_umbrella), root, args.index)
         if args.apply:
             with _writer_lock(root):
                 try:
                     report = synchronize(args.index, args.checkouts_root, apply=True, publish=args.publish,
-                                         clone=args.clone_missing)
+                                         client=client, clone=args.clone_missing)
                 except (SyncError, OSError, ValueError, KeyError, TypeError) as exc:
                     report = {'schema': SCHEMA, 'status': 'blocked', 'blocked_targets': 1,
-                              'code': exc.code if isinstance(exc, SyncError) else 'invalid_input_or_environment'}
+                              **_blocked(exc, 'invalid_input_or_environment')}
                 report['checked_at'] = datetime.now(ZoneInfo('Asia/Bangkok')).isoformat()
                 target = root / '.runtime/org-hub-sync.json'
                 if target.is_symlink():
@@ -546,12 +688,12 @@ def main(argv: list[str] | None = None) -> int:
                 _atomic(target, json_text(report).encode())
         else:
             report = synchronize(args.index, args.checkouts_root, apply=False, publish=False,
-                                 clone=args.clone_missing)
+                                 client=client, clone=args.clone_missing)
         print(json.dumps(report, ensure_ascii=False))
         return 2 if report['blocked_targets'] else 1 if args.check and report['changed_targets'] else 0
     except (SyncError, OSError, ValueError, KeyError, TypeError) as exc:
         print(json.dumps({'schema': SCHEMA, 'status': 'blocked', 'blocked_targets': 1,
-                          'code': exc.code if isinstance(exc, SyncError) else 'invalid_input_or_environment'}))
+                          **_blocked(exc, 'invalid_input_or_environment')}))
         return 2
 
 

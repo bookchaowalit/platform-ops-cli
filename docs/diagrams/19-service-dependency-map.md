@@ -70,7 +70,7 @@ flowchart LR
 | Automation token ของ caller | `no token for automation ...` |
 | `LINEAR_API_KEY` | Book Dev cycle `not_configured` (สถานะปัจจุบันตาม ops record) |
 | `RAILWAY_TOKEN` / `CI_FAILOVER_GH_TOKEN` | failover พิมพ์ warning แล้วจบ 0 |
-| `ORG_HUB_SYNC_TOKEN` | job ล้มทันที (`::error::`) |
+| `GH_APP_ID` + `GH_APP_PRIVATE_KEY` (หรือ `ORG_HUB_SYNC_TOKEN` สำรอง) | ไม่มีทั้งคู่หรือตั้ง App ไว้ตัวเดียว: job ล้มทันที (`::error::`) |
 | platform-jobs-worker | org hub sync ไม่ถูกเรียก (ไม่มี `schedule` สำรองแล้ว) ต้อง `gh workflow run` เอง |
 | Sibling checkouts | tests / guards SKIP (partial) |
 | knowledge-api | diary เก็บเฉพาะ local พร้อม warning |

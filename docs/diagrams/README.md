@@ -47,7 +47,7 @@ repo นี้ (README เรียก `ops-toolkit`) เป็น **monorepo �
 - `docs/operations/org-hub-registry-sync.md` ยังเขียนว่า workflow ใช้ cron `0 2 * * *` ขณะที่ `5fdb2d9` เปลี่ยนเป็น dispatch จาก platform-jobs-worker (ดู 15)
 - `ci-runner-failover.yml` cron ทุก 10 นาที มี scheduled run เพียง 1 ครั้งในวันแรก และ no-op จนกว่าเจ้าของจะตั้ง `RAILWAY_TOKEN` (ดู 15, 20)
 - `main` ไม่มี branch protection: 5 / 53 push runs ล้มบน `main` โดย scheduled jobs ใช้ `main` ทันที (ดู 18, 22)
-- `ORG_HUB_SYNC_TOKEN` ยังเป็น classic PAT สิทธิ์กว้าง (ดู 13)
+- `ORG_HUB_SYNC_TOKEN` ยังเป็น classic PAT สิทธิ์กว้าง จนกว่าจะตั้ง GitHub App (`GH_APP_ID`, `GH_APP_PRIVATE_KEY`; 2026-11-28 workflow รองรับแล้ว, ดู 13 และ docs/operations/org-hub-registry-sync.md)
 - Diary upload: ถ้าได้ 409 ครบ 3 ครั้ง loop จบเงียบ ๆ โดยไม่มี warning (ดู 10)
 - Central ADR-0001 (architecture-docs) ยังเขียน "never the local machine" ขัดกับ local-primary 2026-11-03 (ดู ADR-0004)
 

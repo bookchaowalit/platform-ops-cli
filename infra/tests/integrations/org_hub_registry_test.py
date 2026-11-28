@@ -442,6 +442,94 @@ class RegistrySyncTest(unittest.TestCase):
         self.assertEqual(report['code'], 'github_read_failed')
         self.assertNotEqual(report['checked_at'], 'yesterday')
 
+    def app_client(self, provider, installations=None):
+        """A GitHub client in App mode whose reads come from the fixture provider."""
+        m = self.m
+        self.addCleanup(m.GIT_ENV.clear)
+        installations = installations if installations is not None else [
+            {'account': {'login': 'test', 'type': 'User'}, 'repository_selection': 'all'},
+            {'account': {'login': 'test-org', 'type': 'Organization'}, 'repository_selection': 'all'},
+            {'account': {'login': 'someone-else', 'type': 'Organization'}, 'repository_selection': 'all'}]
+
+        class FakeApp:
+            minted = []
+            def token(self, owner, permissions, repositories=None):
+                self.minted.append((owner, dict(permissions), repositories))
+                return f"tok-{owner}-{'write' if 'contents' in permissions else 'read'}"
+            def installations(self):
+                return installations
+
+        class AppClient(m.GitHub):
+            seen = []
+            def get(self, endpoint, owner=None):
+                self.seen.append((endpoint, self._env(endpoint, owner)['GH_TOKEN']))
+                return provider.get(endpoint)
+            def pages(self, endpoint, owner=None, key=None):
+                self.seen.append((endpoint, self._env(endpoint, owner)['GH_TOKEN']))
+                if endpoint == 'installation/repositories?per_page=100':
+                    assert owner == 'test' and key == 'repositories'
+                    return [record('test/solo'), record('test/old', archived=True), record('someone-else/x')]
+                return provider.pages(endpoint)
+        return AppClient(FakeApp())
+
+    def test_app_mode_routes_per_owner_tokens_without_user_endpoints(self):
+        sync = {'inventory_path': 'repository-catalog/registries/repositories.json', 'readme_path': 'README.md'}
+        roots, provider = self.graph(personal_sync=sync)
+        client = self.app_client(provider)
+        report = self.m.synchronize(roots['test/empire'] / 'registry/hubs.json', self.base, apply=False,
+                                    publish=False, client=client, today='2026-10-15')
+        self.assertEqual(report['blocked_targets'], 0, report)
+        seen = dict(client.seen)
+        self.assertFalse([e for e in seen if e.startswith('user')])
+        self.assertEqual(seen['installation/repositories?per_page=100'], 'tok-test-read')
+        self.assertEqual(seen['orgs/test-org/repos?per_page=100&type=all'], 'tok-test-org-read')
+        self.assertEqual(seen['repos/test-org/test-hub/git/ref/heads/main'], 'tok-test-org-write')
+        self.assertEqual(seen['repos/test/empire/git/ref/heads/main'], 'tok-test-write')
+        writes = {(o, tuple(r)) for o, p, r in client.app.minted if r}
+        self.assertEqual(writes, {('test', ('test/empire', 'test/solo')), ('test-org', ('test-org/test-hub',))})
+        self.assertTrue(all(p in ({'metadata': 'read'}, {'contents': 'write', 'metadata': 'read'})
+                            for _, p, _ in client.app.minted))
+        keys = {v for k, v in self.m.GIT_ENV.items() if k.startswith('GIT_CONFIG_KEY_')}
+        self.assertEqual(keys, {'http.https://github.com/test/.extraheader',
+                                'http.https://github.com/test-org/.extraheader'})
+
+    def test_app_mode_installations_replace_membership_checks(self):
+        roots, provider = self.graph()
+        index = roots['test/empire'] / 'registry/hubs.json'
+        user = {'account': {'login': 'test', 'type': 'User'}, 'repository_selection': 'all'}
+        org = {'account': {'login': 'test-org', 'type': 'Organization'}, 'repository_selection': 'all'}
+        cases = [([org], 'github_app_not_installed'), ([user], 'organization_access_changed'),
+                 ([user, {**org, 'repository_selection': 'selected'}], 'github_app_installation_not_all_repositories'),
+                 ([user, org, {'account': {'login': 'test-new', 'type': 'Organization'}}], 'unregistered_owned_organizations')]
+        for installations, code in cases:
+            with self.subTest(code=code), self.assertRaises(self.m.SyncError) as error:
+                self.m.synchronize(index, self.base, apply=False, publish=False,
+                                   client=self.app_client(provider, installations), today='2026-10-15')
+            self.assertEqual(error.exception.code, code)
+
+    def test_clone_umbrella_uses_only_an_umbrella_scoped_write_token(self):
+        _, provider = self.graph()
+        client = self.app_client(provider)
+        root = self.base / 'fresh' / 'empire'
+        with patch.object(self.m, 'clone_checkout') as clone:
+            self.m.clone_umbrella(client, 'test/empire', root, root / 'registry/hubs.json')
+        clone.assert_called_once_with(root, 'test/empire', 'main')
+        self.assertEqual(client.writable, {'test': ['test/empire']})
+        self.assertEqual(client.seen, [('repos/test/empire', 'tok-test-write')])
+        with self.assertRaises(self.m.SyncError) as error:
+            self.m.clone_umbrella(client, 'test/empire', root, root / 'hubs.json')
+        self.assertEqual(error.exception.code, 'invalid_index_path')
+
+    def test_without_app_variables_the_pat_client_is_used(self):
+        with patch.dict('os.environ', {'GITHUB_APP_ID': '', 'GITHUB_APP_PRIVATE_KEY': ''}):
+            self.assertIsNone(self.m.make_client().app)
+        with patch.dict('os.environ', {'GITHUB_APP_ID': '1', 'GITHUB_APP_PRIVATE_KEY': 'not-a-key'}), \
+                self.assertRaises(self.m.SyncError) as error:
+            self.m.make_client()
+        self.assertEqual(error.exception.code, 'github_app_key_invalid')
+        self.assertEqual(self.m._blocked(self.m.SyncError('github_app_token_failed', status=403, owner='o'), 'x'),
+                         {'code': 'github_app_token_failed', 'http_status': 403, 'owner': 'o'})
+
     def test_lock_contender_never_overwrites_active_writer_report(self):
         roots, _ = self.graph()
         root = roots['test/empire']

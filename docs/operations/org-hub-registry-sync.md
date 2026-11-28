@@ -27,7 +27,8 @@ Umbrella เก็บเฉพาะ hub metadata และตำแหน่ง
 `organizations[].sync.inventory_path` และ `organizations[].sync.readme_path`
 
 `personal_hub.sync` เป็น block ที่ไม่บังคับ ใช้กฎ path และ symlink เดียวกับ Org
-ถ้ามี worker จะอ่าน `/user/repos?affiliation=owner` แล้วเก็บเฉพาะ repo ที่
+ถ้ามี worker จะอ่าน `/user/repos?affiliation=owner` (PAT) หรือ `/installation/repositories`
+ของ installation บนบัญชีส่วนตัว (GitHub App) แล้วเก็บเฉพาะ repo ที่
 `owner.login` ตรงกับเจ้าของ personal hub (`bookchaowalit/personal-hub`)
 ทะเบียนใช้ schema เดียวกับ Org โดย field `organization` เก็บชื่อบัญชีส่วนตัว และ
 `inventory_scope` ระบุว่าเป็น repo ของบัญชีส่วนตัว ส่วน repo ของ Org อยู่ใน hub ของ
@@ -58,21 +59,74 @@ gh workflow run org-hub-sync.yml --repo bookchaowalit/platform-ops-cli
 gh run list --workflow org-hub-sync.yml --repo bookchaowalit/platform-ops-cli --limit 5
 ```
 
-แต่ละ run เริ่มจากเครื่องว่าง: clone `bookchaowalit-empire` เข้า `$RUNNER_TEMP/hubs`
-แล้วรัน worker ด้วย `--clone-missing --apply --publish` worker จะ clone hub ที่ยังไม่มี
+แต่ละ run เริ่มจากเครื่องว่าง: worker clone `bookchaowalit-empire` เข้า `$RUNNER_TEMP/hubs`
+เอง (`--clone-umbrella bookchaowalit/bookchaowalit-empire`) แล้วรันด้วย
+`--clone-missing --apply --publish` worker จะ clone hub ที่ยังไม่มี
 checkout (default branch, single branch) ก่อนตรวจตามกฎเดิมทุกข้อ ไม่แตะ checkout ที่มีอยู่แล้ว
 
-Credential คือ environment secret `ORG_HUB_SYNC_TOKEN` ใน environment `org-hub-sync`
-(อนุญาตเฉพาะ branch `main`) ตั้งจาก Infisical `/github` ด้วย stdin โดยไม่พิมพ์ค่า
-ต้องเป็น classic token ของบัญชีเจ้าของ (worker ตรวจ `/user` ว่าเป็น `bookchaowalit`)
-ที่มี `repo` และ `read:org` เพราะ fine-grained token ครอบได้ owner เดียว ส่วน Org
-อื่นที่บัญชีเป็นสมาชิก เช่น Happy-Teeth อยู่นอกทะเบียนและ worker ไม่แตะ
+### Credential: GitHub App (แนะนำ) หรือ PAT สำรอง
+
+Secret ทั้งหมดอยู่ใน environment `org-hub-sync` (อนุญาตเฉพาะ branch `main`) ตั้งด้วย stdin
+โดยไม่พิมพ์ค่า ถ้ามี secret ของ App ครบทั้งสองตัว workflow จะใช้ App และไม่ส่ง PAT ให้ gh/git เลย
+
+| Secret ใน environment | ตัวแปรที่ worker อ่าน | ใช้เมื่อ |
+|---|---|---|
+| `GH_APP_ID` | `GITHUB_APP_ID` | App mode |
+| `GH_APP_PRIVATE_KEY` (PEM แบบ PKCS#1 หรือ PKCS#8, `\n` แบบตัวอักษรใช้ได้) | `GITHUB_APP_PRIVATE_KEY` | App mode |
+| `ORG_HUB_SYNC_TOKEN` | `GH_TOKEN` | เมื่อยังไม่ตั้ง secret ของ App |
+
+ชื่อ secret ขึ้นต้นด้วย `GH_` เพราะ GitHub ไม่ยอมให้ตั้งชื่อ secret ที่ขึ้นต้นด้วย `GITHUB_`
+workflow จึงแปลงชื่อเป็น `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` ให้ worker ตามสัญญาเดียวกับ
+consumer อื่น ถ้าตั้งไว้ตัวเดียว job จะล้มพร้อม `::error::`
+
+**App mode.** App ต้องติดตั้งแบบ *All repositories* บนบัญชี `bookchaowalit` และบนทุก Org ใน
+`registry/hubs.json` ของ umbrella (ตอนนี้ 11 Org: `bookchaowalit-agency`, `-ai`, `-ar`, `-backend`,
+`-desktop`, `-game`, `-mobile`, `-products`, `-startup`, `-vr`, `-website`) สิทธิ์ของ App ที่ต้องมี:
+**Contents: Read and write** และ **Metadata: Read** เท่านั้น ต่อ owner หนึ่งราย worker ขอ
+installation token สองแบบ (JWT RS256 อายุ 9 นาที, token อายุ 1 ชั่วโมง, ขอใหม่เมื่อเหลือไม่ถึง 5 นาที):
+
+- `{"metadata": "read"}` ไม่จำกัด repo: ใช้อ่าน `repos/<hub>`, `orgs/<org>/repos` และ
+  `installation/repositories` (แทน `/user/repos`)
+- `{"contents": "write", "metadata": "read"}` จำกัดเฉพาะ repo ที่ worker เขียนของ owner นั้น
+  (`bookchaowalit`: `bookchaowalit-empire` และ `personal-hub`; แต่ละ Org: hub ของ Org): ใช้อ่าน ref
+  และให้ git clone/fetch/push
+
+Git ได้ token ผ่าน `http.https://github.com/<owner>/.extraheader` ใน environment ของ process ลูก
+(`GIT_CONFIG_COUNT`/`KEY`/`VALUE`) จึงไม่มี token ใน remote URL, `.git/config`, `git remote -v`
+หรือ log และ private key ไม่ถูกส่งต่อให้ process ลูก
+
+การตรวจตัวตนเปลี่ยนจาก `/user` และ `user/memberships/orgs` (role admin) เป็นรายการ installation
+ของ App (`GET /app/installations` ด้วย JWT): ต้องมี installation ชนิด User บน `bookchaowalit`,
+Org ที่ขึ้นต้นด้วย `bookchaowalit-` ที่มี installation ต้องตรงกับ Org ในทะเบียนพอดี
+(`organization_access_changed` / `unregistered_owned_organizations` เหมือนเดิม) และ installation
+ที่ใช้ต้องเลือก All repositories (`github_app_installation_not_all_repositories`) ความต่างจาก PAT:
+installation พิสูจน์ว่า admin ของ Org ติดตั้ง App ไว้ แต่ไม่ได้ตรวจ role ของ `bookchaowalit` ใน Org
+โดยตรง (ต้องขอสิทธิ์ `members: read` เพิ่ม ซึ่งไม่ได้ขอ) และถ้า App เปิดให้ติดตั้งได้ทุกบัญชี
+คนอื่นที่สร้าง Org ชื่อ `bookchaowalit-*` แล้วติดตั้ง App จะทำให้ run ล้มด้วย
+`unregistered_owned_organizations` (fail closed ไม่ได้สิทธิ์เพิ่ม) Code ของ App ที่ล้มจะมี
+`http_status` และ `owner` ในรายงาน ไม่มี key, JWT หรือ token
+
+```bash
+source ~/.config/solo-empire/environment.sh
+infisical run --projectId "$INFISICAL_PROJECT_ID" --env dev --path /github-app --silent -- \
+  bash -c 'printf %s "$GITHUB_APP_ID" | gh secret set GH_APP_ID --env org-hub-sync --repo bookchaowalit/platform-ops-cli &&
+           printf %s "$GITHUB_APP_PRIVATE_KEY" | gh secret set GH_APP_PRIVATE_KEY --env org-hub-sync --repo bookchaowalit/platform-ops-cli'
+```
+
+Path `/github-app` ใน Infisical เป็นตัวอย่าง ให้ใช้ path ที่เจ้าของเก็บ App ไว้จริง
+หลัง run แบบ App ผ่านแล้วจึงลบ `ORG_HUB_SYNC_TOKEN` ออกจาก environment
+
+**PAT สำรอง.** `ORG_HUB_SYNC_TOKEN` ต้องเป็น classic token ของบัญชีเจ้าของ (worker ตรวจ `/user`
+ว่าเป็น `bookchaowalit`) ที่มี `repo` และ `read:org` เพราะ fine-grained token ครอบได้ owner เดียว
+ส่วน Org อื่นที่บัญชีเป็นสมาชิก เช่น Happy-Teeth อยู่นอกทะเบียนและ worker ไม่แตะ
 
 ```bash
 source ~/.config/solo-empire/environment.sh
 infisical run --projectId "$INFISICAL_PROJECT_ID" --env dev --path /github --silent -- \
   bash -c 'printf %s "$GITHUB_PERSONAL_ACCESS_TOKEN" | gh secret set ORG_HUB_SYNC_TOKEN --env org-hub-sync --repo bookchaowalit/platform-ops-cli'
 ```
+
+การรันในเครื่องด้วย `task hubs:sync` ใช้ gh ที่ล็อกอินอยู่ (PAT mode) เว้นแต่ export ตัวแปร App ทั้งสองไว้
 
 Log ของ run แสดงเฉพาะสถานะต่อ target (`unchanged`, `updated` หรือ `blocked` พร้อม code)
 และ job ล้มเมื่อมี target ที่ blocked ซึ่ง GitHub แจ้งเจ้าของทางอีเมล รายงานเต็ม

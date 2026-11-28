@@ -98,10 +98,10 @@ sequenceDiagram
   participant GH as GitHub API and repos
   CR->>J: workflow_dispatch, runs only on main
   Note over CR: failed dispatch retried, then parked in jobs-dlq
-  J->>J: check ORG_HUB_SYNC_TOKEN, gh auth setup-git
-  J->>GH: clone bookchaowalit-empire to RUNNER_TEMP/hubs
-  J->>W: --index registry/hubs.json --clone-missing --apply --publish
-  W->>GH: /user must be bookchaowalit
+  J->>J: App secrets GH_APP_ID + GH_APP_PRIVATE_KEY, else ORG_HUB_SYNC_TOKEN + gh auth setup-git
+  J->>W: --index registry/hubs.json --clone-umbrella bookchaowalit/bookchaowalit-empire --clone-missing --apply --publish
+  W->>GH: App: mint per-owner installation tokens, clone bookchaowalit-empire to RUNNER_TEMP/hubs
+  W->>GH: App: /app/installations must cover bookchaowalit + registered orgs, PAT: /user must be bookchaowalit
   W->>GH: clone missing hubs (default branch, single branch)
   loop each hub target
     W->>GH: list org or owner repos metadata

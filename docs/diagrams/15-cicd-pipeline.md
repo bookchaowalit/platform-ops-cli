@@ -36,9 +36,9 @@ flowchart TB
   end
 
   subgraph HUB["org-hub-sync.yml job sync (env org-hub-sync, main only)"]
-    h1["checkout, token check, gh auth setup-git"]
-    h2["clone bookchaowalit-empire"]
-    h3["org_hub_registry.py --clone-missing --apply --publish"]
+    h1["checkout, credential check: GitHub App secrets, else PAT + gh auth setup-git"]
+    h2["worker clones bookchaowalit-empire (--clone-umbrella)"]
+    h3["org_hub_registry.py --clone-missing --apply --publish (App: token per owner)"]
     h4["per-target summary, exit code"]
   end
   subgraph FO["ci-runner-failover.yml job failover (env ci-runner-failover, main only)"]
