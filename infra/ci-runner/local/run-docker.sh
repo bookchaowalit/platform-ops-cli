@@ -118,9 +118,11 @@ install_prune_script() {
   remote "$AS bash -c 'umask 077; mkdir -p ~/.local/bin && cat > ~/.local/bin/ci-runner-prune && chmod 700 ~/.local/bin/ci-runner-prune'" <<'SCRIPT'
 #!/bin/sh
 cur=$(sed -n 's/^Image=//p' "$HOME/.config/containers/systemd/ci-runner-docker.container")
+# No readable image ID (unit file missing or mid-write): keep every runner image this run.
+case $cur in *[!0-9a-f]*|"") echo "ci-runner-prune: unit image unreadable, runner images kept" >&2; cur=keep-all ;; esac
 # Only images older than a day: up loads a new image before the unit switches to it. Known gap: the
 # age is the build time, so an image loaded from an old build cache while the timer fires can still go.
-for id in $(podman images -q --no-trunc --filter label=io.bookchaowalit.ci-runner=keep --filter until=24h); do
+[ "$cur" = keep-all ] || for id in $(podman images -q --no-trunc --filter label=io.bookchaowalit.ci-runner=keep --filter until=24h); do
   id=${id#sha256:}
   [ "$id" = "$cur" ] || podman rmi "$id" >/dev/null 2>&1 || true
 done

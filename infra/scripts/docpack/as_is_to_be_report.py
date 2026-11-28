@@ -202,7 +202,8 @@ def parse_doc(text: str, today: dt.date) -> dict:
     # The contract puts the line in the header, before the first section: a sample line in a code
     # fence further down must not count as the file's own review.
     header = re.split(r"^## ", text, maxsplit=1, flags=re.M)[0]
-    reviewed = REVIEWED_RE.search(FENCED_RE.sub("", header))
+    header = FENCED_RE.sub("", header)
+    reviewed = REVIEWED_RE.search(header)
     reviewed_on = reviewed.group(1) if reviewed else None
     problems = []
     bad = [g for g in gaps or [] if g["status"] == "malformed"]
@@ -224,7 +225,7 @@ def parse_doc(text: str, today: dt.date) -> dict:
         problems.append("no Last reviewed line")
     if reviewed is not None and reviewed_on is not None and not reviewed.group(2):
         problems.append("Last reviewed line has no commit")
-    review_line = text[reviewed.start():text.find("\n", reviewed.start())] if reviewed else ""
+    review_line = header[reviewed.start():header.find("\n", reviewed.start())] if reviewed else ""
     if "[ต้องยืนยัน]" in review_line:
         problems.append("As-Is not checked against the latest code ([ต้องยืนยัน] on the Last reviewed line)")
     if age is not None and age > STALE_DAYS:

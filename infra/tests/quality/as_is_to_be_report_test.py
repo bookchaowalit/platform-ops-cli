@@ -91,6 +91,13 @@ class ParseTest(unittest.TestCase):
         self.assertIn("no Last reviewed line", doc["problems"])
         self.assertFalse(doc["standard"])
 
+    def test_unchecked_marker_found_after_header_fence(self):
+        body = STANDARD.replace("Last reviewed: 2026-11-20 · commit `abc1234`",
+                                "```text\nsample\n```\n\nLast reviewed: 2026-11-20 · commit `abc1234` [ต้องยืนยัน]")
+        doc = report.parse_doc(body, TODAY)
+        self.assertEqual(doc["reviewed_on"], "2026-11-20")
+        self.assertFalse(doc["standard"])
+
     def test_legacy_file_is_not_standard(self):
         doc = report.parse_doc(LEGACY, TODAY)
         self.assertFalse(doc["standard"])
