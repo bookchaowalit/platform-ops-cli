@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib.util
 import contextlib
 import io
+import os
 import json
 from pathlib import Path
 import subprocess
@@ -558,16 +559,19 @@ class RegistrySyncTest(unittest.TestCase):
         original = self.m._git
         def record_git(path, *args, **kwargs):
             calls.append((args, kwargs.get('env')))
-            if args[0] == 'push':
+            if 'push' in args:
                 return ''
             return original(path, *args, **kwargs)
         with patch.object(self.m, '_git', side_effect=record_git):
             self.m.commit_projection(root, {'registry.json': '{}\n'}, branch='main', publish=True,
                                      repository='test-org/test-hub')
-        push = [c for c in calls if c[0][0] == 'push']
-        self.assertEqual(push[0][0][2], 'https://github.com/test-org/test-hub.git')
+        push = [c for c in calls if 'push' in c[0]]
+        self.assertIn('https://github.com/test-org/test-hub.git', push[0][0])
         self.assertIsNotNone(push[0][1])
-        self.assertTrue(all(env is None for args, env in calls if args[0] != 'push'))
+        # The token is in the push env, so checkout hooks (pre-push) are switched off.
+        self.assertIn('--no-verify', push[0][0])
+        self.assertIn('core.hooksPath=' + os.devnull, push[0][0])
+        self.assertTrue(all(env is None for args, env in calls if 'push' not in args))
         with self.assertRaises(self.m.SyncError) as error:
             self.m.commit_projection(root, {'other.json': '{}\n'}, branch='main', publish=True)
         self.assertEqual(error.exception.code, 'github_app_owner_not_authorized')
@@ -600,6 +604,27 @@ class RegistrySyncTest(unittest.TestCase):
         with self.assertRaises(self.m.SyncError) as error:
             self.m.prepare_checkout(root, 'test-org/test-hub', 'main', '0' * 40, apply=True)
         self.assertEqual(error.exception.code, 'git_url_rewrite_not_allowed')
+
+    def test_app_mode_rewrite_check_follows_includes_and_hides_the_key(self):
+        self.addCleanup(self.m.GIT_TOKENS.clear)
+        self.m.GIT_TOKENS.update({'test-org': 'tok-a'})
+        root, _ = self.checkout()
+        included = self.base / 'included.gitconfig'
+        included.write_text('[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n')
+        git(root, 'config', 'include.path', str(included))
+        with self.assertRaises(self.m.SyncError) as error:
+            self.m._refuse_url_rewrites(root)
+        self.assertEqual(error.exception.code, 'git_url_rewrite_not_allowed')
+        seen = []
+        real_run = self.m.subprocess.run
+        def record(args, **kwargs):
+            seen.append(kwargs.get('env'))
+            return real_run(args, **kwargs)
+        git(root, 'config', '--unset', 'include.path')
+        with patch.dict('os.environ', {'GITHUB_APP_PRIVATE_KEY': 'secret-key-material'}), \
+                patch.object(self.m.subprocess, 'run', side_effect=record):
+            self.m._refuse_url_rewrites(root)
+        self.assertTrue(seen and all(env is not None and 'GITHUB_APP_PRIVATE_KEY' not in env for env in seen))
 
     def test_invalid_app_key_without_a_checkout_reports_the_real_cause(self):
         output = io.StringIO()

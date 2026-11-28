@@ -112,9 +112,14 @@ def _refuse_url_rewrites(root: Path) -> None:
     """App mode: a checkout-local url.*.insteadOf / pushInsteadOf could send the token elsewhere."""
     if not GIT_TOKENS:
         return
+    # Read the config exactly as the App-mode commands see it (global/system off, includes
+    # followed), through a child env without the App private key.
+    child = {key: value for key, value in os.environ.items() if key != 'GITHUB_APP_PRIVATE_KEY'}
+    child.update({'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1', 'GIT_TERMINAL_PROMPT': '0'})
     try:
-        proc = subprocess.run(['git', '-C', str(root), 'config', '--local', '--get-regexp',
-                               r'^url\..*\.(push)?insteadof$'], capture_output=True, text=True, timeout=60)
+        proc = subprocess.run(['git', '-C', str(root), 'config', '--includes', '--get-regexp',
+                               r'^url\..*\.(push)?insteadof$'], capture_output=True, text=True, timeout=60,
+                              env=child)
     except (OSError, subprocess.SubprocessError) as exc:
         raise SyncError('git_command_failed') from exc
     if proc.returncode not in (0, 1):
@@ -517,7 +522,10 @@ def commit_projection(root: Path, contents: dict[str, str], *, branch: str, publ
     head = _git(root, 'rev-parse', 'HEAD')
     if publish:
         try:
-            _git(root, 'push', '--quiet', where, 'HEAD:refs/heads/' + branch, env=push_env)
+            # App mode: the token sits in push_env, so checkout hooks (pre-push) must not run.
+            hooks = ['-c', 'core.hooksPath=' + os.devnull] if push_env else []
+            _git(root, *hooks, 'push', '--quiet', *(['--no-verify'] if push_env else []), where,
+                 'HEAD:refs/heads/' + branch, env=push_env)
         except SyncError as exc:
             raise SyncError('git_push_failed') from exc
     return {'status': 'updated', 'commit': head, 'published': publish, 'changed_files': list(changes)}
