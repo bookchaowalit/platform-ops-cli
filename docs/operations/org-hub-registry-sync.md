@@ -77,7 +77,9 @@ Secret ทั้งหมดอยู่ใน environment `org-hub-sync` (อ�
 
 ชื่อ secret ขึ้นต้นด้วย `GH_` เพราะ GitHub ไม่ยอมให้ตั้งชื่อ secret ที่ขึ้นต้นด้วย `GITHUB_`
 workflow จึงแปลงชื่อเป็น `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` ให้ worker ตามสัญญาเดียวกับ
-consumer อื่น ถ้าตั้งไว้ตัวเดียว job จะล้มพร้อม `::error::`
+consumer อื่น เฉพาะ step `Sync hubs` (ที่รัน worker อย่างเดียว) ได้รับค่าเหล่านี้ step อื่น
+(checkout, ตั้งค่า Git, summary) เห็นแค่ `APP_ID_SET` / `APP_KEY_SET` ว่าตั้งครบหรือไม่
+ถ้าตั้งไว้ตัวเดียว job จะล้มพร้อม `::error::`
 
 **App mode.** App ต้องติดตั้งแบบ *All repositories* บนบัญชี `bookchaowalit` และบนทุก Org ใน
 `registry/hubs.json` ของ umbrella (ตอนนี้ 11 Org: `bookchaowalit-agency`, `-ai`, `-ar`, `-backend`,

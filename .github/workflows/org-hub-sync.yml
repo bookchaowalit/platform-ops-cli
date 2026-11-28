@@ -3,7 +3,8 @@
 # the hubs, then commits and pushes only the configured projection files.
 # Credentials (environment org-hub-sync, main only):
 # - GitHub App (preferred): secrets GH_APP_ID and GH_APP_PRIVATE_KEY (PEM, PKCS#1 or PKCS#8; GitHub
-#   refuses secret names that start with GITHUB_) become GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY.
+#   refuses secret names that start with GITHUB_) become GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY in
+#   the "Sync hubs" step only; checkout, Git setup and the summary see just APP_ID_SET / APP_KEY_SET.
 #   The worker mints installation tokens per owner (bookchaowalit + every registered org):
 #   metadata:read (+ members:read on orgs, to require bookchaowalit as active admin) for listings,
 #   and contents:write limited to that owner's hub repositories for refs, clones, fetches and pushes.
@@ -31,8 +32,9 @@ jobs:
     timeout-minutes: 20
     environment: org-hub-sync
     env:
-      GITHUB_APP_ID: ${{ secrets.GH_APP_ID }}
-      GITHUB_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
+      # The App key reaches only the worker step below; other steps see whether it is set.
+      APP_ID_SET: ${{ secrets.GH_APP_ID != '' }}
+      APP_KEY_SET: ${{ secrets.GH_APP_PRIVATE_KEY != '' }}
       # The classic PAT is handed to gh/git only when the App secrets are not both set.
       GH_TOKEN: ${{ (secrets.GH_APP_ID == '' || secrets.GH_APP_PRIVATE_KEY == '') && secrets.ORG_HUB_SYNC_TOKEN || '' }}
       GIT_TERMINAL_PROMPT: "0"
@@ -45,9 +47,9 @@ jobs:
 
       - name: Git credentials and identity
         run: |
-          if [ -n "$GITHUB_APP_ID" ] && [ -n "$GITHUB_APP_PRIVATE_KEY" ]; then
+          if [ "$APP_ID_SET" = true ] && [ "$APP_KEY_SET" = true ]; then
             echo "Credentials: GitHub App installation tokens, minted per owner by the worker"
-          elif [ -n "$GITHUB_APP_ID" ] || [ -n "$GITHUB_APP_PRIVATE_KEY" ]; then
+          elif [ "$APP_ID_SET" = true ] || [ "$APP_KEY_SET" = true ]; then
             echo "::error::Set both GH_APP_ID and GH_APP_PRIVATE_KEY, or neither"; exit 1
           else
             [ -n "$GH_TOKEN" ] || { echo "::error::Neither the GitHub App secrets nor ORG_HUB_SYNC_TOKEN is set"; exit 1; }
@@ -58,6 +60,10 @@ jobs:
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
       - name: Sync hubs
+        # Only this step (the worker alone) receives the App id and private key.
+        env:
+          GITHUB_APP_ID: ${{ secrets.GH_APP_ID }}
+          GITHUB_APP_PRIVATE_KEY: ${{ secrets.GH_APP_PRIVATE_KEY }}
         run: |
           set +e
           python3 infra/scripts/sync/org_hub_registry.py \
@@ -65,8 +71,12 @@ jobs:
             --checkouts-root "$RUNNER_TEMP/hubs" --clone-umbrella bookchaowalit/bookchaowalit-empire \
             --clone-missing --apply --publish \
             > "$RUNNER_TEMP/report.json"
-          code=$?
-          set -e
+          echo "$?" > "$RUNNER_TEMP/sync-exit-code"
+
+      - name: Summary
+        if: ${{ !cancelled() }}
+        run: |
+          code=$(cat "$RUNNER_TEMP/sync-exit-code" 2>/dev/null || echo 2)
           python3 - "$RUNNER_TEMP/report.json" <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
           import json, sys
           report = json.load(open(sys.argv[1]))
