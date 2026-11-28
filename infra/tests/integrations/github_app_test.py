@@ -116,7 +116,10 @@ class GitHubAppTest(unittest.TestCase):
         self.assertEqual(app.token('acme', {'metadata': 'read', 'contents': 'write'}, ['acme/hub']), first)
         posts = [c for c in calls if c[0] == 'POST']
         self.assertEqual(posts[0][3], {'permissions': {'contents': 'write', 'metadata': 'read'},
-                                       'repositories': ['acme/hub']})
+                                       'repositories': ['hub']})  # bare names, as the API requires
+        with self.assertRaises(ga.GitHubAppError) as error:
+            app.token('acme', {'metadata': 'read'}, ['other/hub'])
+        self.assertEqual(error.exception.code, 'github_app_repository_outside_owner')
         app.token('acme', {'metadata': 'read'})
         self.assertEqual([c for c in calls if c[0] == 'POST'][1][3], {'permissions': {'metadata': 'read'}})
         self.assertEqual(len([c for c in calls if c[0] == 'POST']), 2)

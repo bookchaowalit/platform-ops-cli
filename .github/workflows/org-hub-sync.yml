@@ -4,9 +4,10 @@
 # Credentials (environment org-hub-sync, main only):
 # - GitHub App (preferred): secrets GH_APP_ID and GH_APP_PRIVATE_KEY (PEM, PKCS#1 or PKCS#8; GitHub
 #   refuses secret names that start with GITHUB_) become GITHUB_APP_ID / GITHUB_APP_PRIVATE_KEY.
-#   The worker mints installation tokens per owner (bookchaowalit + every bookchaowalit-* org):
-#   metadata:read for listings and contents:write limited to that owner's hub repositories for refs,
-#   clones, fetches and pushes. Git gets them as per-owner extraheaders in the child environment.
+#   The worker mints installation tokens per owner (bookchaowalit + every registered org):
+#   metadata:read (+ members:read on orgs, to require bookchaowalit as active admin) for listings,
+#   and contents:write limited to that owner's hub repositories for refs, clones, fetches and pushes.
+#   Git gets only the addressed owner's token, as an extraheader in that command's environment.
 # - Fallback while the App secrets are unset: ORG_HUB_SYNC_TOKEN, a classic token of the owner
 #   account from Infisical /github with repo + read:org (fine-grained tokens cover one owner only).
 # The job prints per-target statuses, never the report file or a token.
@@ -77,5 +78,7 @@ jobs:
           print()
           for row in report.get('results', []):
               print(f"- {row['repository']}: {row['status']}" + why(row))
+          for row in report.get('skipped_installations', []):
+              print(f"- App installation {row['account']}: {row['status']}" + why(row))
           EOF
           exit "$code"

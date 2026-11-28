@@ -220,7 +220,16 @@ class GitHubApp:
 
     def token(self, owner: str, permissions: dict[str, str], repositories: list[str] | None = None) -> str:
         """An installation token for owner, down-scoped to permissions (and repository names)."""
-        names = tuple(sorted(repositories)) if repositories else None
+        names = None
+        if repositories:
+            # The API wants bare repository names of this installation's account, not owner/name.
+            bare = []
+            for name in repositories:
+                prefix, _, repo = name.rpartition('/')
+                if (prefix and prefix.casefold() != owner.casefold()) or not repo:
+                    raise GitHubAppError('github_app_repository_outside_owner', owner=owner)
+                bare.append(repo)
+            names = tuple(sorted(set(bare)))
         key = (owner.casefold(), tuple(sorted(permissions.items())), names)
         with self._lock:
             cached = self._tokens.get(key)

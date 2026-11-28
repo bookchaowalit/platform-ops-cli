@@ -82,29 +82,41 @@ consumer อื่น ถ้าตั้งไว้ตัวเดียว job
 **App mode.** App ต้องติดตั้งแบบ *All repositories* บนบัญชี `bookchaowalit` และบนทุก Org ใน
 `registry/hubs.json` ของ umbrella (ตอนนี้ 11 Org: `bookchaowalit-agency`, `-ai`, `-ar`, `-backend`,
 `-desktop`, `-game`, `-mobile`, `-products`, `-startup`, `-vr`, `-website`) สิทธิ์ของ App ที่ต้องมี:
-**Contents: Read and write** และ **Metadata: Read** เท่านั้น ต่อ owner หนึ่งราย worker ขอ
-installation token สองแบบ (JWT RS256 อายุ 9 นาที, token อายุ 1 ชั่วโมง, ขอใหม่เมื่อเหลือไม่ถึง 5 นาที):
+**Repository: Contents (Read and write)**, **Repository: Metadata (Read)** และ
+**Organization: Members (Read)** เท่านั้น ต่อ owner หนึ่งราย worker ขอ installation token สองแบบ
+(JWT RS256 อายุ 9 นาที, token อายุ 1 ชั่วโมง, ขอใหม่เมื่อเหลือไม่ถึง 5 นาที):
 
-- `{"metadata": "read"}` ไม่จำกัด repo: ใช้อ่าน `repos/<hub>`, `orgs/<org>/repos` และ
-  `installation/repositories` (แทน `/user/repos`)
-- `{"contents": "write", "metadata": "read"}` จำกัดเฉพาะ repo ที่ worker เขียนของ owner นั้น
-  (`bookchaowalit`: `bookchaowalit-empire` และ `personal-hub`; แต่ละ Org: hub ของ Org): ใช้อ่าน ref
-  และให้ git clone/fetch/push
+- token อ่าน ไม่จำกัด repo: Org ได้ `{"metadata": "read", "members": "read"}` บัญชีส่วนตัวได้
+  `{"metadata": "read"}` (installation บนบัญชีผู้ใช้ไม่มีสิทธิ์ระดับ Org) ใช้อ่าน `repos/<hub>`,
+  `orgs/<org>/repos`, `orgs/<org>/memberships/bookchaowalit` และ `installation/repositories`
+  (แทน `/user/repos`)
+- token เขียน `{"contents": "write", "metadata": "read"}` จำกัดเฉพาะ repo ที่ worker เขียนของ owner
+  นั้น (ส่งเป็นชื่อ repo ไม่มี owner; `bookchaowalit`: `bookchaowalit-empire` และ `personal-hub`;
+  แต่ละ Org: hub ของ Org) ใช้อ่าน ref และให้ git clone/fetch/push ก่อน fast-forward umbrella
+  worker ขอ token เขียนเฉพาะ umbrella ส่วน token ของ hub ขอหลังโหลด index ล่าสุดแล้ว
 
-Git ได้ token ผ่าน `http.https://github.com/<owner>/.extraheader` ใน environment ของ process ลูก
-(`GIT_CONFIG_COUNT`/`KEY`/`VALUE`) จึงไม่มี token ใน remote URL, `.git/config`, `git remote -v`
-หรือ log และ private key ไม่ถูกส่งต่อให้ process ลูก
+Git ได้ token เฉพาะ owner ที่คำสั่ง clone/fetch/push นั้นติดต่อ ผ่าน
+`http.https://github.com/<owner>/.extraheader` ใน environment ของคำสั่งนั้น (`GIT_CONFIG_COUNT`/
+`KEY`/`VALUE`) คำสั่งในเครื่อง (เช่น `git commit` และ hook ของมัน) ไม่ได้ token เลย fetch/push ใช้ URL
+HTTPS ที่ตรวจแล้ว แม้ `origin` จะเป็น SSH จึงไม่มี token ใน remote URL, `.git/config`,
+`git remote -v` หรือ log และ private key ไม่ถูกส่งต่อให้ process ลูก ส่วน `gh api` ถูกบังคับ
+`--hostname github.com` เพื่อไม่ให้ `GH_HOST` ส่ง token ไป host อื่น
 
-การตรวจตัวตนเปลี่ยนจาก `/user` และ `user/memberships/orgs` (role admin) เป็นรายการ installation
-ของ App (`GET /app/installations` ด้วย JWT): ต้องมี installation ชนิด User บน `bookchaowalit`,
-Org ที่ขึ้นต้นด้วย `bookchaowalit-` ที่มี installation ต้องตรงกับ Org ในทะเบียนพอดี
-(`organization_access_changed` / `unregistered_owned_organizations` เหมือนเดิม) และ installation
-ที่ใช้ต้องเลือก All repositories (`github_app_installation_not_all_repositories`) ความต่างจาก PAT:
-installation พิสูจน์ว่า admin ของ Org ติดตั้ง App ไว้ แต่ไม่ได้ตรวจ role ของ `bookchaowalit` ใน Org
-โดยตรง (ต้องขอสิทธิ์ `members: read` เพิ่ม ซึ่งไม่ได้ขอ) และถ้า App เปิดให้ติดตั้งได้ทุกบัญชี
-คนอื่นที่สร้าง Org ชื่อ `bookchaowalit-*` แล้วติดตั้ง App จะทำให้ run ล้มด้วย
-`unregistered_owned_organizations` (fail closed ไม่ได้สิทธิ์เพิ่ม) Code ของ App ที่ล้มจะมี
-`http_status` และ `owner` ในรายงาน ไม่มี key, JWT หรือ token
+การตรวจตัวตนแทน `/user` และ `user/memberships/orgs`: App ติดตั้งได้จากทุกบัญชี รายการ installation
+จึงไม่ได้พิสูจน์ความเป็นเจ้าของ worker จึงตรวจว่า (1) มี installation ชนิด User บน `bookchaowalit`
+(ติดตั้งได้เฉพาะเจ้าของบัญชี) (2) ทุก Org ในทะเบียนมี installation ชนิด Organization แบบ
+All repositories (`github_app_not_installed`, `github_app_installation_not_all_repositories`) และ
+(3) `GET /orgs/<org>/memberships/bookchaowalit` ต้องได้ `role: admin` และ `state: active`
+ทุก Org ไม่เช่นนั้นล้มแบบ fail closed ด้วย `organization_access_changed` installation บนบัญชีที่ไม่อยู่
+ในทะเบียน (เช่นคนนอกสร้าง Org ชื่อ `bookchaowalit-*` แล้วติดตั้ง App) จะถูกข้ามและแสดงใน
+`skipped_installations` (`unregistered_installation`) โดยไม่หยุด run และไม่มีการขอ token ให้บัญชีนั้น
+ความต่างจาก PAT: App mode ไม่แจ้ง `unregistered_owned_organizations` เมื่อมี Org ใหม่ที่เจ้าของเป็น
+admin แต่ยังไม่ลงทะเบียนและยังไม่ติดตั้ง App ให้เพิ่ม Org ใหม่ลงทะเบียนและติดตั้ง App เอง
+Code ของ App ที่ล้มจะมี `http_status` และ `owner` ในรายงาน ไม่มี key, JWT หรือ token
+ถ้าตั้ง key ผิดในโหมด `--apply` ความล้มเหลวจะถูกเขียนลง `.runtime/org-hub-sync.json` ภายใต้ lock
+
+Infisical เก็บ `GITHUB_APP_ID` และ `GITHUB_APP_PRIVATE_KEY` ไว้ที่ path `/github-app`
+ตั้งเป็น environment secret ชื่อ `GH_APP_ID` / `GH_APP_PRIVATE_KEY` ด้วย stdin:
 
 ```bash
 source ~/.config/solo-empire/environment.sh
@@ -113,7 +125,6 @@ infisical run --projectId "$INFISICAL_PROJECT_ID" --env dev --path /github-app -
            printf %s "$GITHUB_APP_PRIVATE_KEY" | gh secret set GH_APP_PRIVATE_KEY --env org-hub-sync --repo bookchaowalit/platform-ops-cli'
 ```
 
-Path `/github-app` ใน Infisical เป็นตัวอย่าง ให้ใช้ path ที่เจ้าของเก็บ App ไว้จริง
 หลัง run แบบ App ผ่านแล้วจึงลบ `ORG_HUB_SYNC_TOKEN` ออกจาก environment
 
 **PAT สำรอง.** `ORG_HUB_SYNC_TOKEN` ต้องเป็น classic token ของบัญชีเจ้าของ (worker ตรวจ `/user`

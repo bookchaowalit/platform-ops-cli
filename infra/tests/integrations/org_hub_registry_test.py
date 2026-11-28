@@ -176,9 +176,9 @@ class RegistrySyncTest(unittest.TestCase):
     def test_failed_commit_restores_only_projection_files_and_index(self):
         root, _ = self.checkout()
         original = self.m._git
-        def command(path, *args):
+        def command(path, *args, **kwargs):
             if args[0] == 'commit': raise self.m.SyncError('git_command_failed')
-            return original(path, *args)
+            return original(path, *args, **kwargs)
         with patch.object(self.m, '_git', side_effect=command), self.assertRaises(self.m.SyncError) as error:
             self.m.commit_projection(root, {'README.md': 'generated\n', 'registry.json': '{}\n'},
                                      branch='main', publish=False)
@@ -399,10 +399,10 @@ class RegistrySyncTest(unittest.TestCase):
             return get(endpoint)
         provider.get = fetch
         original = self.m._git
-        def local_git(root, *args):
+        def local_git(root, *args, **kwargs):
             if root == target and args[0] == 'fetch':
                 return original(root, 'fetch', '--quiet', str(remote), 'main')
-            return original(root, *args)
+            return original(root, *args, **kwargs)
         return roots, provider, target, theirs, local_git
 
     def test_org_fast_forward_cannot_copy_client_content_through_a_new_symlink(self):
@@ -442,17 +442,19 @@ class RegistrySyncTest(unittest.TestCase):
         self.assertEqual(report['code'], 'github_read_failed')
         self.assertNotEqual(report['checked_at'], 'yesterday')
 
-    def app_client(self, provider, installations=None):
+    def app_client(self, provider, installations=None, memberships=None):
         """A GitHub client in App mode whose reads come from the fixture provider."""
         m = self.m
-        self.addCleanup(m.GIT_ENV.clear)
+        self.addCleanup(m.GIT_TOKENS.clear)
         installations = installations if installations is not None else [
             {'account': {'login': 'test', 'type': 'User'}, 'repository_selection': 'all'},
             {'account': {'login': 'test-org', 'type': 'Organization'}, 'repository_selection': 'all'},
-            {'account': {'login': 'someone-else', 'type': 'Organization'}, 'repository_selection': 'all'}]
+            {'account': {'login': 'test-squatter', 'type': 'Organization'}, 'repository_selection': 'all'}]
+        memberships = memberships if memberships is not None else {'test-org': {'role': 'admin', 'state': 'active'}}
 
         class FakeApp:
-            minted = []
+            def __init__(self):
+                self.minted = []
             def token(self, owner, permissions, repositories=None):
                 self.minted.append((owner, dict(permissions), repositories))
                 return f"tok-{owner}-{'write' if 'contents' in permissions else 'read'}"
@@ -460,9 +462,14 @@ class RegistrySyncTest(unittest.TestCase):
                 return installations
 
         class AppClient(m.GitHub):
-            seen = []
+            def __init__(self, app):
+                super().__init__(app)
+                self.seen = []
             def get(self, endpoint, owner=None):
                 self.seen.append((endpoint, self._env(endpoint, owner)['GH_TOKEN']))
+                for org, row in memberships.items():
+                    if endpoint == f'orgs/{org}/memberships/test':
+                        return row
                 return provider.get(endpoint)
             def pages(self, endpoint, owner=None, key=None):
                 self.seen.append((endpoint, self._env(endpoint, owner)['GH_TOKEN']))
@@ -479,33 +486,110 @@ class RegistrySyncTest(unittest.TestCase):
         report = self.m.synchronize(roots['test/empire'] / 'registry/hubs.json', self.base, apply=False,
                                     publish=False, client=client, today='2026-10-15')
         self.assertEqual(report['blocked_targets'], 0, report)
+        self.assertEqual(report['skipped_installations'],
+                         [{'account': 'test-squatter', 'status': 'skipped', 'code': 'unregistered_installation'}])
         seen = dict(client.seen)
         self.assertFalse([e for e in seen if e.startswith('user')])
         self.assertEqual(seen['installation/repositories?per_page=100'], 'tok-test-read')
         self.assertEqual(seen['orgs/test-org/repos?per_page=100&type=all'], 'tok-test-org-read')
+        self.assertEqual(seen['orgs/test-org/memberships/test'], 'tok-test-org-read')
         self.assertEqual(seen['repos/test-org/test-hub/git/ref/heads/main'], 'tok-test-org-write')
         self.assertEqual(seen['repos/test/empire/git/ref/heads/main'], 'tok-test-write')
-        writes = {(o, tuple(r)) for o, p, r in client.app.minted if r}
-        self.assertEqual(writes, {('test', ('test/empire', 'test/solo')), ('test-org', ('test-org/test-hub',))})
-        self.assertTrue(all(p in ({'metadata': 'read'}, {'contents': 'write', 'metadata': 'read'})
-                            for _, p, _ in client.app.minted))
-        keys = {v for k, v in self.m.GIT_ENV.items() if k.startswith('GIT_CONFIG_KEY_')}
-        self.assertEqual(keys, {'http.https://github.com/test/.extraheader',
-                                'http.https://github.com/test-org/.extraheader'})
+        minted = client.app.minted
+        # The umbrella token comes first; hub tokens only after the latest index is loaded.
+        self.assertEqual(minted[0], ('test', {'contents': 'write', 'metadata': 'read'}, ['test/empire']))
+        writes = {(o, tuple(r)) for o, p, r in minted if r}
+        self.assertEqual(writes, {('test', ('test/empire',)), ('test', ('test/empire', 'test/solo')),
+                                  ('test-org', ('test-org/test-hub',))})
+        reads = {o: p for o, p, r in minted if not r}
+        self.assertEqual(reads, {'test': {'metadata': 'read'}, 'test-org': {'metadata': 'read', 'members': 'read'}})
+        self.assertNotIn('test-squatter', {o for o, *_ in minted})
+        self.assertEqual(self.m.GIT_TOKENS, {'test': 'tok-test-write', 'test-org': 'tok-test-org-write'})
 
-    def test_app_mode_installations_replace_membership_checks(self):
+    def test_app_mode_requires_admin_membership_and_installation_for_registered_orgs(self):
         roots, provider = self.graph()
         index = roots['test/empire'] / 'registry/hubs.json'
         user = {'account': {'login': 'test', 'type': 'User'}, 'repository_selection': 'all'}
         org = {'account': {'login': 'test-org', 'type': 'Organization'}, 'repository_selection': 'all'}
-        cases = [([org], 'github_app_not_installed'), ([user], 'organization_access_changed'),
-                 ([user, {**org, 'repository_selection': 'selected'}], 'github_app_installation_not_all_repositories'),
-                 ([user, org, {'account': {'login': 'test-new', 'type': 'Organization'}}], 'unregistered_owned_organizations')]
-        for installations, code in cases:
-            with self.subTest(code=code), self.assertRaises(self.m.SyncError) as error:
+        admin = {'test-org': {'role': 'admin', 'state': 'active'}}
+        cases = [([org], admin, 'github_app_not_installed', 'test'),
+                 ([user], admin, 'github_app_not_installed', 'test-org'),
+                 ([user, {**org, 'repository_selection': 'selected'}], admin,
+                  'github_app_installation_not_all_repositories', 'test-org'),
+                 ([user, org], {'test-org': {'role': 'member', 'state': 'active'}}, 'organization_access_changed', 'test-org'),
+                 ([user, org], {'test-org': {'role': 'admin', 'state': 'pending'}}, 'organization_access_changed', 'test-org')]
+        for installations, memberships, code, owner in cases:
+            with self.subTest(code=code, owner=owner), self.assertRaises(self.m.SyncError) as error:
                 self.m.synchronize(index, self.base, apply=False, publish=False,
-                                   client=self.app_client(provider, installations), today='2026-10-15')
-            self.assertEqual(error.exception.code, code)
+                                   client=self.app_client(provider, installations, memberships), today='2026-10-15')
+            self.assertEqual((error.exception.code, error.exception.owner), (code, owner))
+        # An outsider's owner-prefixed organization cannot stop the run.
+        squatter = {'account': {'login': 'test-new', 'type': 'Organization'}, 'repository_selection': 'selected'}
+        report = self.m.synchronize(index, self.base, apply=False, publish=False,
+                                    client=self.app_client(provider, [user, org, squatter], admin), today='2026-10-15')
+        self.assertEqual(report['blocked_targets'], 0)
+        self.assertEqual([row['account'] for row in report['skipped_installations']], ['test-new'])
+
+    def test_app_mode_git_network_commands_use_https_and_only_their_owner_token(self):
+        self.addCleanup(self.m.GIT_TOKENS.clear)
+        self.m.GIT_TOKENS.update({'test-org': 'tok-a', 'other': 'tok-b'})
+        where, env = self.m._remote('test-org/test-hub')
+        self.assertEqual(where, 'https://github.com/test-org/test-hub.git')
+        values = [v for k, v in env.items() if k.startswith('GIT_CONFIG_VALUE_')]
+        self.assertEqual(len(values), 1)
+        self.assertNotIn('tok-b', str(env))
+        with self.assertRaises(self.m.SyncError) as error:
+            self.m._remote('stranger/repo')
+        self.assertEqual(error.exception.code, 'github_app_owner_not_authorized')
+        root, _ = self.checkout()
+        git(root, 'remote', 'set-url', 'origin', 'git@github.com:test-org/test-hub.git')
+        calls = []
+        original = self.m._git
+        def record_git(path, *args, **kwargs):
+            calls.append((args, kwargs.get('env')))
+            if args[0] == 'push':
+                return ''
+            return original(path, *args, **kwargs)
+        with patch.object(self.m, '_git', side_effect=record_git):
+            self.m.commit_projection(root, {'registry.json': '{}\n'}, branch='main', publish=True,
+                                     repository='test-org/test-hub')
+        push = [c for c in calls if c[0][0] == 'push']
+        self.assertEqual(push[0][0][2], 'https://github.com/test-org/test-hub.git')
+        self.assertIsNotNone(push[0][1])
+        self.assertTrue(all(env is None for args, env in calls if args[0] != 'push'))
+        with self.assertRaises(self.m.SyncError) as error:
+            self.m.commit_projection(root, {'other.json': '{}\n'}, branch='main', publish=True)
+        self.assertEqual(error.exception.code, 'github_app_owner_not_authorized')
+        self.assertFalse((root / 'other.json').exists())
+
+    def test_app_mode_pins_gh_to_github_com(self):
+        commands = []
+        def command(args, code='command_failed', env=None):
+            commands.append((args, env))
+            return '{}'
+        client = self.m.GitHub(type('App', (), {'token': lambda self, *a, **k: 'tok'})())
+        with patch.object(self.m, '_command', side_effect=command):
+            client.get('repos/test/empire')
+        self.assertEqual(commands[0][0][:4], ['gh', 'api', '--hostname', 'github.com'])
+        with patch.object(self.m, '_command', side_effect=command):
+            self.m.GitHub().get('repos/test/empire')
+        self.assertEqual(commands[1][0][:3], ['gh', 'api', 'repos/test/empire'])
+        self.assertIsNone(commands[1][1])
+
+    def test_invalid_app_key_is_recorded_in_the_runtime_report(self):
+        roots, _ = self.graph()
+        runtime = roots['test/empire'] / '.runtime'
+        runtime.mkdir()
+        (runtime / 'org-hub-sync.json').write_text('{"status": "unchanged", "checked_at": "yesterday"}\n')
+        output = io.StringIO()
+        with patch.dict('os.environ', {'GITHUB_APP_ID': '1', 'GITHUB_APP_PRIVATE_KEY': 'not-a-key'}), \
+                contextlib.redirect_stdout(output):
+            code = self.m.main(['--index', str(roots['test/empire'] / 'registry/hubs.json'),
+                                '--checkouts-root', str(self.base), '--apply'])
+        self.assertEqual(code, 2)
+        report = json.loads((runtime / 'org-hub-sync.json').read_text())
+        self.assertEqual((report['status'], report['code']), ('blocked', 'github_app_key_invalid'))
+        self.assertNotEqual(report['checked_at'], 'yesterday')
 
     def test_clone_umbrella_uses_only_an_umbrella_scoped_write_token(self):
         _, provider = self.graph()
