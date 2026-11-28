@@ -16,6 +16,9 @@ WORKER = Path(__file__).with_name('org_hub_registry.py')
 SERVICE = 'bookchaowalit-org-hub-sync.service'
 TIMER = 'bookchaowalit-org-hub-sync.timer'
 CALENDAR = '*-*-* 09:00:00 Asia/Bangkok'
+# The service always uses the gh login (PAT): its unit unsets the App variables, and the readiness
+# check runs without them too, so neither this shell nor the user manager can switch it to App mode.
+SERVICE_UNSET = ('GITHUB_APP_ID', 'GITHUB_APP_PRIVATE_KEY')
 
 
 def unit_quote(value: str, *, argument: bool = True) -> str:
@@ -42,7 +45,9 @@ def render_units(index: Path, checkouts: Path) -> dict[str, str]:
         'WorkingDirectory=' + str(WORKER.parents[3]).replace('%', '%%'),
         'Environment=' + unit_quote('PATH=' + path, argument=False),
         'Environment=GIT_TERMINAL_PROMPT=0', 'Environment=GH_PROMPT_DISABLED=1',
-        'Environment=TZ=Asia/Bangkok', 'ExecStart=' + command, '',
+        'Environment=TZ=Asia/Bangkok',
+        # The readiness check ran without App variables; the user manager must not add them back.
+        'UnsetEnvironment=' + ' '.join(SERVICE_UNSET), 'ExecStart=' + command, '',
     ])
     timer = '\n'.join([
         '[Unit]', 'Description=Daily organization hub registry refresh at 09:00 Bangkok', '',
@@ -50,11 +55,6 @@ def render_units(index: Path, checkouts: Path) -> dict[str, str]:
         '[Install]', 'WantedBy=timers.target', '',
     ])
     return {SERVICE: service, TIMER: timer}
-
-
-# The service units carry no GitHub App variables, so the service always uses the gh login (PAT).
-# The readiness check must test that same credential, never App variables exported in this shell.
-SERVICE_UNSET = ('GITHUB_APP_ID', 'GITHUB_APP_PRIVATE_KEY')
 
 
 def _run(args: list[str], *, timeout: int = 60) -> subprocess.CompletedProcess:

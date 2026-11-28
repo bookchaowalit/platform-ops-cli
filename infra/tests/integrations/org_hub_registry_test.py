@@ -573,6 +573,44 @@ class RegistrySyncTest(unittest.TestCase):
         self.assertEqual(error.exception.code, 'github_app_owner_not_authorized')
         self.assertFalse((root / 'other.json').exists())
 
+    def test_app_mode_git_ignores_global_rewrites_and_refuses_local_ones(self):
+        self.addCleanup(self.m.GIT_TOKENS.clear)
+        self.m.GIT_TOKENS.update({'test-org': 'tok-a'})
+        url = 'https://github.com/test-org/test-hub.git'
+        rewrites = self.base / 'global.gitconfig'
+        rewrites.write_text('[url "git@github.com:"]\n\tinsteadOf = https://github.com/\n'
+                            '\tpushInsteadOf = https://github.com/\n')
+        with patch.dict('os.environ', {'GIT_CONFIG_GLOBAL': str(rewrites)}):
+            where, env = self.m._remote('test-org/test-hub')
+            rewritten = self.m._command(['git', 'ls-remote', '--get-url', url])
+            effective = self.m._command(['git', 'ls-remote', '--get-url', url], env=env)
+        self.assertEqual(rewritten, 'git@github.com:test-org/test-hub.git')  # the trap is real
+        self.assertEqual((where, effective), (url, url))
+        root, _ = self.checkout()
+        git(root, 'config', 'url.git@github.com:.pushInsteadOf', 'https://github.com/')
+        with self.assertRaises(self.m.SyncError) as error:
+            self.m.commit_projection(root, {'other.json': '{}\n'}, branch='main', publish=True,
+                                     repository='test-org/test-hub')
+        self.assertEqual(error.exception.code, 'git_url_rewrite_not_allowed')
+        self.assertFalse((root / 'other.json').exists())
+        with self.assertRaises(self.m.SyncError) as error:
+            self.m.prepare_checkout(root, 'test-org/test-hub', 'main', '0' * 40, apply=True)
+        self.assertIn(error.exception.code, {'unexpected_remote', 'git_url_rewrite_not_allowed'})
+        git(root, 'remote', 'set-url', 'origin', url)
+        with self.assertRaises(self.m.SyncError) as error:
+            self.m.prepare_checkout(root, 'test-org/test-hub', 'main', '0' * 40, apply=True)
+        self.assertEqual(error.exception.code, 'git_url_rewrite_not_allowed')
+
+    def test_invalid_app_key_without_a_checkout_reports_the_real_cause(self):
+        output = io.StringIO()
+        missing = self.base / 'not-cloned' / 'registry/hubs.json'
+        with patch.dict('os.environ', {'GITHUB_APP_ID': '1', 'GITHUB_APP_PRIVATE_KEY': 'not-a-key'}), \
+                contextlib.redirect_stdout(output):
+            code = self.m.main(['--index', str(missing), '--checkouts-root', str(self.base), '--apply',
+                                '--clone-umbrella', 'test/empire'])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(output.getvalue())['code'], 'github_app_key_invalid')
+
     def test_app_mode_pins_gh_to_github_com(self):
         commands = []
         def command(args, code='command_failed', env=None):

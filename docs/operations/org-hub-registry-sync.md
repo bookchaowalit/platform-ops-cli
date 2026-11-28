@@ -101,7 +101,10 @@ Git ได้ token เฉพาะ owner ที่คำสั่ง clone/fetc
 `http.https://github.com/<owner>/.extraheader` ใน environment ของคำสั่งนั้น (`GIT_CONFIG_COUNT`/
 `KEY`/`VALUE`) คำสั่งในเครื่อง (เช่น `git commit` และ hook ของมัน) ไม่ได้ token เลย fetch/push ใช้ URL
 HTTPS ที่ตรวจแล้ว แม้ `origin` จะเป็น SSH จึงไม่มี token ใน remote URL, `.git/config`,
-`git remote -v` หรือ log และ private key ไม่ถูกส่งต่อให้ process ลูก ส่วน `gh api` ถูกบังคับ
+`git remote -v` หรือ log และ private key ไม่ถูกส่งต่อให้ process ลูก คำสั่ง network ปิด Git config
+ระดับ global/system (`GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`) เพื่อไม่ให้
+`url.*.insteadOf` / `pushInsteadOf` หรือ credential helper เปลี่ยน URL หรือ credential และถ้า checkout
+มี rewrite ใน config ของตัวเองจะล้มด้วย `git_url_rewrite_not_allowed` ก่อน fetch หรือก่อน commit ส่วน `gh api` ถูกบังคับ
 `--hostname github.com` เพื่อไม่ให้ `GH_HOST` ส่ง token ไป host อื่น
 
 การตรวจตัวตนแทน `/user` และ `user/memberships/orgs`: App ติดตั้งได้จากทุกบัญชี รายการ installation
@@ -144,7 +147,9 @@ infisical run --projectId "$INFISICAL_PROJECT_ID" --env dev --path /github --sil
 
 การรันในเครื่องด้วย `task hubs:sync` ใช้ gh ที่ล็อกอินอยู่ (PAT mode) เว้นแต่ export ตัวแปร App ทั้งสองไว้
 ส่วน timer ในเครื่อง (`task hubs:timer`) ใช้ gh login เสมอ เพราะ unit ไม่มีตัวแปร App installer จึงตรวจ
-ความพร้อมโดยตัด `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` ออกจาก environment ให้ตรงกับ service
+ความพร้อมโดยตัด `GITHUB_APP_ID` / `GITHUB_APP_PRIVATE_KEY` ออกจาก environment และ service มี
+`UnsetEnvironment=GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY` เพื่อไม่รับค่าจาก user manager
+(เช่นหลัง `systemctl --user import-environment`)
 
 Log ของ run แสดงเฉพาะสถานะต่อ target (`unchanged`, `updated` หรือ `blocked` พร้อม code)
 และ job ล้มเมื่อมี target ที่ blocked ซึ่ง GitHub แจ้งเจ้าของทางอีเมล รายงานเต็ม

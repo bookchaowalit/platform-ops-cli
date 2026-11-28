@@ -101,7 +101,9 @@ class HubTimerTest(unittest.TestCase):
         self.assertNotIn('GITHUB_APP_ID', captured['env'])
         self.assertNotIn('GITHUB_APP_PRIVATE_KEY', captured['env'])
         units = self.installer.render_units(Path('/tmp/index.json'), Path('/tmp'))
-        self.assertNotIn('GITHUB_APP', ''.join(units.values()))
+        service = units[self.installer.SERVICE]
+        self.assertIn('UnsetEnvironment=GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY\n', service)
+        self.assertFalse([line for line in service.splitlines() if line.startswith('Environment=GITHUB_APP')])
 
 
 if __name__ == '__main__':

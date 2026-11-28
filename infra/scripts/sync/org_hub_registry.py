@@ -94,14 +94,33 @@ def _remote(repository: str) -> tuple[str, dict[str, str] | None]:
 
     PAT mode: origin with the ambient credential helper. App mode: the verified HTTPS URL (an SSH
     origin would bypass the token) and only this owner's header, so hooks and local commands never
-    see another owner's token.
+    see another owner's token. Global and system Git config are switched off for these commands, so
+    url.*.insteadOf / pushInsteadOf rewrites and credential helpers there cannot redirect the URL
+    or swap the credential; repository-local rewrites are refused by _refuse_url_rewrites. Pushing to
+    the URL itself (not to origin) also keeps remote.origin.pushurl out of play.
     """
     owner = repository.split('/')[0]
     if not GIT_TOKENS:
         return 'origin', None
     if owner not in GIT_TOKENS:
         raise SyncError('github_app_owner_not_authorized', owner=owner)
-    return CLONE_URL.format(repository), git_auth_env({owner: GIT_TOKENS[owner]})
+    return CLONE_URL.format(repository), {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1',
+                                          **git_auth_env({owner: GIT_TOKENS[owner]})}
+
+
+def _refuse_url_rewrites(root: Path) -> None:
+    """App mode: a checkout-local url.*.insteadOf / pushInsteadOf could send the token elsewhere."""
+    if not GIT_TOKENS:
+        return
+    try:
+        proc = subprocess.run(['git', '-C', str(root), 'config', '--local', '--get-regexp',
+                               r'^url\..*\.(push)?insteadof$'], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise SyncError('git_command_failed') from exc
+    if proc.returncode not in (0, 1):
+        raise SyncError('git_command_failed')
+    if proc.stdout.strip():
+        raise SyncError('git_url_rewrite_not_allowed')
 
 
 def _app_error(exc: GitHubAppError) -> SyncError:
@@ -424,6 +443,7 @@ def prepare_checkout(root: Path, repository: str, branch: str, remote_sha: str, 
         if not apply:
             raise SyncError('stale_or_unpushed_checkout')
         where, env = _remote(repository)
+        _refuse_url_rewrites(root)
         _git(root, 'fetch', '--quiet', where, branch, env=env)
         if _git(root, 'rev-parse', 'FETCH_HEAD') != remote_sha:
             raise SyncError('remote_changed_during_run')
@@ -463,6 +483,8 @@ def commit_projection(root: Path, contents: dict[str, str], *, branch: str, publ
     if publish and GIT_TOKENS and repository is None:
         raise SyncError('github_app_owner_not_authorized')  # Decided before any local commit.
     where, push_env = _remote(repository) if publish and repository else ('origin', None)
+    if publish:
+        _refuse_url_rewrites(root)  # Before the local commit, like the other publish preconditions.
     for name in contents:
         p = PurePosixPath(name)
         if p.is_absolute() or '..' in p.parts or any(part.startswith('.') for part in p.parts) or not (root / name).resolve().is_relative_to(root.resolve()):
@@ -723,8 +745,8 @@ def main(argv: list[str] | None = None) -> int:
             client, client_error = None, exc
         if args.clone_umbrella and client is not None:
             clone_umbrella(client, _name(args.clone_umbrella), root, args.index)
-        if client_error is not None and not args.apply:
-            raise client_error
+        if client_error is not None and (not args.apply or not root.is_dir()):
+            raise client_error  # No checkout to hold a runtime report: report the real cause.
         if args.apply:
             with _writer_lock(root):
                 try:
