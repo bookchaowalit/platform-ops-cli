@@ -31,7 +31,3 @@ personal-hub=https://github.com/bookchaowalit/personal-hub
 bookchaowalit-empire=https://github.com/bookchaowalit/bookchaowalit-empire
 ai-stack=https://github.com/bookchaowalit/ai-stack
 finance-suite-web=https://github.com/bookchaowalit/finance-suite-web
-# 2026-11-29 owner exception (public repo on a self-hosted runner): opend.data.go.th answers 403 to
-# GitHub-hosted IPs, so the gov-procurement capture needs a Thai IP. Only that workflow targets
-# [self-hosted, local]; it is workflow_dispatch only, and fork PRs from first-time contributors need approval.
-data-lake-pipelines=https://github.com/bookchaowalit/data-lake-pipelines
