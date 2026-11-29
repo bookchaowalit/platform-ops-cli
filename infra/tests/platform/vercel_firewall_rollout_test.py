@@ -486,12 +486,27 @@ class SingleHostTest(unittest.TestCase):  # anti-scraping plan L5
             return 1, "unexpected"
 
         with tempfile.TemporaryDirectory() as d:
-            result = fw.apply_single_host("site-a", run, Path(d), apply=True)
+            result = fw.apply_single_host("site-a", run, Path(d), apply=True, hop=lambda url: (200, None))
             backup = json.loads(next(Path(d).glob("site-a.domains.*.json")).read_text())
         self.assertEqual(result["status"], "redirected")
         self.assertEqual(backup["site-a.vercel.app"]["redirect"], None)
         self.assertEqual(state["site-a.vercel.app"]["redirect"], "a.example.com")
         self.assertEqual(state["site-a.vercel.app"]["redirectStatusCode"], 308)
+
+    def test_primary_that_does_not_serve_the_site_is_never_the_target(self):
+        def run(args):
+            if "-X" in args:
+                raise AssertionError("must not redirect to a dead domain")
+            return 0, json.dumps({"domains": [_dom("site-a.vercel.app"), _dom("a.example.com")]})
+
+        for status in (None, 404, 503):
+            with tempfile.TemporaryDirectory() as d:
+                result = fw.apply_single_host("site-a", run, Path(d), apply=True, hop=lambda url, s=status: (s, None))
+            self.assertEqual(result["status"], "failed")
+            self.assertIn("does not serve", result["error"])
+
+    def test_first_hop_reports_dns_failure_instead_of_raising(self):
+        self.assertEqual(fw.first_hop("https://no-such-host.invalid/"), (None, None))
 
     def test_dry_run_changes_nothing(self):
         def run(args):

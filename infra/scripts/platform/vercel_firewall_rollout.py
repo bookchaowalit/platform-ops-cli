@@ -362,7 +362,8 @@ def plan_single_host(project: str, domains: list[dict], primary: str | None = No
     return {"project": project, "to": to, "from": todo}
 
 
-def apply_single_host(project: str, run: Runner, backup_dir: Path, apply: bool, primary: str | None = None) -> dict:
+def apply_single_host(project: str, run: Runner, backup_dir: Path, apply: bool, primary: str | None = None,
+                      hop: "Callable[[str], tuple] | None" = None) -> dict:
     try:
         rc, out = run(["api", f"/v9/projects/{project}/domains?limit=100"])
         if rc:
@@ -377,6 +378,11 @@ def apply_single_host(project: str, run: Runner, backup_dir: Path, apply: bool, 
             return {"project": project, "status": "planned", "to": plan["to"], "from": plan["from"]}
         if not plan["from"]:
             return {"project": project, "status": "nochange", "to": plan["to"]}
+        # Never send the only working host to a domain that does not serve the site (2026-11-29: two
+        # projects had custom domains with no DNS; their vercel.app was briefly redirected and reverted).
+        status, _ = (hop or first_hop)(f"https://{plan['to']}/")
+        if status is None or not (200 <= status < 400):
+            raise RuntimeError(f"primary {plan['to']} does not serve the site (status {status}), nothing changed")
         backup_dir.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         backup = backup_dir / f"{project}.domains.{stamp}.json"
@@ -407,6 +413,8 @@ def first_hop(url: str) -> tuple[int, str | None]:
             return resp.status, resp.headers.get("location")
     except urllib.error.HTTPError as err:
         return err.code, err.headers.get("location")
+    except (urllib.error.URLError, OSError):
+        return None, None  # DNS, TLS or connection failure
 
 
 def check_single_host(host: str, primary: str, hop: Callable[[str], tuple] = first_hop) -> str:
