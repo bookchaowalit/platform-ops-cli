@@ -4,22 +4,26 @@
 The standard, per project (fits the Hobby plan: 3 custom rules, 1 rate-limit rule):
 
 - custom rule ``allow-machine-paths`` (bypass): MCP, webhook/cron/payment hooks, feeds, sitemap,
-  OG images and well-known paths (anchored regexes), and Applebot only from Apple's 17.0.0.0/8
+  OG images and well-known paths (anchored regexes), and Applebot only from its published ranges
   (Vercel's "AI Crawlers" ruleset also lists it; a User-Agent alone is spoofable) skip the bot rules;
-- custom rule ``rate-limit-pages``: 300 requests / 60 s per IP (``log`` in S2, ``challenge`` in S4);
+- custom rule ``rate-limit-pages``: 300 requests / 60 s per IP on every path except those machine
+  paths (``log`` in S2, ``challenge`` in S4);
 - managed ``bot-protection``: ``log`` in S2, ``challenge`` in S4;
 - managed ``ai-bots``: AI crawlers (training) ``deny``, AI assistants ``allow`` (owner decision D-1).
 
 The script drives the Vercel CLI (``vercel firewall``; needs 68.0.0 or newer for ``--category``).
-It is a dry run unless ``--apply`` is given. With ``--apply`` it first saves the active config of each
-project to ``--backup-dir/<project>.json`` (default ``~/.local/state/vercel-firewall-backups``) (restore by publishing that file back), then upserts the
-rules and publishes with the effects digest the CLI asks for.
+It is a dry run unless ``--apply`` (with ``--approval``) is given. A project with unpublished draft
+changes, an unreadable active config, or a rate-limit rule of its own is skipped as failed, so the
+rollout never publishes someone else's draft or replaces a site's own limit. With ``--apply`` it saves
+the active config to ``--backup-dir/<project>.<UTC time>.json`` (default
+``~/.local/state/vercel-firewall-backups``; restore by publishing that file back), upserts the rules,
+and publishes with the effects digest the CLI asks for.
 
 Usage:
     python3 vercel_firewall_rollout.py site-a site-b            # show the plan, change nothing
-    python3 vercel_firewall_rollout.py --all --apply             # every project in the scope
-    python3 vercel_firewall_rollout.py --mode enforce site-a --apply   # S4: challenge instead of log
-    python3 vercel_firewall_rollout.py --check host.example.com  # live probe: GPTBot 403, search 200
+    python3 vercel_firewall_rollout.py --all --apply --jobs 4 --approval "owner 2026-11-29 chat"
+    python3 vercel_firewall_rollout.py --mode enforce site-a --apply --approval "..."   # S4: challenge
+    python3 vercel_firewall_rollout.py --check host.example.com  # GPTBot + spoofed 403, search 200
 """
 
 from __future__ import annotations
@@ -34,6 +38,7 @@ import sys
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -46,16 +51,28 @@ DEFAULT_CLI = "npx -y vercel@68.0.0"
 BYPASS_PATH_PATTERNS = (
     r"^/api/(mcp|hooks?|webhooks?|cron|stripe|line)(/|$)",
     r"^/\.well-known/",
-    r"^/(robots\.txt|favicon\.ico|manifest\.(webmanifest|json)|(feed|rss|atom)\.xml)$",
+    r"^/(robots\.txt|favicon\.ico|manifest\.(webmanifest|json))$",
+    r"^/([\w-]+-)?(feed|rss|atom)(-[\w]+)*\.xml$",
     r"^/(apple-)?icon\d*(\.\w+)?$",
     r"^/og(/|$)",
     r"(^|/)sitemap[\w-]*(/[\w-]+)?\.xml$",
     r"(^|/)(opengraph|twitter)-image(-\w+)?(\.\w+)?$",
 )
-# Search crawlers that Vercel's AI Crawlers ruleset also lists. A User-Agent is trivial to spoof,
-# so the bypass needs the crawler's published network too. Applebot crawls from Apple's 17.0.0.0/8;
-# Diffbot publishes no stable range, so it is not bypassed (it falls under the AI crawler deny).
-VERIFIED_SEARCH_CRAWLERS = (("Applebot", "17.0.0.0/8"),)
+# Applebot is a search crawler that Vercel's AI Crawlers ruleset also lists. A User-Agent is trivial
+# to spoof, so the bypass also needs one of the ranges Apple publishes for Applebot
+# (https://search.developer.apple.com/applebot.json, linked from https://support.apple.com/en-us/119829;
+# copied 2026-11-29, creationTime 2026-09-15). Diffbot publishes no stable range and is not bypassed.
+APPLEBOT_RANGES_URL = "https://search.developer.apple.com/applebot.json"
+APPLEBOT_IPV4 = (
+    "17.241.208.160/27", "17.241.193.160/27", "17.241.200.160/27", "17.166.192.48/28", "17.166.240.48/28",
+    "17.166.248.48/28", "17.166.20.0/24", "17.166.21.0/24", "17.166.22.0/24", "17.166.23.0/24",
+    "17.166.24.0/24", "17.166.25.0/24", "17.166.232.0/24", "17.166.233.0/24", "17.166.234.0/24",
+    "17.166.235.0/24", "17.166.236.0/24", "17.166.237.0/24", "17.166.150.0/24", "17.166.151.0/24",
+    "17.166.152.0/24", "17.166.153.0/24", "17.166.154.0/24", "17.166.155.0/24",
+)
+# Rate-limit rules this rollout created earlier under another name (S0 spike); any other rate-limit
+# rule belongs to the site and is reported as a conflict, never rewritten.
+OWNED_RATE_LIMIT_NAMES = ("rate-limit-pages", "spike-rate-limit-pages")
 
 TRAINING_UA = "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot) firewall-rollout-check/1"
 SEARCH_UA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html) firewall-rollout-check/1"
@@ -70,13 +87,12 @@ def _group(kind: str, op: str, value: str) -> dict:
 
 def bypass_rule() -> dict:
     groups = [_group("path", "re", pattern) for pattern in BYPASS_PATH_PATTERNS]
-    groups += [{"conditions": [{"type": "user_agent", "op": "sub", "value": ua},
-                               {"type": "ip_address", "op": "eq", "value": cidr}]}
-               for ua, cidr in VERIFIED_SEARCH_CRAWLERS]
+    groups.append({"conditions": [{"type": "user_agent", "op": "sub", "value": "Applebot"},
+                                  {"type": "ip_address", "op": "inc", "value": list(APPLEBOT_IPV4)}]})
     return {
         "name": "allow-machine-paths",
         "description": "anti-scraping: MCP, webhook/cron, feeds, sitemap, OG and well-known paths, and "
-                       "Applebot from Apple's network, skip bot rules",
+                       "Applebot from its published ranges, skip bot rules",
         "active": True,
         "conditionGroup": groups,
         "action": {"mitigate": {"action": "bypass"}},
@@ -89,7 +105,11 @@ def rate_limit_rule(mode: str = "log") -> dict:
         "name": "rate-limit-pages",
         "description": f"anti-scraping: per-IP page rate limit ({action})",
         "active": True,
-        "conditionGroup": [_group("path", "pre", "/")],
+        # The machine paths are excluded here too, so they are never counted or challenged even when
+        # this rule is evaluated before allow-machine-paths (rule order is kept on update).
+        "conditionGroup": [{"conditions": [{"type": "path", "op": "pre", "value": "/"},
+                                           {"type": "path", "op": "re", "neg": True,
+                                            "value": "|".join(f"({p})" for p in BYPASS_PATH_PATTERNS)}]}],
         "action": {"mitigate": {"action": "rate_limit", "rateLimit": {
             "algo": "fixed_window", "window": 60, "limit": 300, "keys": ["ip"], "action": action}}},
     }
@@ -126,31 +146,44 @@ def _json(out: str) -> dict:
     return json.JSONDecoder().raw_decode(out[start:])[0] if start >= 0 else {}
 
 
-def existing_rules(project: str, run: Runner) -> list[dict]:
+def existing_rules(project: str, run: Runner) -> tuple[list[dict], int]:
+    """Custom rules and the number of unpublished draft changes."""
     rc, out = run(["firewall", "rules", "list", "--project", project, "--json"])
     if rc:
         raise RuntimeError(f"rules list: {out.strip()[-200:]}")
     data = _json(out)
-    return data.get("rules") or data.get("customRules") or []
+    return data.get("rules") or data.get("customRules") or [], int(data.get("pendingChanges") or 0)
 
 
 def other_rate_limit_rule(rules: list[dict]) -> str | None:
+    """An earlier rollout rate-limit rule under another name; raises on a rate-limit rule the site owns."""
     for r in rules:
         action = ((r.get("action") or {}).get("mitigate") or {}).get("action")
-        if action == "rate_limit" and r.get("name") != "rate-limit-pages":
+        if action != "rate_limit" or r.get("name") == "rate-limit-pages":
+            continue
+        if r.get("name") in OWNED_RATE_LIMIT_NAMES:
             return r.get("id") or r.get("name")
+        raise RuntimeError(f"conflict: rate-limit rule {r.get('name')!r} is not the rollout's "
+                           "(Hobby allows one); change it by hand")
     return None
 
 
 def backup_active(project: str, run: Runner, backup_dir: Path) -> Path:
+    """Save the active config; stop unless it was read or the API says there is none (404)."""
     rc, out = run(["api", f"/v9/projects/{project}"])
     if rc:
         raise RuntimeError(f"project lookup: {out.strip()[-200:]}")
     pid = _json(out)["id"]
     rc, out = run(["api", f"/v1/security/firewall/config/active?projectId={pid}"])
-    config = _json(out) if rc == 0 else {"configured": False}
+    if rc == 0:
+        config = _json(out)
+    elif re.search(r"\b404\b|not[ _]found", out, re.I):
+        config = {"configured": False}
+    else:
+        raise RuntimeError(f"backup: active config unreadable, nothing changed: {out.strip()[-200:]}")
     backup_dir.mkdir(parents=True, exist_ok=True)
-    path = backup_dir / f"{project}.json"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    path = backup_dir / f"{project}.{stamp}.json"  # never overwrite an earlier restore point
     path.write_text(json.dumps(config, indent=2) + "\n")
     return path
 
@@ -172,15 +205,28 @@ def publish(project: str, run: Runner) -> str:
     return "published"
 
 
+def describe(cmd: list[str]) -> str:
+    """One readable line per planned change: rule, add/update, and the action it sets."""
+    if "--data" in cmd:
+        rule = json.loads(cmd[cmd.index("--data") + 1])
+        mitigate = rule["action"]["mitigate"]
+        action = (mitigate.get("rateLimit") or {}).get("action", mitigate["action"])
+        return f"{cmd[2]} {rule['name']} ({mitigate['action']}, {action})"
+    extra = " ".join(cmd[4:cmd.index("--project")])
+    return f"update {cmd[3]} {extra}"
+
+
 def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode: str = "log") -> dict:
     try:
-        rules = existing_rules(project, run)
+        rules, pending = existing_rules(project, run)
+        if pending:
+            # publish would ship someone else's unpublished draft together with the rollout.
+            raise RuntimeError(f"project has {pending} unpublished draft change(s); publish or discard them first")
         existing = {r.get("name", "") for r in rules}
         target = None if "rate-limit-pages" in existing else other_rate_limit_rule(rules)
         plan = build_plan(project, existing, mode, target)
         if not apply:
-            return {"project": project, "status": "planned", "existing": sorted(existing),
-                    "plan": [" ".join(c[:4]) for c in plan]}
+            return {"project": project, "status": "planned", "mode": mode, "plan": [describe(c) for c in plan]}
         backup = backup_active(project, run, backup_dir)
         for cmd in plan:
             rc, out = run(cmd)
@@ -216,12 +262,16 @@ def http_status(host: str, ua: str) -> int:
 def check_host(host: str, status: Callable[[str, str], int] = http_status) -> dict:
     got = {"training": status(host, TRAINING_UA), "spoofed": status(host, SPOOFED_UA),
            "search": status(host, SEARCH_UA), "browser": status(host, BROWSER_UA)}
-    if got["search"] >= 400 and got["browser"] < 400:
+    if got["browser"] >= 400:
+        verdict = "inconclusive"  # e.g. Deployment Protection: every probe is refused
+    elif got["search"] >= 400:
         verdict = "search-blocked"
-    elif got["training"] != 403:
+    elif got["training"] < 400:
         verdict = "ai-crawler-open"
-    elif got["spoofed"] != 403:
+    elif got["spoofed"] < 400:
         verdict = "spoofable-bypass"
+    elif got["training"] != 403 or got["spoofed"] != 403:
+        verdict = "inconclusive"  # 429/5xx says nothing about the AI Crawlers rule
     else:
         verdict = "ok"
     return {"host": host, **got, "verdict": verdict}
@@ -247,25 +297,38 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--backup-dir", type=Path, default=Path.home() / ".local/state/vercel-firewall-backups",
                     help="where the active config of each project is saved before a change (outside Git)")
     ap.add_argument("--jobs", type=int, default=1, help="projects changed in parallel")
+    ap.add_argument("--approval", help="with --apply: who approved this change and where (recorded in each result)")
     ap.add_argument("--cli", default=os.environ.get("VERCEL_CLI", DEFAULT_CLI))
     args = ap.parse_args(argv)
 
     if args.check:
+        if not args.projects:
+            ap.error("--check needs at least one host")
         results = [check_host(h) for h in args.projects]
         print(json.dumps(results, indent=2))
         return 0 if all(r["verdict"] == "ok" for r in results) else 1
 
+    if args.apply and not (args.approval or "").strip():
+        ap.error("--apply changes production firewalls: pass --approval '<who> <date> <where>'")
     run = cli_runner(args.cli)
-    projects = list_projects(run) if args.all else args.projects
+    projects = list(dict.fromkeys(list_projects(run) if args.all else args.projects))  # each project once
     if not projects:
         ap.error("name projects or pass --all")
     failed = 0
-    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+    pool = ThreadPoolExecutor(max_workers=max(1, args.jobs))
+    try:
         futures = [pool.submit(apply_project, p, run, args.backup_dir, args.apply, args.mode) for p in projects]
         for future in as_completed(futures):
             result = future.result()
+            if args.apply:
+                result["approval"] = args.approval
             failed += result["status"] == "failed"
             print(json.dumps(result, ensure_ascii=False), flush=True)
+    except KeyboardInterrupt:
+        pool.shutdown(wait=True, cancel_futures=True)  # projects not started yet are not touched
+        print(json.dumps({"status": "interrupted"}), flush=True)
+        return 130
+    pool.shutdown(wait=True)
     return 1 if failed else 0
 
 

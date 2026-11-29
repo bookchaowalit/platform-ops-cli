@@ -22,9 +22,13 @@ SPEC.loader.exec_module(fw)
 class FakeCli:
     """Records Vercel CLI calls and answers them from a small script."""
 
-    def __init__(self, existing=(), publish_digest: str | None = "ab12cd", fail_on=None):
+    def __init__(self, existing=(), publish_digest: str | None = "ab12cd", fail_on=None, pending=0,
+                 config_reply=None, rules=None):
         self.calls: list[list[str]] = []
         self.existing = list(existing)
+        self.pending = pending
+        self.config_reply = config_reply
+        self.rules = rules
         self.publish_digest = publish_digest
         self.fail_on = fail_on
 
@@ -35,9 +39,12 @@ class FakeCli:
         if args[:2] == ["api", "/v9/projects/site-a"]:
             return 0, json.dumps({"id": "prj_1", "name": "site-a"})
         if args[0] == "api" and "firewall/config/active" in args[1]:
+            if self.config_reply:
+                return self.config_reply
             return 0, json.dumps({"rules": [{"name": n} for n in self.existing]})
         if args[:3] == ["firewall", "rules", "list"]:
-            return 0, json.dumps({"rules": [{"name": n} for n in self.existing]})
+            rules = self.rules if self.rules is not None else [{"name": n} for n in self.existing]
+            return 0, json.dumps({"rules": rules, "pendingChanges": self.pending})
         if args[:2] == ["firewall", "publish"] and "--effects-digest" not in args:
             return 1, f"Re-run with --confirm-name site-a --effects-digest {self.publish_digest}"
         if args[:2] == ["firewall", "publish"]:
@@ -53,17 +60,26 @@ class StandardRulesTest(unittest.TestCase):
         groups = fw.bypass_rule()["conditionGroup"]
         return any(len(g["conditions"]) == 1 and re.search(g["conditions"][0]["value"], path) for g in groups)
 
+    def _rate_limited(self, path):
+        conds = fw.rate_limit_rule()["conditionGroup"][0]["conditions"]
+        for c in conds:
+            hit = path.startswith(c["value"]) if c["op"] == "pre" else bool(re.search(c["value"], path))
+            if hit == bool(c.get("neg")):
+                return False
+        return True
+
     def test_bypass_rule_keeps_machine_paths_open(self):
         for path in ("/api/mcp", "/api/mcp/sse", "/api/hooks/telegram", "/api/webhook", "/api/stripe/webhook",
                      "/api/line", "/api/cron/daily", "/.well-known/security.txt", "/robots.txt", "/sitemap.xml",
-                     "/sitemap-0.xml", "/blog/sitemap/1.xml", "/feed.xml", "/favicon.ico", "/manifest.webmanifest",
+                     "/sitemap-0.xml", "/blog/sitemap/1.xml", "/feed.xml",
+                     "/rss-th.xml", "/projects-rss.xml", "/projects-rss-th.xml", "/favicon.ico", "/manifest.webmanifest",
                      "/icon", "/icon.png", "/icon1.svg", "/apple-icon.png", "/og", "/og/post-1",
                      "/opengraph-image", "/blog/post/opengraph-image-abc12", "/twitter-image.png"):
             self.assertTrue(self._bypassed(path), path)
 
     def test_bypass_rule_does_not_open_ordinary_pages(self):
         # Security review 2026-11-29: unanchored prefixes let pages inherit the bypass.
-        for path in ("/", "/iconic-design", "/og-story", "/ogre", "/manifesto", "/favicon-gallery",
+        for path in ("/", "/iconic-design", "/og-story", "/rss", "/my-feed.html", "/products.xml", "/ogre", "/manifesto", "/favicon-gallery",
                      "/sitemap-page", "/products.xml.html", "/api/mcpx", "/api/hooksmith", "/blog/post",
                      "/api/data", "/robots.txt.bak", "/opengraph-images/gallery"):
             self.assertFalse(self._bypassed(path), path)
@@ -72,10 +88,21 @@ class StandardRulesTest(unittest.TestCase):
         groups = fw.bypass_rule()["conditionGroup"]
         ua_groups = [g for g in groups if any(c["type"] == "user_agent" for c in g["conditions"])]
         self.assertEqual(len(ua_groups), 1)
-        types = {c["type"]: c["value"] for c in ua_groups[0]["conditions"]}
-        self.assertEqual(types, {"user_agent": "Applebot", "ip_address": "17.0.0.0/8"})
-        values = [c["value"] for g in groups for c in g["conditions"]]
-        self.assertNotIn("Diffbot", values)
+        conds = {c["type"]: c for c in ua_groups[0]["conditions"]}
+        self.assertEqual(conds["user_agent"]["value"], "Applebot")
+        # Apple's published Applebot ranges, not all of Apple's 17.0.0.0/8 (Codex review 2026-11-29).
+        self.assertEqual(conds["ip_address"]["op"], "inc")
+        self.assertIn("17.241.208.160/27", conds["ip_address"]["value"])
+        self.assertNotIn("17.0.0.0/8", conds["ip_address"]["value"])
+        values = [str(c["value"]) for g in groups for c in g["conditions"]]
+        self.assertFalse([v for v in values if "Diffbot" in v])
+
+    def test_rate_limit_skips_machine_paths_whatever_the_rule_order(self):
+        # Vercel keeps rule order on update, so the bypass rule may run after the rate limit.
+        for path in ("/api/webhook", "/api/mcp", "/robots.txt", "/sitemap.xml", "/rss-th.xml"):
+            self.assertFalse(self._rate_limited(path), path)
+        for path in ("/", "/blog/post", "/api/data"):
+            self.assertTrue(self._rate_limited(path), path)
 
     def test_rate_limit_rule_logs_only_during_s2(self):
         rl = fw.rate_limit_rule()["action"]["mitigate"]
@@ -133,13 +160,61 @@ class ApplyTest(unittest.TestCase):
         cli = FakeCli(existing=["allow-machine-paths"])
         with tempfile.TemporaryDirectory() as d:
             result = fw.apply_project("site-a", cli, Path(d), apply=True)
-            backup = json.loads((Path(d) / "site-a.json").read_text())
+            files = list(Path(d).glob("site-a.*.json"))
+            self.assertEqual(len(files), 1)
+            backup = json.loads(files[0].read_text())
             self.assertEqual(backup["rules"][0]["name"], "allow-machine-paths")
         self.assertEqual(result["status"], "published")
         confirm = cli.calls[-1]
         self.assertEqual(confirm[:2], ["firewall", "publish"])
         self.assertIn("ab12cd", confirm)
         self.assertEqual(confirm[confirm.index("--confirm-name") + 1], "site-a")
+
+    def test_existing_draft_is_never_published_with_the_rollout(self):
+        cli = FakeCli(pending=2)
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("draft", result["error"])
+        self.assertEqual(cli.writes(), [])
+
+    def test_unreadable_active_config_stops_before_any_change(self):
+        cli = FakeCli(config_reply=(1, "Error: 503 Service Unavailable"))
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+            self.assertEqual(list(Path(d).iterdir()), [])
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(cli.writes(), [])
+
+    def test_project_without_config_is_backed_up_as_unconfigured(self):
+        cli = FakeCli(config_reply=(1, "Error: Not Found (404)"))
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+            backup = json.loads(next(Path(d).glob("site-a.*.json")).read_text())
+        self.assertEqual(result["status"], "published")
+        self.assertEqual(backup, {"configured": False})
+
+    def test_second_run_keeps_the_first_restore_point(self):
+        with tempfile.TemporaryDirectory() as d:
+            fw.apply_project("site-a", FakeCli(), Path(d), apply=True)
+            fw.apply_project("site-a", FakeCli(), Path(d), apply=True)
+            self.assertEqual(len(list(Path(d).glob("site-a.*.json"))), 2)
+
+    def test_site_owned_rate_limit_rule_is_a_conflict_not_rewritten(self):
+        rules = [{"id": "rule_login", "name": "login-limit", "action": {"mitigate": {"action": "rate_limit"}}}]
+        cli = FakeCli(rules=rules)
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("login-limit", result["error"])
+        self.assertEqual(cli.writes(), [])
+
+    def test_dry_run_shows_rule_names_and_actions(self):
+        log = fw.apply_project("site-a", FakeCli(), Path("/nonexistent"), apply=False)["plan"]
+        enforce = fw.apply_project("site-a", FakeCli(), Path("/nonexistent"), apply=False, mode="enforce")["plan"]
+        self.assertIn("add rate-limit-pages (rate_limit, log)", log)
+        self.assertIn("add rate-limit-pages (rate_limit, challenge)", enforce)
+        self.assertIn("update bot-protection --action challenge", enforce)
 
     def test_failed_rule_change_stops_before_publish(self):
         cli = FakeCli(fail_on="bot-protection")
@@ -191,9 +266,39 @@ class CheckTest(unittest.TestCase):
         statuses[fw.TRAINING_UA] = 403
         statuses[fw.SPOOFED_UA] = 200
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "spoofable-bypass")
+        statuses[fw.SPOOFED_UA] = 429
+        self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "inconclusive")
         statuses[fw.SPOOFED_UA] = 403
         statuses[fw.SEARCH_UA] = 403
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "search-blocked")
+        # Deployment Protection: every probe refused is not a pass.
+        all_refused = fw.check_host("x.example", lambda host, ua: 401)
+        self.assertEqual(all_refused["verdict"], "inconclusive")
+
+
+class MainTest(unittest.TestCase):
+    def test_apply_needs_an_approval_reference(self):
+        with self.assertRaises(SystemExit):
+            fw.main(["site-a", "--apply"])
+
+    def test_check_needs_a_host(self):
+        with self.assertRaises(SystemExit):
+            fw.main(["--check"])
+
+    def test_each_project_runs_once(self):
+        seen = []
+
+        def fake_apply(project, *args):
+            seen.append(project)
+            return {"project": project, "status": "planned"}
+
+        original = fw.apply_project
+        fw.apply_project = fake_apply
+        try:
+            fw.main(["site-a", "site-a", "site-b", "--jobs", "2"])
+        finally:
+            fw.apply_project = original
+        self.assertEqual(sorted(seen), ["site-a", "site-b"])
 
 
 if __name__ == "__main__":
