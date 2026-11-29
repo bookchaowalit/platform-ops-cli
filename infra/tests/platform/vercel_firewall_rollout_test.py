@@ -437,10 +437,94 @@ class CheckTest(unittest.TestCase):
         self.assertEqual(all_refused["verdict"], "inconclusive")
 
 
+def _dom(name, redirect=None, branch=None):
+    return {"name": name, "redirect": redirect, "gitBranch": branch, "verified": True}
+
+
+class SingleHostTest(unittest.TestCase):  # anti-scraping plan L5
+    def test_vercel_app_redirects_to_the_only_custom_domain(self):
+        plan = fw.plan_single_host("site-a", [_dom("site-a.vercel.app"), _dom("a.example.com"),
+                                              _dom("www.a.example.com", redirect="a.example.com")])
+        self.assertEqual(plan, {"project": "site-a", "to": "a.example.com", "from": ["site-a.vercel.app"]})
+
+    def test_no_custom_domain_or_already_redirected_needs_nothing(self):
+        self.assertIsNone(fw.plan_single_host("site-a", [_dom("site-a.vercel.app")]))
+        done = fw.plan_single_host("site-a", [_dom("site-a.vercel.app", redirect="a.example.com"), _dom("a.example.com")])
+        self.assertEqual(done["from"], [])
+
+    def test_several_custom_domains_need_a_named_primary(self):
+        doms = [_dom("site-a.vercel.app"), _dom("a.example.com"), _dom("b.example.com")]
+        with self.assertRaises(RuntimeError):
+            fw.plan_single_host("site-a", doms)
+        self.assertEqual(fw.plan_single_host("site-a", doms, primary="b.example.com")["to"], "b.example.com")
+        with self.assertRaises(RuntimeError):  # a primary the project does not serve
+            fw.plan_single_host("site-a", doms, primary="c.example.com")
+
+    def test_branch_domains_are_not_touched(self):
+        plan = fw.plan_single_host("site-a", [_dom("site-a.vercel.app"), _dom("site-a-git-dev.vercel.app", branch="dev"),
+                                              _dom("a.example.com")])
+        self.assertEqual(plan["from"], ["site-a.vercel.app"])
+
+    def test_apply_backs_up_patches_and_reads_back(self):
+        calls = []
+        state = {"site-a.vercel.app": {"name": "site-a.vercel.app", "redirect": None}}
+
+        def run(args):
+            calls.append(args)
+            if args[:2] == ["api", "/v9/projects/site-a/domains?limit=100"]:
+                return 0, json.dumps({"domains": [dict(state["site-a.vercel.app"], gitBranch=None),
+                                                  _dom("a.example.com")]})
+            if args[0] == "api" and "-X" in args:
+                assert args[args.index("-X") + 1] == "PATCH"
+                assert "/v9/projects/site-a/domains/site-a.vercel.app" in args
+                fields = [args[i + 1] for i, x in enumerate(args) if x in ("-f", "-F")]
+                body = {k: (int(v) if v.isdigit() else v) for k, v in (f.split("=", 1) for f in fields)}
+                state["site-a.vercel.app"].update(body)
+                return 0, json.dumps(state["site-a.vercel.app"])
+            if args[:2] == ["api", "/v9/projects/site-a/domains/site-a.vercel.app"]:
+                return 0, json.dumps(state["site-a.vercel.app"])
+            return 1, "unexpected"
+
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_single_host("site-a", run, Path(d), apply=True)
+            backup = json.loads(next(Path(d).glob("site-a.domains.*.json")).read_text())
+        self.assertEqual(result["status"], "redirected")
+        self.assertEqual(backup["site-a.vercel.app"]["redirect"], None)
+        self.assertEqual(state["site-a.vercel.app"]["redirect"], "a.example.com")
+        self.assertEqual(state["site-a.vercel.app"]["redirectStatusCode"], 308)
+
+    def test_dry_run_changes_nothing(self):
+        def run(args):
+            if "-X" in args:
+                raise AssertionError("dry run must not write")
+            return 0, json.dumps({"domains": [_dom("site-a.vercel.app"), _dom("a.example.com")]})
+
+        result = fw.apply_single_host("site-a", run, Path("/nonexistent"), apply=False)
+        self.assertEqual(result, {"project": "site-a", "status": "planned", "to": "a.example.com",
+                                  "from": ["site-a.vercel.app"]})
+
+    def test_check_single_host_expects_a_308_to_the_primary(self):
+        self.assertEqual(fw.check_single_host("site-a.vercel.app", "a.example.com",
+                                              lambda url: (308, "https://a.example.com/")), "ok")
+        self.assertEqual(fw.check_single_host("site-a.vercel.app", "a.example.com",
+                                              lambda url: (200, None)), "not-redirected")
+
+
 class MainTest(unittest.TestCase):
     def test_apply_needs_an_approval_reference(self):
         with self.assertRaises(SystemExit):
             fw.main(["site-a", "--apply"])
+
+    def test_single_host_mode_runs_only_the_l5_change_and_honours_exclude(self):
+        seen = []
+        original = fw.apply_single_host
+        fw.apply_single_host = lambda project, *args: seen.append((project, args[-1])) or {"project": project,
+                                                                                          "status": "planned"}
+        try:
+            fw.main(["a", "b", "c", "--single-host", "--exclude", "b", "--primary", "c=c.example.com"])
+        finally:
+            fw.apply_single_host = original
+        self.assertEqual(sorted(seen), [("a", None), ("c", "c.example.com")])
 
     def test_check_needs_a_host(self):
         with self.assertRaises(SystemExit):

@@ -13,6 +13,9 @@ The standard, per project (fits the Hobby plan: 3 custom rules, 1 rate-limit rul
   ruleset misses;
 - managed ``ai-bots``: AI crawlers (training) ``deny``, AI assistants ``allow`` (owner decision D-1).
 
+``--single-host`` (plan L5) instead redirects each project's production ``vercel.app`` domain with a
+308 to its custom domain (``--primary`` when it has several, ``--exclude`` for hosts used as an API).
+
 The script drives the Vercel CLI (``vercel firewall``; needs 68.0.0 or newer for ``--category``).
 It is a dry run unless ``--apply`` (with ``--approval``) is given. A project with unpublished draft
 changes, an unreadable active config, or a rate-limit rule of its own is skipped as failed, so the
@@ -38,6 +41,7 @@ import shlex
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -338,6 +342,80 @@ def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode
         return {"project": project, "status": "failed", "error": str(ex)[:300]}
 
 
+# --- L5: one host per site --------------------------------------------------------------------
+# The production ``<project>.vercel.app`` domain answers 308 to the site's custom domain, so scrapers
+# and search engines see one host. A project-domain redirect is configuration only: no deploy.
+
+
+def plan_single_host(project: str, domains: list[dict], primary: str | None = None) -> dict | None:
+    """Which vercel.app domains to redirect, and where; None when the project has no custom domain."""
+    production = [d for d in domains if not d.get("gitBranch")]
+    custom = [d["name"] for d in production if not d["name"].endswith(".vercel.app") and not d.get("redirect")]
+    if not custom:
+        return None
+    if primary and primary not in custom:
+        raise RuntimeError(f"primary {primary!r} is not a custom domain the project serves: {custom}")
+    if not primary and len(custom) > 1:
+        raise RuntimeError(f"several custom domains {custom}: name the primary with --primary {project}=<domain>")
+    to = primary or custom[0]
+    todo = [d["name"] for d in production if d["name"].endswith(".vercel.app") and d.get("redirect") != to]
+    return {"project": project, "to": to, "from": todo}
+
+
+def apply_single_host(project: str, run: Runner, backup_dir: Path, apply: bool, primary: str | None = None) -> dict:
+    try:
+        rc, out = run(["api", f"/v9/projects/{project}/domains?limit=100"])
+        if rc:
+            raise RuntimeError(f"domains: {out.strip()[-200:]}")
+        domains = _json(out).get("domains")
+        if not isinstance(domains, list):
+            raise RuntimeError("domains: no domain list, nothing changed")
+        plan = plan_single_host(project, domains, primary)
+        if plan is None:
+            return {"project": project, "status": "skipped", "reason": "no custom domain"}
+        if not apply:
+            return {"project": project, "status": "planned", "to": plan["to"], "from": plan["from"]}
+        if not plan["from"]:
+            return {"project": project, "status": "nochange", "to": plan["to"]}
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+        backup = backup_dir / f"{project}.domains.{stamp}.json"
+        backup.write_text(json.dumps({d["name"]: d for d in domains}, indent=2) + "\n")
+        for name in plan["from"]:
+            path = f"/v9/projects/{project}/domains/{name}"
+            rc, out = run(["api", "-X", "PATCH", path, "-f", f"redirect={plan['to']}", "-F", "redirectStatusCode=308"])
+            if rc:
+                raise RuntimeError(f"patch {name}: {out.strip()[-200:]}")
+            rc, out = run(["api", path])
+            got = _json(out) if rc == 0 else {}
+            if got.get("redirect") != plan["to"] or got.get("redirectStatusCode") != 308:
+                raise RuntimeError(f"{name} did not read back as a 308 to {plan['to']}")
+        return {"project": project, "status": "redirected", "to": plan["to"], "from": plan["from"],
+                "backup": str(backup)}
+    except Exception as ex:
+        return {"project": project, "status": "failed", "error": str(ex)[:300]}
+
+
+def first_hop(url: str) -> tuple[int, str | None]:
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    opener = urllib.request.build_opener(NoRedirect)
+    try:
+        with opener.open(urllib.request.Request(url, headers={"User-Agent": BROWSER_UA}), timeout=20) as resp:
+            return resp.status, resp.headers.get("location")
+    except urllib.error.HTTPError as err:
+        return err.code, err.headers.get("location")
+
+
+def check_single_host(host: str, primary: str, hop: Callable[[str], tuple] = first_hop) -> str:
+    status, location = hop(f"https://{host}/")
+    if status == 308 and urllib.parse.urlsplit(location or "").hostname == primary:
+        return "ok"
+    return "not-redirected"
+
+
 def list_projects(run: Runner) -> list[str]:
     names, url = [], "/v9/projects?limit=100"
     while url:
@@ -402,6 +480,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--jobs", type=int, default=1, help="projects changed in parallel")
     ap.add_argument("--custom-rule-limit", type=int, default=HOBBY_CUSTOM_RULE_LIMIT,
                     help="custom rules the plan allows per project (Hobby 3; raise it for Pro/Enterprise)")
+    ap.add_argument("--single-host", action="store_true",
+                    help="L5: redirect each project's production vercel.app domain (308) to its custom domain")
+    ap.add_argument("--primary", action="append", default=[], metavar="PROJECT=DOMAIN",
+                    help="with --single-host: the custom domain to keep for a project that has several")
+    ap.add_argument("--exclude", action="append", default=[], metavar="PROJECT",
+                    help="skip this project (e.g. its vercel.app host is called as an API or allowed in CORS)")
     ap.add_argument("--approval", help="with --apply: who approved this change and where (recorded in each result)")
     ap.add_argument("--cli", default=os.environ.get("VERCEL_CLI", DEFAULT_CLI))
     args = ap.parse_args(argv)
@@ -417,6 +501,8 @@ def main(argv: list[str] | None = None) -> int:
         ap.error("--apply changes production firewalls: pass --approval '<who> <date> <where>'")
     run = cli_runner(args.cli)
     projects = list(dict.fromkeys(list_projects(run) if args.all else args.projects))  # each project once
+    projects = [p for p in projects if p not in set(args.exclude)]
+    primaries = dict(x.split("=", 1) for x in args.primary)
     if not projects:
         ap.error("name projects or pass --all")
     failed = 0
@@ -434,8 +520,12 @@ def main(argv: list[str] | None = None) -> int:
 
     pool = ThreadPoolExecutor(max_workers=max(1, args.jobs))
     try:
-        futures = [pool.submit(apply_project, p, run, args.backup_dir, args.apply, args.mode,
-                               args.custom_rule_limit) for p in projects]
+        if args.single_host:
+            futures = [pool.submit(apply_single_host, p, run, args.backup_dir, args.apply, primaries.get(p))
+                       for p in projects]
+        else:
+            futures = [pool.submit(apply_project, p, run, args.backup_dir, args.apply, args.mode,
+                                   args.custom_rule_limit) for p in projects]
         for future in as_completed(futures):
             report(future)
     except KeyboardInterrupt:
