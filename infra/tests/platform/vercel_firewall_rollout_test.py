@@ -130,11 +130,41 @@ class StandardRulesTest(unittest.TestCase):
         self.assertEqual(bot[bot.index("--action") + 1], "challenge")
 
 
+class DenyTrainingUaTest(unittest.TestCase):
+    def test_deny_rule_blocks_crawlers_the_ai_ruleset_misses(self):
+        rule = fw.deny_training_ua_rule()
+        self.assertEqual(rule["name"], "deny-ai-training-ua")
+        self.assertEqual(rule["action"]["mitigate"]["action"], "deny")
+        uas = {c["value"] for g in rule["conditionGroup"] for c in g["conditions"]}
+        self.assertEqual(uas, {"MistralAI-Training", "KimiBot"})
+        self.assertTrue(all(c["type"] == "user_agent" and c["op"] == "sub"
+                            for g in rule["conditionGroup"] for c in g["conditions"]))
+
+    def test_plan_adds_the_deny_rule_once_and_updates_it_later(self):
+        new = [c for c in fw.build_plan("site-a", existing=set()) if "deny-ai-training-ua" in " ".join(c)]
+        self.assertEqual([c[:3] for c in new], [["firewall", "rules", "add"]])
+        again = fw.build_plan("site-a", existing={"allow-machine-paths", "rate-limit-pages", "deny-ai-training-ua"})
+        self.assertIn(["firewall", "rules", "update", "deny-ai-training-ua"], [c[:4] for c in again])
+
+    def test_no_room_for_the_deny_rule_is_a_conflict(self):
+        rules = [{"name": "allow-machine-paths"}, {"name": "rate-limit-pages",
+                  "action": {"mitigate": {"action": "rate_limit"}}}, {"name": "site-geo-block"}]
+        cli = FakeCli(rules=rules)
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("site-geo-block", result["error"])
+        self.assertEqual(cli.writes(), [])
+
+    def test_publish_preview_accepts_the_deny_rule(self):
+        fw.check_preview('  + Added rule "deny-ai-training-ua"\n"Makes 1 draft change live"')
+
+
 class PlanTest(unittest.TestCase):
     def test_new_project_adds_rules_and_sets_managed_rulesets(self):
         cmds = fw.build_plan("site-a", existing=set())
         adds = [c for c in cmds if c[:3] == ["firewall", "rules", "add"]]
-        self.assertEqual(len(adds), 2)
+        self.assertEqual(len(adds), 3)
         joined = [" ".join(c) for c in cmds]
         self.assertTrue(any("ai-bots --category ai-crawlers --action deny" in j for j in joined))
         self.assertTrue(any("ai-bots --category ai-assistants --action allow" in j for j in joined))
@@ -142,7 +172,8 @@ class PlanTest(unittest.TestCase):
 
     def test_existing_rules_are_updated_not_duplicated(self):
         cmds = fw.build_plan("site-a", existing={"allow-machine-paths", "rate-limit-pages"})
-        self.assertFalse([c for c in cmds if c[:3] == ["firewall", "rules", "add"]])
+        adds = [c for c in cmds if c[:3] == ["firewall", "rules", "add"]]
+        self.assertEqual([json.loads(c[c.index("--data") + 1])["name"] for c in adds], ["deny-ai-training-ua"])
         updates = [c for c in cmds if c[:3] == ["firewall", "rules", "update"] and "--data" in c]
         self.assertEqual({c[3] for c in updates}, {"allow-machine-paths", "rate-limit-pages"})
 
@@ -155,7 +186,8 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(target, "rule_spike_1")
         cmds = fw.build_plan("site-a", existing={"allow-machine-paths", "spike-rate-limit-pages"},
                              rate_limit_target=target)
-        self.assertFalse([c for c in cmds if c[:3] == ["firewall", "rules", "add"]])
+        adds = [c for c in cmds if c[:3] == ["firewall", "rules", "add"]]
+        self.assertEqual([json.loads(c[c.index("--data") + 1])["name"] for c in adds], ["deny-ai-training-ua"])
         self.assertIn(["firewall", "rules", "update", "rule_spike_1"], [c[:4] for c in cmds])
 
 
@@ -311,7 +343,12 @@ class ProjectsTest(unittest.TestCase):
 
 class CheckTest(unittest.TestCase):
     def test_check_expects_training_crawler_blocked_and_search_allowed(self):
-        statuses = {fw.TRAINING_UA: 403, fw.SPOOFED_UA: 403, fw.SEARCH_UA: 200, fw.BROWSER_UA: 200}
+        statuses = {fw.TRAINING_UA: 403, fw.MISSED_TRAINING_UA: 403, fw.SPOOFED_UA: 403,
+                    fw.SEARCH_UA: 200, fw.BROWSER_UA: 200}
+        self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ok")
+        statuses[fw.MISSED_TRAINING_UA] = 200
+        self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ai-crawler-open")
+        statuses[fw.MISSED_TRAINING_UA] = 403
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ok")
         statuses[fw.TRAINING_UA] = 200
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ai-crawler-open")

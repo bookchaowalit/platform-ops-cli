@@ -9,6 +9,8 @@ The standard, per project (fits the Hobby plan: 3 custom rules, 1 rate-limit rul
 - custom rule ``rate-limit-pages``: 300 requests / 60 s per IP on every path except those machine
   paths (``log`` in S2, ``challenge`` in S4);
 - managed ``bot-protection``: ``log`` in S2, ``challenge`` in S4;
+- custom rule ``deny-ai-training-ua``: deny MistralAI-Training and KimiBot, which the AI Crawlers
+  ruleset misses;
 - managed ``ai-bots``: AI crawlers (training) ``deny``, AI assistants ``allow`` (owner decision D-1).
 
 The script drives the Vercel CLI (``vercel firewall``; needs 68.0.0 or newer for ``--category``).
@@ -75,9 +77,15 @@ APPLEBOT_IPV4 = (
 # Rate-limit rules this rollout created earlier under another name (S0 spike); any other rate-limit
 # rule belongs to the site and is reported as a conflict, never rewritten.
 OWNED_RATE_LIMIT_NAMES = ("rate-limit-pages", "spike-rate-limit-pages")
+# Training crawlers that Vercel's AI Crawlers ruleset does not block (tested 2026-11-29: both got 200).
+# A deny by user agent cannot be abused by spoofing, so the user agent alone is enough here.
+DENY_TRAINING_UAS = ("MistralAI-Training", "KimiBot")
+HOBBY_CUSTOM_RULE_LIMIT = 3
 
 TRAINING_UA = "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot) firewall-rollout-check/1"
 SEARCH_UA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html) firewall-rollout-check/1"
+# A training crawler the AI Crawlers ruleset misses; the deny-ai-training-ua rule must block it.
+MISSED_TRAINING_UA = "Mozilla/5.0 (compatible; MistralAI-Training/1.0; +https://docs.mistral.ai/robots) firewall-rollout-check/1"
 # A scraper pretending to be a bypassed crawler; must be blocked like any training crawler.
 SPOOFED_UA = "Mozilla/5.0 (compatible; GPTBot/1.2; Applebot/0.1) firewall-rollout-check/1"
 BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
@@ -117,6 +125,17 @@ def rate_limit_rule(mode: str = "log") -> dict:
     }
 
 
+def deny_training_ua_rule() -> dict:
+    return {
+        "name": "deny-ai-training-ua",
+        "description": "anti-scraping: deny training crawlers the AI Crawlers ruleset misses "
+                       "(MistralAI-Training, KimiBot)",
+        "active": True,
+        "conditionGroup": [_group("user_agent", "sub", ua) for ua in DENY_TRAINING_UAS],
+        "action": {"mitigate": {"action": "deny"}},
+    }
+
+
 def build_plan(project: str, existing: set[str], mode: str = "log",
                rate_limit_target: str | None = None) -> list[list[str]]:
     """CLI calls (without ``vercel``) that bring one project to the standard, before publish.
@@ -126,7 +145,7 @@ def build_plan(project: str, existing: set[str], mode: str = "log",
     """
     scope = ["--project", project, "--yes"]
     cmds = []
-    for rule in (bypass_rule(), rate_limit_rule(mode)):
+    for rule in (bypass_rule(), rate_limit_rule(mode), deny_training_ua_rule()):
         data = json.dumps(rule, separators=(",", ":"))
         target = rule["name"] if rule["name"] in existing else None
         if target is None and rule["name"] == "rate-limit-pages":
@@ -198,7 +217,7 @@ def backup_active(project: str, run: Runner, backup_dir: Path) -> Path:
     return path
 
 
-ROLLOUT_RULE_NAMES = ("allow-machine-paths", *OWNED_RATE_LIMIT_NAMES)
+ROLLOUT_RULE_NAMES = ("allow-machine-paths", *OWNED_RATE_LIMIT_NAMES, "deny-ai-training-ua")
 
 
 def check_preview(out: str) -> None:
@@ -255,6 +274,10 @@ def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode
             raise RuntimeError(f"project has {pending} unpublished draft change(s); publish or discard them first")
         existing = {r.get("name", "") for r in rules}
         target = None if "rate-limit-pages" in existing else other_rate_limit_rule(rules)
+        foreign = sorted(n for n in existing if n not in ROLLOUT_RULE_NAMES)
+        if len(foreign) + 3 > HOBBY_CUSTOM_RULE_LIMIT:
+            raise RuntimeError(f"conflict: no room for the rollout's 3 custom rules next to {foreign} "
+                               f"(Hobby allows {HOBBY_CUSTOM_RULE_LIMIT})")
         plan = build_plan(project, existing, mode, target)
         if not apply:
             return {"project": project, "status": "planned", "mode": mode, "plan": [describe(c) for c in plan]}
@@ -291,17 +314,18 @@ def http_status(host: str, ua: str) -> int:
 
 
 def check_host(host: str, status: Callable[[str, str], int] = http_status) -> dict:
-    got = {"training": status(host, TRAINING_UA), "spoofed": status(host, SPOOFED_UA),
+    got = {"training": status(host, TRAINING_UA), "missed": status(host, MISSED_TRAINING_UA),
+           "spoofed": status(host, SPOOFED_UA),
            "search": status(host, SEARCH_UA), "browser": status(host, BROWSER_UA)}
     if got["browser"] >= 400:
         verdict = "inconclusive"  # e.g. Deployment Protection: every probe is refused
     elif got["search"] >= 400:
         verdict = "search-blocked"
-    elif got["training"] < 400:
+    elif got["training"] < 400 or got["missed"] < 400:
         verdict = "ai-crawler-open"
     elif got["spoofed"] < 400:
         verdict = "spoofable-bypass"
-    elif got["training"] != 403 or got["spoofed"] != 403:
+    elif got["training"] != 403 or got["missed"] != 403 or got["spoofed"] != 403:
         verdict = "inconclusive"  # 429/5xx says nothing about the AI Crawlers rule
     else:
         verdict = "ok"
