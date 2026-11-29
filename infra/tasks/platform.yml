@@ -29,6 +29,7 @@ tasks:
       - bash scripts/setup/run-python3.sh tests/platform/github_actions_usage_test.py
       - bash scripts/setup/run-python3.sh tests/platform/cloudflare_r2_usage_test.py
       - bash scripts/setup/run-python3.sh tests/platform/vercel_billing_test.py
+      - bash scripts/setup/run-python3.sh tests/platform/vercel_firewall_rollout_test.py
       - bash scripts/setup/run-python3.sh tests/platform/self_hosted_health_test.py
       - bash scripts/setup/run-python3.sh tests/platform/self_hosted_readiness_test.py
       - bash scripts/setup/run-python3.sh tests/platform/paas_action_policy_test.py
@@ -273,6 +274,18 @@ tasks:
     dir: infra
     cmds:
       - bash scripts/setup/run-python3.sh scripts/platform/vercel_billing.py --live --json {{.CLI_ARGS}}
+
+  cloud:vercel:firewall:
+    desc: Show the anti-scraping firewall plan for Vercel projects (dry run; add --apply to change)
+    dir: infra
+    cmds:
+      - bash scripts/setup/run-python3.sh scripts/platform/vercel_firewall_rollout.py {{.CLI_ARGS}}
+
+  cloud:vercel:firewall:check:
+    desc: Probe hosts live - GPTBot must get 403, Googlebot and browsers 200
+    dir: infra
+    cmds:
+      - bash scripts/setup/run-python3.sh scripts/platform/vercel_firewall_rollout.py --check {{.CLI_ARGS}}
 
   cloud:github:actions:
     desc: Read the local GitHub Actions usage projection
