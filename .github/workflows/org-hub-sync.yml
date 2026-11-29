@@ -94,3 +94,27 @@ jobs:
               print(f"- skipped App installations on unregistered accounts: {skipped}")
           EOF
           exit "$code"
+
+  # Uptime Worker heartbeat `org-hub-sync` (2026-11-29 monitoring audit): the jobs queue alerts only on a
+  # failed dispatch, and a failed queue-dispatched run emails nobody. ok:false when a job failed or
+  # was cancelled; a missed run alerts after the Worker's window.
+  heartbeat:
+    needs: [sync]
+    if: ${{ always() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Heartbeat
+        env:
+          HEARTBEAT_TOKEN: ${{ secrets.HEARTBEAT_TOKEN }}
+          FAILED: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          if [ "$FAILED" = "true" ]; then
+            body='{"ok":false,"failed":["org-hub-sync"]}'
+          else
+            body='{"ok":true,"failed":[]}'
+          fi
+          curl -fsS --max-time 15 -X POST https://monitor.bookchaowalit.com/heartbeat/org-hub-sync \
+            -H "Authorization: Bearer $HEARTBEAT_TOKEN" -H "Content-Type: application/json" \
+            -H "User-Agent: gh-actions-org-hub-sync" -d "$body"
