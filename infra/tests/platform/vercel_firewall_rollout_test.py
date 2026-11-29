@@ -30,6 +30,8 @@ class FakeCli:
         self.config_reply = config_reply
         self.rules = rules
         self.preview = preview
+        self.draft: dict = {}  # rules written with --data, as the CLI's draft would hold them
+        self.tamper = None     # optional callable(draft) run before the draft is read back
         self.publish_digest = publish_digest
         self.fail_on = fail_on
 
@@ -45,7 +47,18 @@ class FakeCli:
             return 0, json.dumps({"rules": [{"name": n} for n in self.existing]})
         if args[:3] == ["firewall", "rules", "list"]:
             rules = self.rules if self.rules is not None else [{"name": n} for n in self.existing]
+            if self.draft:
+                if self.tamper:
+                    self.tamper(self.draft)
+                merged = {r["name"]: r for r in rules}
+                merged.update(self.draft)
+                rules = list(merged.values())
             return 0, json.dumps({"rules": rules, "pendingChanges": self.pending})
+        if args[:2] == ["firewall", "rules"] and "--data" in args:
+            rule = json.loads(args[args.index("--data") + 1])
+            if args[2] == "update":
+                self.draft.pop(args[3], None)
+            self.draft[rule["name"]] = rule
         if args[:2] == ["firewall", "publish"] and "--effects-digest" not in args:
             if self.publish_digest is None:
                 return 0, "No pending changes"
@@ -245,6 +258,28 @@ class ApplyTest(unittest.TestCase):
             result = fw.apply_project("site-a", cli, Path(d), apply=True)
         self.assertEqual(result["status"], "failed")
         self.assertIn("draft", result["error"])
+        self.assertEqual(cli.writes(), [])
+
+    def test_draft_rule_disabled_by_someone_else_is_not_published(self):
+        cli = FakeCli()
+        cli.tamper = lambda draft: draft["deny-ai-training-ua"].update(active=False)
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("deny-ai-training-ua", result["error"])
+        self.assertFalse([c for c in cli.calls if c[:2] == ["firewall", "publish"]])
+
+    def test_preview_that_disables_a_rollout_rule_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            fw.check_preview('  ~ Disabled rule "deny-ai-training-ua"\n"Makes 1 draft change live"')
+
+    def test_site_rule_sharing_a_rollout_name_is_a_conflict(self):
+        rl = {"mitigate": {"action": "rate_limit"}}
+        rules = [{"name": "rate-limit-pages", "action": rl}, {"name": "deny-ai-training-ua", "action": rl}]
+        cli = FakeCli(rules=rules)
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+        self.assertEqual(result["status"], "failed")
         self.assertEqual(cli.writes(), [])
 
     def test_draft_saved_by_someone_else_mid_rollout_is_not_published(self):

@@ -229,6 +229,28 @@ def backup_active(project: str, run: Runner, backup_dir: Path) -> Path:
 ROLLOUT_RULE_NAMES = ("allow-machine-paths", *OWNED_RATE_LIMIT_NAMES, "deny-ai-training-ua")
 
 
+def _conditions(rule: dict) -> list:
+    return [sorted((c.get("type"), c.get("op"), json.dumps(c.get("value"), sort_keys=True), bool(c.get("neg")))
+                   for c in g.get("conditions", [])) for g in rule.get("conditionGroup", [])]
+
+
+def _mitigate(rule: dict) -> tuple:
+    m = (rule.get("action") or {}).get("mitigate") or {}
+    rl = m.get("rateLimit") or {}
+    return m.get("action"), rl.get("action"), rl.get("limit"), rl.get("window")
+
+
+def verify_draft(project: str, run: Runner, planned: list[dict]) -> None:
+    """The draft about to be published must hold the rollout's rules exactly as planned (enabled)."""
+    rules, _ = existing_rules(project, run)
+    by_name = {r.get("name"): r for r in rules}
+    for want in planned:
+        got = by_name.get(want["name"])
+        if got is None or not got.get("active", False) or _mitigate(got) != _mitigate(want) \
+                or _conditions(got) != _conditions(want):
+            raise RuntimeError(f"draft rule {want['name']!r} differs from the plan, nothing published")
+
+
 def check_preview(out: str) -> None:
     """Every change the publish preview lists must be the rollout's; the digest binds to this preview."""
     # Top-level change lines are indented two spaces; condition details under them are deeper.
@@ -238,6 +260,8 @@ def check_preview(out: str) -> None:
         raise RuntimeError("publish preview unreadable, nothing published")
     for change in changes:
         rule = re.search(r'rule "([^"]+)"', change)
+        if re.search(r"\b(Disabled|Removed|Deleted)\b", change):
+            raise RuntimeError(f"publish preview disables or removes a rule: {change.strip()[:120]}")
         if rule and rule.group(1) in ROLLOUT_RULE_NAMES:
             continue
         if not rule and re.search(r"Bot Protection|AI (Bots|Crawlers|Assistants)", change, re.I):
@@ -283,6 +307,13 @@ def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode
             # publish would ship someone else's unpublished draft together with the rollout.
             raise RuntimeError(f"project has {pending} unpublished draft change(s); publish or discard them first")
         existing = {r.get("name", "") for r in rules}
+        planned_kind = {"allow-machine-paths": "bypass", "rate-limit-pages": "rate_limit",
+                        "deny-ai-training-ua": "deny"}
+        for r in rules:  # a site rule that only shares the name is never rewritten into ours
+            kind = ((r.get("action") or {}).get("mitigate") or {}).get("action")
+            if r.get("name") in planned_kind and kind and kind != planned_kind[r["name"]]:
+                raise RuntimeError(f"conflict: rule {r['name']!r} is a {kind} rule, not the rollout's")
+        other_rate_limit_rule(rules)  # raises on any rate-limit rule the site owns
         target = None if "rate-limit-pages" in existing else other_rate_limit_rule(rules)
         plan = build_plan(project, existing, mode, target)
         adds = sum(1 for c in plan if c[:3] == ["firewall", "rules", "add"])
@@ -298,6 +329,7 @@ def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode
             rc, out = run(cmd)
             if rc:
                 raise RuntimeError(f"{' '.join(cmd[:4])}: {out.strip()[-200:]}")
+        verify_draft(project, run, [bypass_rule(), rate_limit_rule(mode), deny_training_ua_rule()])
         return {"project": project, "status": publish(project, run), "backup": str(backup)}
     except Exception as ex:  # one project failing must not stop the rollout
         return {"project": project, "status": "failed", "error": str(ex)[:300]}
