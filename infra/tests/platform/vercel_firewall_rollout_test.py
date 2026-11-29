@@ -135,10 +135,17 @@ class DenyTrainingUaTest(unittest.TestCase):
         rule = fw.deny_training_ua_rule()
         self.assertEqual(rule["name"], "deny-ai-training-ua")
         self.assertEqual(rule["action"]["mitigate"]["action"], "deny")
-        uas = {c["value"] for g in rule["conditionGroup"] for c in g["conditions"]}
+        uas = {c["value"] for g in rule["conditionGroup"] for c in g["conditions"] if c["type"] == "user_agent"}
         self.assertEqual(uas, {"MistralAI-Training", "KimiBot"})
-        self.assertTrue(all(c["type"] == "user_agent" and c["op"] == "sub"
-                            for g in rule["conditionGroup"] for c in g["conditions"]))
+
+    def test_deny_rule_never_covers_robots_whatever_the_rule_order(self):
+        # Vercel keeps rule order on update; the deny rule excludes machine paths itself.
+        for group in fw.deny_training_ua_rule()["conditionGroup"]:
+            path = [c for c in group["conditions"] if c["type"] == "path"][0]
+            self.assertTrue(path["neg"])
+            for p in ("/robots.txt", "/sitemap.xml", "/.well-known/security.txt"):
+                self.assertTrue(re.search(path["value"], p), p)
+            self.assertFalse(re.search(path["value"], "/blog/post"))
 
     def test_plan_adds_the_deny_rule_once_and_updates_it_later(self):
         new = [c for c in fw.build_plan("site-a", existing=set()) if "deny-ai-training-ua" in " ".join(c)]
@@ -155,6 +162,24 @@ class DenyTrainingUaTest(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("site-geo-block", result["error"])
         self.assertEqual(cli.writes(), [])
+
+    def test_rule_count_includes_a_spike_rule_that_stays(self):
+        rl = {"mitigate": {"action": "rate_limit"}}
+        rules = [{"name": "allow-machine-paths"}, {"name": "rate-limit-pages", "action": rl},
+                 {"name": "spike-rate-limit-pages", "action": rl}]
+        cli = FakeCli(rules=rules)
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=False)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("limit 3", result["error"])
+
+    def test_higher_plan_limit_leaves_room(self):
+        rules = [{"name": "allow-machine-paths"}, {"name": "site-geo-block"}]
+        cli = FakeCli(rules=rules)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertEqual(fw.apply_project("site-a", cli, Path(d), apply=False)["status"], "failed")
+            ok = fw.apply_project("site-a", cli, Path(d), apply=False, rule_limit=40)
+        self.assertEqual(ok["status"], "planned")
 
     def test_publish_preview_accepts_the_deny_rule(self):
         fw.check_preview('  + Added rule "deny-ai-training-ua"\n"Makes 1 draft change live"')
@@ -343,12 +368,15 @@ class ProjectsTest(unittest.TestCase):
 
 class CheckTest(unittest.TestCase):
     def test_check_expects_training_crawler_blocked_and_search_allowed(self):
-        statuses = {fw.TRAINING_UA: 403, fw.MISSED_TRAINING_UA: 403, fw.SPOOFED_UA: 403,
+        statuses = {fw.TRAINING_UA: 403, fw.MISSED_TRAINING_UA: 403, fw.MISSED_TRAINING_UA_2: 403, fw.SPOOFED_UA: 403,
                     fw.SEARCH_UA: 200, fw.BROWSER_UA: 200}
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ok")
         statuses[fw.MISSED_TRAINING_UA] = 200
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ai-crawler-open")
         statuses[fw.MISSED_TRAINING_UA] = 403
+        statuses[fw.MISSED_TRAINING_UA_2] = 200  # KimiBot through: not ok
+        self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ai-crawler-open")
+        statuses[fw.MISSED_TRAINING_UA_2] = 403
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ok")
         statuses[fw.TRAINING_UA] = 200
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ai-crawler-open")

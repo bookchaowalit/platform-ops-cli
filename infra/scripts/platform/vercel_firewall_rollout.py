@@ -86,6 +86,7 @@ TRAINING_UA = "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot) 
 SEARCH_UA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html) firewall-rollout-check/1"
 # A training crawler the AI Crawlers ruleset misses; the deny-ai-training-ua rule must block it.
 MISSED_TRAINING_UA = "Mozilla/5.0 (compatible; MistralAI-Training/1.0; +https://docs.mistral.ai/robots) firewall-rollout-check/1"
+MISSED_TRAINING_UA_2 = "Mozilla/5.0 (compatible; KimiBot/1.0) firewall-rollout-check/1"
 # A scraper pretending to be a bypassed crawler; must be blocked like any training crawler.
 SPOOFED_UA = "Mozilla/5.0 (compatible; GPTBot/1.2; Applebot/0.1) firewall-rollout-check/1"
 BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
@@ -109,6 +110,10 @@ def bypass_rule() -> dict:
     }
 
 
+def machine_paths_regex() -> str:
+    return "|".join(f"({p})" for p in BYPASS_PATH_PATTERNS)
+
+
 def rate_limit_rule(mode: str = "log") -> dict:
     action = "challenge" if mode == "enforce" else "log"
     return {
@@ -119,7 +124,7 @@ def rate_limit_rule(mode: str = "log") -> dict:
         # this rule is evaluated before allow-machine-paths (rule order is kept on update).
         "conditionGroup": [{"conditions": [{"type": "path", "op": "pre", "value": "/"},
                                            {"type": "path", "op": "re", "neg": True,
-                                            "value": "|".join(f"({p})" for p in BYPASS_PATH_PATTERNS)}]}],
+                                            "value": machine_paths_regex()}]}],
         "action": {"mitigate": {"action": "rate_limit", "rateLimit": {
             "algo": "fixed_window", "window": 60, "limit": 300, "keys": ["ip"], "action": action}}},
     }
@@ -131,7 +136,11 @@ def deny_training_ua_rule() -> dict:
         "description": "anti-scraping: deny training crawlers the AI Crawlers ruleset misses "
                        "(MistralAI-Training, KimiBot)",
         "active": True,
-        "conditionGroup": [_group("user_agent", "sub", ua) for ua in DENY_TRAINING_UAS],
+        # Machine paths are excluded in the rule itself, so these crawlers can still read robots.txt
+        # whatever order Vercel keeps the rules in.
+        "conditionGroup": [{"conditions": [{"type": "user_agent", "op": "sub", "value": ua},
+                                           {"type": "path", "op": "re", "neg": True, "value": machine_paths_regex()}]}
+                           for ua in DENY_TRAINING_UAS],
         "action": {"mitigate": {"action": "deny"}},
     }
 
@@ -266,7 +275,8 @@ def describe(cmd: list[str]) -> str:
     return f"update {cmd[3]} {extra}"
 
 
-def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode: str = "log") -> dict:
+def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode: str = "log",
+                  rule_limit: int = HOBBY_CUSTOM_RULE_LIMIT) -> dict:
     try:
         rules, pending = existing_rules(project, run)
         if pending:
@@ -274,11 +284,13 @@ def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode
             raise RuntimeError(f"project has {pending} unpublished draft change(s); publish or discard them first")
         existing = {r.get("name", "") for r in rules}
         target = None if "rate-limit-pages" in existing else other_rate_limit_rule(rules)
-        foreign = sorted(n for n in existing if n not in ROLLOUT_RULE_NAMES)
-        if len(foreign) + 3 > HOBBY_CUSTOM_RULE_LIMIT:
-            raise RuntimeError(f"conflict: no room for the rollout's 3 custom rules next to {foreign} "
-                               f"(Hobby allows {HOBBY_CUSTOM_RULE_LIMIT})")
         plan = build_plan(project, existing, mode, target)
+        adds = sum(1 for c in plan if c[:3] == ["firewall", "rules", "add"])
+        if len(rules) + adds > rule_limit:  # count every rule that stays, then what the plan adds
+            others = sorted(n for n in existing if n not in ("allow-machine-paths", "rate-limit-pages",
+                                                               "deny-ai-training-ua"))
+            raise RuntimeError(f"conflict: {len(rules)} custom rules + {adds} new > limit {rule_limit}; "
+                               f"other rules: {others}")
         if not apply:
             return {"project": project, "status": "planned", "mode": mode, "plan": [describe(c) for c in plan]}
         backup = backup_active(project, run, backup_dir)
@@ -315,17 +327,18 @@ def http_status(host: str, ua: str) -> int:
 
 def check_host(host: str, status: Callable[[str, str], int] = http_status) -> dict:
     got = {"training": status(host, TRAINING_UA), "missed": status(host, MISSED_TRAINING_UA),
+           "missed_kimi": status(host, MISSED_TRAINING_UA_2),
            "spoofed": status(host, SPOOFED_UA),
            "search": status(host, SEARCH_UA), "browser": status(host, BROWSER_UA)}
     if got["browser"] >= 400:
         verdict = "inconclusive"  # e.g. Deployment Protection: every probe is refused
     elif got["search"] >= 400:
         verdict = "search-blocked"
-    elif got["training"] < 400 or got["missed"] < 400:
+    elif min(got["training"], got["missed"], got["missed_kimi"]) < 400:
         verdict = "ai-crawler-open"
     elif got["spoofed"] < 400:
         verdict = "spoofable-bypass"
-    elif got["training"] != 403 or got["missed"] != 403 or got["spoofed"] != 403:
+    elif {got["training"], got["missed"], got["missed_kimi"], got["spoofed"]} != {403}:
         verdict = "inconclusive"  # 429/5xx says nothing about the AI Crawlers rule
     else:
         verdict = "ok"
@@ -352,6 +365,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--backup-dir", type=Path, default=Path.home() / ".local/state/vercel-firewall-backups",
                     help="where the active config of each project is saved before a change (outside Git)")
     ap.add_argument("--jobs", type=int, default=1, help="projects changed in parallel")
+    ap.add_argument("--custom-rule-limit", type=int, default=HOBBY_CUSTOM_RULE_LIMIT,
+                    help="custom rules the plan allows per project (Hobby 3; raise it for Pro/Enterprise)")
     ap.add_argument("--approval", help="with --apply: who approved this change and where (recorded in each result)")
     ap.add_argument("--cli", default=os.environ.get("VERCEL_CLI", DEFAULT_CLI))
     args = ap.parse_args(argv)
@@ -384,7 +399,8 @@ def main(argv: list[str] | None = None) -> int:
 
     pool = ThreadPoolExecutor(max_workers=max(1, args.jobs))
     try:
-        futures = [pool.submit(apply_project, p, run, args.backup_dir, args.apply, args.mode) for p in projects]
+        futures = [pool.submit(apply_project, p, run, args.backup_dir, args.apply, args.mode,
+                               args.custom_rule_limit) for p in projects]
         for future in as_completed(futures):
             report(future)
     except KeyboardInterrupt:
