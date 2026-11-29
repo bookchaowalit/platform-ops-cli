@@ -4,8 +4,8 @@
 The standard, per project (fits the Hobby plan: 3 custom rules, 1 rate-limit rule):
 
 - custom rule ``allow-machine-paths`` (bypass): MCP, webhook/cron/payment hooks, feeds, sitemap,
-  OG images, well-known paths, and the search crawlers Vercel's "AI Crawlers" ruleset also lists
-  (Applebot, Diffbot) skip the bot rules;
+  OG images and well-known paths (anchored regexes), and Applebot only from Apple's 17.0.0.0/8
+  (Vercel's "AI Crawlers" ruleset also lists it; a User-Agent alone is spoofable) skip the bot rules;
 - custom rule ``rate-limit-pages``: 300 requests / 60 s per IP (``log`` in S2, ``challenge`` in S4);
 - managed ``bot-protection``: ``log`` in S2, ``challenge`` in S4;
 - managed ``ai-bots``: AI crawlers (training) ``deny``, AI assistants ``allow`` (owner decision D-1).
@@ -33,22 +33,34 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Callable
 
 Runner = Callable[[list[str]], "tuple[int, str]"]
 
 DEFAULT_CLI = "npx -y vercel@68.0.0"
-BYPASS_PREFIXES = (
-    "/api/mcp", "/api/hook", "/api/webhook", "/api/cron", "/api/stripe", "/api/line", "/.well-known/",
-    "/robots.txt", "/sitemap", "/opengraph-image", "/twitter-image", "/og", "/manifest", "/icon",
-    "/apple-icon", "/favicon",
+# Paths that must stay open to every client (webhooks, MCP, crawlers fetching robots/sitemaps,
+# link-preview bots fetching OG images). Anchored regexes, so a page such as /iconic or /og-story
+# does not inherit the bypass (security review 2026-11-29).
+BYPASS_PATH_PATTERNS = (
+    r"^/api/(mcp|hooks?|webhooks?|cron|stripe|line)(/|$)",
+    r"^/\.well-known/",
+    r"^/(robots\.txt|favicon\.ico|manifest\.(webmanifest|json)|(feed|rss|atom)\.xml)$",
+    r"^/(apple-)?icon\d*(\.\w+)?$",
+    r"^/og(/|$)",
+    r"(^|/)sitemap[\w-]*(/[\w-]+)?\.xml$",
+    r"(^|/)(opengraph|twitter)-image(-\w+)?(\.\w+)?$",
 )
-BYPASS_SUFFIXES = (".xml",)
-SEARCH_CRAWLERS_IN_AI_RULESET = ("Applebot", "Diffbot")
+# Search crawlers that Vercel's AI Crawlers ruleset also lists. A User-Agent is trivial to spoof,
+# so the bypass needs the crawler's published network too. Applebot crawls from Apple's 17.0.0.0/8;
+# Diffbot publishes no stable range, so it is not bypassed (it falls under the AI crawler deny).
+VERIFIED_SEARCH_CRAWLERS = (("Applebot", "17.0.0.0/8"),)
 
 TRAINING_UA = "Mozilla/5.0 (compatible; GPTBot/1.2; +https://openai.com/gptbot) firewall-rollout-check/1"
 SEARCH_UA = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html) firewall-rollout-check/1"
+# A scraper pretending to be a bypassed crawler; must be blocked like any training crawler.
+SPOOFED_UA = "Mozilla/5.0 (compatible; GPTBot/1.2; Applebot/0.1) firewall-rollout-check/1"
 BROWSER_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
 
@@ -57,13 +69,14 @@ def _group(kind: str, op: str, value: str) -> dict:
 
 
 def bypass_rule() -> dict:
-    groups = [_group("path", "pre", p) for p in BYPASS_PREFIXES]
-    groups += [_group("path", "suf", s) for s in BYPASS_SUFFIXES]
-    groups += [_group("user_agent", "sub", ua) for ua in SEARCH_CRAWLERS_IN_AI_RULESET]
+    groups = [_group("path", "re", pattern) for pattern in BYPASS_PATH_PATTERNS]
+    groups += [{"conditions": [{"type": "user_agent", "op": "sub", "value": ua},
+                               {"type": "ip_address", "op": "eq", "value": cidr}]}
+               for ua, cidr in VERIFIED_SEARCH_CRAWLERS]
     return {
         "name": "allow-machine-paths",
-        "description": "anti-scraping: MCP, webhook/cron, feeds, sitemap, OG, well-known paths and search "
-                       "crawlers Vercel lists as AI crawlers (Applebot, Diffbot) skip bot rules",
+        "description": "anti-scraping: MCP, webhook/cron, feeds, sitemap, OG and well-known paths, and "
+                       "Applebot from Apple's network, skip bot rules",
         "active": True,
         "conditionGroup": groups,
         "action": {"mitigate": {"action": "bypass"}},
@@ -201,12 +214,14 @@ def http_status(host: str, ua: str) -> int:
 
 
 def check_host(host: str, status: Callable[[str, str], int] = http_status) -> dict:
-    got = {"training": status(host, TRAINING_UA), "search": status(host, SEARCH_UA),
-           "browser": status(host, BROWSER_UA)}
+    got = {"training": status(host, TRAINING_UA), "spoofed": status(host, SPOOFED_UA),
+           "search": status(host, SEARCH_UA), "browser": status(host, BROWSER_UA)}
     if got["search"] >= 400 and got["browser"] < 400:
         verdict = "search-blocked"
     elif got["training"] != 403:
         verdict = "ai-crawler-open"
+    elif got["spoofed"] != 403:
+        verdict = "spoofable-bypass"
     else:
         verdict = "ok"
     return {"host": host, **got, "verdict": verdict}
@@ -231,6 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--check", action="store_true", help="probe hosts live instead of configuring")
     ap.add_argument("--backup-dir", type=Path, default=Path.home() / ".local/state/vercel-firewall-backups",
                     help="where the active config of each project is saved before a change (outside Git)")
+    ap.add_argument("--jobs", type=int, default=1, help="projects changed in parallel")
     ap.add_argument("--cli", default=os.environ.get("VERCEL_CLI", DEFAULT_CLI))
     args = ap.parse_args(argv)
 
@@ -244,10 +260,12 @@ def main(argv: list[str] | None = None) -> int:
     if not projects:
         ap.error("name projects or pass --all")
     failed = 0
-    for project in projects:
-        result = apply_project(project, run, args.backup_dir, args.apply, args.mode)
-        failed += result["status"] == "failed"
-        print(json.dumps(result, ensure_ascii=False), flush=True)
+    with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+        futures = [pool.submit(apply_project, p, run, args.backup_dir, args.apply, args.mode) for p in projects]
+        for future in as_completed(futures):
+            result = future.result()
+            failed += result["status"] == "failed"
+            print(json.dumps(result, ensure_ascii=False), flush=True)
     return 1 if failed else 0
 
 

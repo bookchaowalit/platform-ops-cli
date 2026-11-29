@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,17 +49,33 @@ class FakeCli:
 
 
 class StandardRulesTest(unittest.TestCase):
-    def test_bypass_rule_keeps_machine_paths_and_search_crawlers(self):
-        rule = fw.bypass_rule()
-        self.assertEqual(rule["action"]["mitigate"]["action"], "bypass")
-        values = [c["conditions"][0]["value"] for c in rule["conditionGroup"]]
-        for path in ("/api/mcp", "/api/webhook", "/api/stripe", "/.well-known/", "/robots.txt", "/sitemap", ".xml"):
-            self.assertIn(path, values)
-        # Vercel's AI Crawlers ruleset also lists these search crawlers; they must keep access.
-        self.assertIn("Applebot", values)
-        self.assertIn("Diffbot", values)
-        # Each group is one condition, so groups OR together.
-        self.assertTrue(all(len(c["conditions"]) == 1 for c in rule["conditionGroup"]))
+    def _bypassed(self, path):
+        groups = fw.bypass_rule()["conditionGroup"]
+        return any(len(g["conditions"]) == 1 and re.search(g["conditions"][0]["value"], path) for g in groups)
+
+    def test_bypass_rule_keeps_machine_paths_open(self):
+        for path in ("/api/mcp", "/api/mcp/sse", "/api/hooks/telegram", "/api/webhook", "/api/stripe/webhook",
+                     "/api/line", "/api/cron/daily", "/.well-known/security.txt", "/robots.txt", "/sitemap.xml",
+                     "/sitemap-0.xml", "/blog/sitemap/1.xml", "/feed.xml", "/favicon.ico", "/manifest.webmanifest",
+                     "/icon", "/icon.png", "/icon1.svg", "/apple-icon.png", "/og", "/og/post-1",
+                     "/opengraph-image", "/blog/post/opengraph-image-abc12", "/twitter-image.png"):
+            self.assertTrue(self._bypassed(path), path)
+
+    def test_bypass_rule_does_not_open_ordinary_pages(self):
+        # Security review 2026-11-29: unanchored prefixes let pages inherit the bypass.
+        for path in ("/", "/iconic-design", "/og-story", "/ogre", "/manifesto", "/favicon-gallery",
+                     "/sitemap-page", "/products.xml.html", "/api/mcpx", "/api/hooksmith", "/blog/post",
+                     "/api/data", "/robots.txt.bak", "/opengraph-images/gallery"):
+            self.assertFalse(self._bypassed(path), path)
+
+    def test_search_crawler_bypass_needs_its_network_not_just_the_user_agent(self):
+        groups = fw.bypass_rule()["conditionGroup"]
+        ua_groups = [g for g in groups if any(c["type"] == "user_agent" for c in g["conditions"])]
+        self.assertEqual(len(ua_groups), 1)
+        types = {c["type"]: c["value"] for c in ua_groups[0]["conditions"]}
+        self.assertEqual(types, {"user_agent": "Applebot", "ip_address": "17.0.0.0/8"})
+        values = [c["value"] for g in groups for c in g["conditions"]]
+        self.assertNotIn("Diffbot", values)
 
     def test_rate_limit_rule_logs_only_during_s2(self):
         rl = fw.rate_limit_rule()["action"]["mitigate"]
@@ -167,11 +184,14 @@ class ProjectsTest(unittest.TestCase):
 
 class CheckTest(unittest.TestCase):
     def test_check_expects_training_crawler_blocked_and_search_allowed(self):
-        statuses = {fw.TRAINING_UA: 403, fw.SEARCH_UA: 200, fw.BROWSER_UA: 200}
+        statuses = {fw.TRAINING_UA: 403, fw.SPOOFED_UA: 403, fw.SEARCH_UA: 200, fw.BROWSER_UA: 200}
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ok")
         statuses[fw.TRAINING_UA] = 200
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "ai-crawler-open")
         statuses[fw.TRAINING_UA] = 403
+        statuses[fw.SPOOFED_UA] = 200
+        self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "spoofable-bypass")
+        statuses[fw.SPOOFED_UA] = 403
         statuses[fw.SEARCH_UA] = 403
         self.assertEqual(fw.check_host("x.example", lambda host, ua: statuses[ua])["verdict"], "search-blocked")
 
