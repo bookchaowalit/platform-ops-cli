@@ -54,6 +54,8 @@ BYPASS_PATH_PATTERNS = (
     r"^/(robots\.txt|favicon\.ico|manifest\.(webmanifest|json))$",
     r"^/([\w-]+-)?(feed|rss|atom)(-[\w]+)*\.xml$",
     r"^/(apple-)?icon\d*(\.\w+)?$",
+    # Static image files that link previews and manifests name, e.g. /og.png, /og-image.svg, /icon-192.png.
+    r"^/(og|og-image|icon|apple-icon|apple-touch-icon)(-[\w-]+)?\.(png|jpe?g|svg|webp|gif|ico)$",
     r"^/og(/|$)",
     r"(^|/)sitemap[\w-]*(/[\w-]+)?\.xml$",
     r"(^|/)(opengraph|twitter)-image(-\w+)?(\.\w+)?$",
@@ -147,25 +149,31 @@ def _json(out: str) -> dict:
 
 
 def existing_rules(project: str, run: Runner) -> tuple[list[dict], int]:
-    """Custom rules and the number of unpublished draft changes."""
+    """Custom rules and the number of unpublished draft changes (fails closed if the CLI omits it)."""
     rc, out = run(["firewall", "rules", "list", "--project", project, "--json"])
     if rc:
         raise RuntimeError(f"rules list: {out.strip()[-200:]}")
     data = _json(out)
-    return data.get("rules") or data.get("customRules") or [], int(data.get("pendingChanges") or 0)
+    pending = data.get("pendingChanges")
+    if not isinstance(pending, int) or isinstance(pending, bool):
+        raise RuntimeError("rules list: no pendingChanges count, cannot tell whether a draft exists")
+    return data.get("rules") or data.get("customRules") or [], pending
 
 
 def other_rate_limit_rule(rules: list[dict]) -> str | None:
-    """An earlier rollout rate-limit rule under another name; raises on a rate-limit rule the site owns."""
-    for r in rules:
-        action = ((r.get("action") or {}).get("mitigate") or {}).get("action")
-        if action != "rate_limit" or r.get("name") == "rate-limit-pages":
-            continue
-        if r.get("name") in OWNED_RATE_LIMIT_NAMES:
-            return r.get("id") or r.get("name")
-        raise RuntimeError(f"conflict: rate-limit rule {r.get('name')!r} is not the rollout's "
-                           "(Hobby allows one); change it by hand")
-    return None
+    """The rollout's rate-limit rule to rewrite when it is not named rate-limit-pages yet.
+
+    Every rate-limit rule is checked first: one the site owns is a conflict, whatever its position.
+    """
+    limits = [r for r in rules if ((r.get("action") or {}).get("mitigate") or {}).get("action") == "rate_limit"]
+    foreign = [r.get("name") for r in limits if r.get("name") not in OWNED_RATE_LIMIT_NAMES]
+    if foreign:
+        raise RuntimeError(f"conflict: rate-limit rule(s) {foreign} are not the rollout's "
+                           "(Hobby allows one); change them by hand")
+    if any(r.get("name") == "rate-limit-pages" for r in limits):
+        return None
+    owned = [r for r in limits if r.get("name") in OWNED_RATE_LIMIT_NAMES]
+    return (owned[0].get("id") or owned[0].get("name")) if owned else None
 
 
 def backup_active(project: str, run: Runner, backup_dir: Path) -> Path:
@@ -175,11 +183,13 @@ def backup_active(project: str, run: Runner, backup_dir: Path) -> Path:
         raise RuntimeError(f"project lookup: {out.strip()[-200:]}")
     pid = _json(out)["id"]
     rc, out = run(["api", f"/v1/security/firewall/config/active?projectId={pid}"])
-    if rc == 0:
-        config = _json(out)
-    elif re.search(r"\b404\b|not[ _]found", out, re.I):
+    config = _json(out) if rc == 0 else None
+    if config is not None and not {"rules", "managedRules", "version"} & set(config):
+        raise RuntimeError("backup: active config has no firewall fields, nothing changed")
+    if config is None and re.search(r"\b404\b", out):
+        # The project lookup above succeeded in the same scope, so a 404 here is the missing config.
         config = {"configured": False}
-    else:
+    elif config is None:
         raise RuntimeError(f"backup: active config unreadable, nothing changed: {out.strip()[-200:]}")
     backup_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
@@ -188,13 +198,34 @@ def backup_active(project: str, run: Runner, backup_dir: Path) -> Path:
     return path
 
 
+ROLLOUT_RULE_NAMES = ("allow-machine-paths", *OWNED_RATE_LIMIT_NAMES)
+
+
+def check_preview(out: str) -> None:
+    """Every change the publish preview lists must be the rollout's; the digest binds to this preview."""
+    # Top-level change lines are indented two spaces; condition details under them are deeper.
+    changes = re.findall(r"^ {2}[+~-] (.+)$", out, re.M)
+    count = re.search(r"Makes (\d+) draft change", out)
+    if not changes or not count or int(count.group(1)) != len(changes):
+        raise RuntimeError("publish preview unreadable, nothing published")
+    for change in changes:
+        rule = re.search(r'rule "([^"]+)"', change)
+        if rule and rule.group(1) in ROLLOUT_RULE_NAMES:
+            continue
+        if not rule and re.search(r"Bot Protection|AI (Bots|Crawlers|Assistants)", change, re.I):
+            continue
+        raise RuntimeError(f"publish preview has a change that is not the rollout's: {change.strip()[:120]}")
+
+
 def publish(project: str, run: Runner) -> str:
     """Publish pending changes; the CLI refuses the first call and names the effects digest."""
     rc, out = run(["firewall", "publish", "--project", project, "--yes"])
-    if "published" in out.lower() and rc == 0:
-        return "published"
+    if rc == 0 and re.search(r"Success!.*published", out):
+        raise RuntimeError("publish went live without a preview to check")
     digest = re.search(r"effects-digest\s+([0-9a-f]+)", out)
-    if not digest:
+    if digest:
+        check_preview(out)
+    else:
         if re.search(r"no (pending )?changes", out, re.I):
             return "nochange"
         raise RuntimeError(f"publish: {out.strip()[-200:]}")
@@ -315,17 +346,28 @@ def main(argv: list[str] | None = None) -> int:
     if not projects:
         ap.error("name projects or pass --all")
     failed = 0
+    reported: set = set()
+    futures: list = []
+
+    def report(future) -> None:
+        nonlocal failed
+        result = future.result()
+        if args.apply:
+            result["approval"] = args.approval
+        failed += result["status"] == "failed"
+        reported.add(future)
+        print(json.dumps(result, ensure_ascii=False), flush=True)
+
     pool = ThreadPoolExecutor(max_workers=max(1, args.jobs))
     try:
         futures = [pool.submit(apply_project, p, run, args.backup_dir, args.apply, args.mode) for p in projects]
         for future in as_completed(futures):
-            result = future.result()
-            if args.apply:
-                result["approval"] = args.approval
-            failed += result["status"] == "failed"
-            print(json.dumps(result, ensure_ascii=False), flush=True)
+            report(future)
     except KeyboardInterrupt:
         pool.shutdown(wait=True, cancel_futures=True)  # projects not started yet are not touched
+        for future in futures:  # projects already running finished; say what they changed
+            if future not in reported and not future.cancelled():
+                report(future)
         print(json.dumps({"status": "interrupted"}), flush=True)
         return 130
     pool.shutdown(wait=True)

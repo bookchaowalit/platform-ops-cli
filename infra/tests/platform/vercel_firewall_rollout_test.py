@@ -23,12 +23,13 @@ class FakeCli:
     """Records Vercel CLI calls and answers them from a small script."""
 
     def __init__(self, existing=(), publish_digest: str | None = "ab12cd", fail_on=None, pending=0,
-                 config_reply=None, rules=None):
+                 config_reply=None, rules=None, preview=None):
         self.calls: list[list[str]] = []
         self.existing = list(existing)
         self.pending = pending
         self.config_reply = config_reply
         self.rules = rules
+        self.preview = preview
         self.publish_digest = publish_digest
         self.fail_on = fail_on
 
@@ -46,7 +47,17 @@ class FakeCli:
             rules = self.rules if self.rules is not None else [{"name": n} for n in self.existing]
             return 0, json.dumps({"rules": rules, "pendingChanges": self.pending})
         if args[:2] == ["firewall", "publish"] and "--effects-digest" not in args:
-            return 1, f"Re-run with --confirm-name site-a --effects-digest {self.publish_digest}"
+            if self.publish_digest is None:
+                return 0, "No pending changes"
+            lines = self.preview or ['~ Modified rule "allow-machine-paths"',
+                                     '    + Condition: path matches regex ^/og(/|$)',
+                                     '    - Condition: IP address equals 17.0.0.0/8',
+                                     '~ Set Bot Protection to Log']
+            body = "\n".join(f"  {line}" for line in lines)
+            top = len([line for line in lines if not line.startswith(" ")])
+            return 1, (f"Changes to be published ({top}):\n\n{body}\n\n"
+                       f'"effects": ["Makes {top} draft changes live for site-a immediately."]\n'
+                       f"--confirm-name site-a --effects-digest {self.publish_digest}")
         if args[:2] == ["firewall", "publish"]:
             return 0, "Success! Firewall config published"
         return 0, "Success!"
@@ -74,6 +85,7 @@ class StandardRulesTest(unittest.TestCase):
                      "/sitemap-0.xml", "/blog/sitemap/1.xml", "/feed.xml",
                      "/rss-th.xml", "/projects-rss.xml", "/projects-rss-th.xml", "/favicon.ico", "/manifest.webmanifest",
                      "/icon", "/icon.png", "/icon1.svg", "/apple-icon.png", "/og", "/og/post-1",
+                     "/og.png", "/og-image.svg", "/icon-192.png", "/icon-512.png", "/apple-touch-icon.png",
                      "/opengraph-image", "/blog/post/opengraph-image-abc12", "/twitter-image.png"):
             self.assertTrue(self._bypassed(path), path)
 
@@ -177,6 +189,46 @@ class ApplyTest(unittest.TestCase):
         self.assertEqual(result["status"], "failed")
         self.assertIn("draft", result["error"])
         self.assertEqual(cli.writes(), [])
+
+    def test_draft_saved_by_someone_else_mid_rollout_is_not_published(self):
+        cli = FakeCli(preview=['~ Modified rule "allow-machine-paths"', '+ Added rule "block-office-ip"'])
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("block-office-ip", result["error"])
+        self.assertFalse([c for c in cli.calls if "--effects-digest" in c])
+
+    def test_missing_pending_count_fails_closed(self):
+        def run(args):
+            if args[:3] == ["firewall", "rules", "list"]:
+                return 0, json.dumps({"rules": []})
+            return FakeCli()(args)
+
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", run, Path(d), apply=True)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("pendingChanges", result["error"])
+
+    def test_backup_without_firewall_fields_stops(self):
+        cli = FakeCli(config_reply=(0, "Loading teams"))
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+        self.assertEqual(result["status"], "failed")
+        self.assertEqual(cli.writes(), [])
+
+    def test_not_found_without_404_is_not_taken_as_unconfigured(self):
+        cli = FakeCli(config_reply=(1, "Error: team not found"))
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+        self.assertEqual(result["status"], "failed")
+
+    def test_site_rate_limit_is_a_conflict_even_next_to_the_rollouts(self):
+        for rules in ([{"name": "rate-limit-pages", "action": {"mitigate": {"action": "rate_limit"}}},
+                       {"name": "login-limit", "action": {"mitigate": {"action": "rate_limit"}}}],
+                      [{"name": "spike-rate-limit-pages", "action": {"mitigate": {"action": "rate_limit"}}},
+                       {"name": "login-limit", "action": {"mitigate": {"action": "rate_limit"}}}]):
+            with self.assertRaises(RuntimeError):
+                fw.other_rate_limit_rule(rules)
 
     def test_unreadable_active_config_stops_before_any_change(self):
         cli = FakeCli(config_reply=(1, "Error: 503 Service Unavailable"))
