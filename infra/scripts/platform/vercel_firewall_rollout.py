@@ -306,9 +306,45 @@ def describe(cmd: list[str]) -> str:
     return f"update {cmd[3]} {extra}"
 
 
-def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode: str = "log",
-                  rule_limit: int = HOBBY_CUSTOM_RULE_LIMIT) -> dict:
+def behind_cloudflare(host: str) -> bool | None:
+    """True when the host is served through the Cloudflare proxy (cf-ray header); None if unreachable."""
+    req = urllib.request.Request(f"https://{host}/", headers={"User-Agent": BROWSER_UA}, method="HEAD")
     try:
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            return resp.headers.get("cf-ray") is not None
+    except urllib.error.HTTPError as err:
+        return err.headers.get("cf-ray") is not None
+    except (urllib.error.URLError, OSError):
+        return None
+
+
+def proxied_hosts(project: str, run: Runner, cf_probe: Callable[[str], "bool | None"]) -> list[str]:
+    """Custom domains of the project that sit behind Cloudflare; raises when none could be checked."""
+    rc, out = run(["api", f"/v9/projects/{project}/domains?limit=100"])
+    domains = _json(out).get("domains") if rc == 0 else None
+    if not isinstance(domains, list):
+        raise RuntimeError("proxy check: no domain list, enforce not applied")
+    custom = [d["name"] for d in domains if not d["name"].endswith(".vercel.app") and not d.get("gitBranch")]
+    if not custom:
+        return []
+    seen = {h: cf_probe(h) for h in custom}
+    if all(v is None for v in seen.values()):
+        raise RuntimeError(f"proxy check: none of {custom} answered, enforce not applied")
+    return [h for h, v in seen.items() if v]
+
+
+def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode: str = "log",
+                  rule_limit: int = HOBBY_CUSTOM_RULE_LIMIT,
+                  cf_probe: Callable[[str], "bool | None"] = behind_cloudflare) -> dict:
+    held = None
+    try:
+        if mode == "enforce":
+            # Behind the Cloudflare proxy Vercel sees Cloudflare's IPs (and TLS), so a per-IP limit or a bot
+            # challenge would hit every visitor at once. Those projects stay at log; Cloudflare rate-limits them.
+            proxied = proxied_hosts(project, run, cf_probe)
+            if proxied:
+                held = f"behind Cloudflare proxy ({', '.join(proxied)}): Vercel sees Cloudflare IPs"
+                mode = "log"
         rules, pending = existing_rules(project, run)
         if pending:
             # publish would ship someone else's unpublished draft together with the rollout.
@@ -330,14 +366,20 @@ def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode
             raise RuntimeError(f"conflict: {len(rules)} custom rules + {adds} new > limit {rule_limit}; "
                                f"other rules: {others}")
         if not apply:
-            return {"project": project, "status": "planned", "mode": mode, "plan": [describe(c) for c in plan]}
+            result = {"project": project, "status": "planned", "mode": mode, "plan": [describe(c) for c in plan]}
+            if held:
+                result["held_at_log"] = held
+            return result
         backup = backup_active(project, run, backup_dir)
         for cmd in plan:
             rc, out = run(cmd)
             if rc:
                 raise RuntimeError(f"{' '.join(cmd[:4])}: {out.strip()[-200:]}")
         planned = [bypass_rule(), rate_limit_rule(mode), deny_training_ua_rule()]
-        return {"project": project, "status": publish(project, run, planned), "backup": str(backup)}
+        result = {"project": project, "status": publish(project, run, planned), "mode": mode, "backup": str(backup)}
+        if held:
+            result["held_at_log"] = held
+        return result
     except Exception as ex:  # one project failing must not stop the rollout
         return {"project": project, "status": "failed", "error": str(ex)[:300]}
 

@@ -39,6 +39,8 @@ class FakeCli:
         self.calls.append(list(args))
         if self.fail_on and self.fail_on in args:
             return 1, "Error: boom"
+        if args[:2] == ["api", "/v9/projects/site-a/domains?limit=100"]:
+            return 0, json.dumps({"domains": [{"name": "site-a.vercel.app"}]})  # no custom domain
         if args[:2] == ["api", "/v9/projects/site-a"]:
             return 0, json.dumps({"id": "prj_1", "name": "site-a"})
         if args[0] == "api" and "firewall/config/active" in args[1]:
@@ -439,6 +441,49 @@ class CheckTest(unittest.TestCase):
 
 def _dom(name, redirect=None, branch=None):
     return {"name": name, "redirect": redirect, "gitBranch": branch, "verified": True}
+
+
+class BehindCloudflareTest(unittest.TestCase):  # anti-scraping plan S2: proxied hosts
+    def _cli(self, domains):
+        cli = FakeCli()
+        base = cli.__call__
+
+        def run(args):
+            if args[:2] == ["api", "/v9/projects/site-a/domains?limit=100"]:
+                cli.calls.append(list(args))
+                return 0, json.dumps({"domains": domains})
+            return base(args)
+
+        return cli, run
+
+    def test_enforce_keeps_a_proxied_project_at_log(self):
+        cli, run = self._cli([_dom("site-a.vercel.app"), _dom("a.example.com")])
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", run, Path(d), apply=False, mode="enforce",
+                                      cf_probe=lambda host: True)
+        self.assertEqual(result["mode"], "log")
+        self.assertIn("Cloudflare", result["held_at_log"])
+        self.assertIn("update bot-protection --action log", result["plan"])
+        self.assertIn("add rate-limit-pages (rate_limit, log)", result["plan"])
+
+    def test_enforce_applies_to_a_project_served_by_vercel_directly(self):
+        cli, run = self._cli([_dom("site-a.vercel.app"), _dom("a.example.com")])
+        result = fw.apply_project("site-a", run, Path("/nonexistent"), apply=False, mode="enforce",
+                                  cf_probe=lambda host: False)
+        self.assertEqual(result["mode"], "enforce")
+        self.assertIn("update bot-protection --action challenge", result["plan"])
+
+    def test_unknown_proxy_status_fails_closed(self):
+        cli, run = self._cli([_dom("a.example.com")])
+        result = fw.apply_project("site-a", run, Path("/nonexistent"), apply=False, mode="enforce",
+                                  cf_probe=lambda host: None)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("proxy", result["error"])
+
+    def test_log_mode_does_not_probe(self):
+        result = fw.apply_project("site-a", FakeCli(), Path("/nonexistent"), apply=False,
+                                  cf_probe=lambda host: (_ for _ in ()).throw(AssertionError("no probe")))
+        self.assertEqual(result["mode"], "log")
 
 
 class SingleHostTest(unittest.TestCase):  # anti-scraping plan L5
