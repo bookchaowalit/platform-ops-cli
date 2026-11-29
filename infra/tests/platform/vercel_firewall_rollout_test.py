@@ -267,7 +267,16 @@ class ApplyTest(unittest.TestCase):
             result = fw.apply_project("site-a", cli, Path(d), apply=True)
         self.assertEqual(result["status"], "failed")
         self.assertIn("deny-ai-training-ua", result["error"])
-        self.assertFalse([c for c in cli.calls if c[:2] == ["firewall", "publish"]])
+        self.assertFalse([c for c in cli.calls if "--effects-digest" in c])  # preview only, never confirmed
+
+    def test_rate_limit_keys_and_algo_must_match_the_plan(self):
+        cli = FakeCli()
+        cli.tamper = lambda draft: draft["rate-limit-pages"]["action"]["mitigate"]["rateLimit"].update(keys=["ja4"])
+        with tempfile.TemporaryDirectory() as d:
+            result = fw.apply_project("site-a", cli, Path(d), apply=True)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("rate-limit-pages", result["error"])
+        self.assertFalse([c for c in cli.calls if "--effects-digest" in c])
 
     def test_preview_that_disables_a_rollout_rule_is_refused(self):
         with self.assertRaises(RuntimeError):

@@ -237,7 +237,8 @@ def _conditions(rule: dict) -> list:
 def _mitigate(rule: dict) -> tuple:
     m = (rule.get("action") or {}).get("mitigate") or {}
     rl = m.get("rateLimit") or {}
-    return m.get("action"), rl.get("action"), rl.get("limit"), rl.get("window")
+    return (m.get("action"), rl.get("action"), rl.get("limit"), rl.get("window"), rl.get("algo"),
+            tuple(sorted(rl.get("keys") or [])))
 
 
 def verify_draft(project: str, run: Runner, planned: list[dict]) -> None:
@@ -269,7 +270,7 @@ def check_preview(out: str) -> None:
         raise RuntimeError(f"publish preview has a change that is not the rollout's: {change.strip()[:120]}")
 
 
-def publish(project: str, run: Runner) -> str:
+def publish(project: str, run: Runner, planned: list[dict] | None = None) -> str:
     """Publish pending changes; the CLI refuses the first call and names the effects digest."""
     rc, out = run(["firewall", "publish", "--project", project, "--yes"])
     if rc == 0 and re.search(r"Success!.*published", out):
@@ -277,6 +278,8 @@ def publish(project: str, run: Runner) -> str:
     digest = re.search(r"effects-digest\s+([0-9a-f]+)", out)
     if digest:
         check_preview(out)
+        if planned:  # read the draft back after the digest was issued, right before confirming it
+            verify_draft(project, run, planned)
     else:
         if re.search(r"no (pending )?changes", out, re.I):
             return "nochange"
@@ -329,8 +332,8 @@ def apply_project(project: str, run: Runner, backup_dir: Path, apply: bool, mode
             rc, out = run(cmd)
             if rc:
                 raise RuntimeError(f"{' '.join(cmd[:4])}: {out.strip()[-200:]}")
-        verify_draft(project, run, [bypass_rule(), rate_limit_rule(mode), deny_training_ua_rule()])
-        return {"project": project, "status": publish(project, run), "backup": str(backup)}
+        planned = [bypass_rule(), rate_limit_rule(mode), deny_training_ua_rule()]
+        return {"project": project, "status": publish(project, run, planned), "backup": str(backup)}
     except Exception as ex:  # one project failing must not stop the rollout
         return {"project": project, "status": "failed", "error": str(ex)[:300]}
 
