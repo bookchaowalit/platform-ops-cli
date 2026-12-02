@@ -4,12 +4,13 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
 
 import yaml
 
-from _env import PROJECT_ROOT, ARCHITECTURE_ROOT, display_path, skip_without_architecture
-from portfolio_context_seed import REPORT_PATH, seed
+from _env import ARCHITECTURE_ROOT, display_path, knowledge_checkout_missing, skip_without_architecture
+from portfolio_context_seed import seed
 from cell_store import CellStoreError, open_cell_store
 from task_store import ClientConfigError, open_task_store
 
@@ -26,11 +27,34 @@ def load_yaml(path: Path) -> dict:
     return value
 
 
+def registry_rows(registry: dict, collection: str, identifier: str, *required: str) -> dict[str, dict]:
+    rows = registry.get(collection, [])
+    if not isinstance(rows, list):
+        raise ValueError(f"{collection} must be a list")
+    by_id: dict[str, dict] = {}
+    for index, row in enumerate(rows, 1):
+        label = f"{collection} row {index}"
+        if not isinstance(row, dict):
+            raise ValueError(f"{label} must be a mapping")
+        for field in (identifier, *required):
+            value = row.get(field)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"{label} {field} must be a non-empty string")
+        if row[identifier] in by_id:
+            raise ValueError(f"{label} has a duplicate {identifier}")
+        by_id[row[identifier]] = row
+    return by_id
+
+
 def main() -> int:
-    skip_without_architecture("portfolio_context_guard.py")  # standalone: no architecture-docs checkout -> SKIP, not FAIL
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", action="store_true", help="write the generated context dashboard")
+    parser.add_argument("--live", action="store_true", help="require live cell integration evidence, including in CI")
     args = parser.parse_args()
+    explicit_live = args.live or args.report
+    if not explicit_live:
+        skip_without_architecture("portfolio_context_guard.py")
+
     errors: list[str] = []
     if not CONTEXT_REGISTRY.is_file():
         errors.append(f"missing context registry: {display_path(CONTEXT_REGISTRY)}")
@@ -42,10 +66,29 @@ def main() -> int:
         return 1
 
     try:
-        contexts = load_yaml(CONTEXT_REGISTRY)
-        personal_roles = load_yaml(PERSONAL_ROLE_REGISTRY)
+        expected_contexts = set(registry_rows(
+            load_yaml(CONTEXT_REGISTRY), "explicit_contexts", "slug", "name", "context_type",
+        ))
+        roles = registry_rows(load_yaml(PERSONAL_ROLE_REGISTRY), "roles", "id", "name", "category")
+        referenced_role_contexts = set()
+        for role_id, role in roles.items():
+            references = role.get("contexts", [])
+            if not isinstance(references, list) or any(
+                not isinstance(slug, str) or not slug.strip() for slug in references
+            ):
+                raise ValueError(f"role {role_id} contexts must be a list of non-empty strings")
+            referenced_role_contexts.update(references)
     except (OSError, ValueError, yaml.YAMLError) as exc:
         print(f"FAIL: {exc}")
+        return 1
+
+    if os.environ.get("SOLO_EMPIRE_CI") == "1" and not explicit_live:
+        print(f"PASS: tracked declarations for {len(expected_contexts)} explicit contexts and {len(roles)} personal roles")
+        # Some role links refer to contexts derived by the live projection.
+        print("SKIP: live context links and projection freshness require --live")
+        return 0
+    if explicit_live and knowledge_checkout_missing():
+        print("FAIL: live portfolio context checks require a knowledge root")
         return 1
 
     try:
@@ -65,17 +108,11 @@ def main() -> int:
         return 1
 
     try:
-        expected_contexts = {row["slug"] for row in contexts.get("explicit_contexts", [])}
         actual_contexts = {row["slug"] for row in context_rows}
         missing_contexts = sorted(expected_contexts - actual_contexts)
         if missing_contexts:
             errors.append("missing explicit portfolio contexts: " + ", ".join(missing_contexts))
 
-        referenced_role_contexts = {
-            context_slug
-            for role in personal_roles.get("roles", [])
-            for context_slug in role.get("contexts", [])
-        }
         missing_role_contexts = sorted(referenced_role_contexts - actual_contexts)
         if missing_role_contexts:
             errors.append(
@@ -83,9 +120,8 @@ def main() -> int:
                 + ", ".join(missing_role_contexts)
             )
 
-        expected_roles = {row["id"] for row in personal_roles.get("roles", [])}
         actual_roles = {row["slug"] for row in role_rows}
-        missing_roles = sorted(expected_roles - actual_roles)
+        missing_roles = sorted(roles.keys() - actual_roles)
         if missing_roles:
             errors.append("missing personal roles: " + ", ".join(missing_roles))
 
@@ -199,7 +235,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    from _env import skip_without_knowledge
-
-    skip_without_knowledge("portfolio_context_guard.py")
     raise SystemExit(main())

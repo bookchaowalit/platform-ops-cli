@@ -14,16 +14,21 @@ the former `.github/workflows`). The registry and the agent-harness hooks now li
 ```bash
 cd ops-toolkit
 task test              # every infra/tests/**/*_test.py script, offline (EMPIRE_CLIENT_CONFIG=/nonexistent)
-task docs:check        # contract guards that read the sibling architecture/knowledge checkouts
-task check             # docs:check + test:strict (skips block)
+task docs:check        # static contract guards against the architecture and knowledge sources
+task check             # docs:check + task test
 task install           # npm ci for the owner CLI (tsx, typescript)
 task typecheck         # tsc --noEmit for infra/cli.ts (after task install)
 task --list            # all other tasks (platform, integrations, learning, portfolio, ...)
 ```
 
+The static gate prints a skip for checks that require live cells. To verify the
+live portfolio links and projection freshness, run `task portfolio:contexts:check -- --live`
+in a configured environment.
+
 `task test` passes in a fresh clone: tests that need a sibling repository skip with a clear `SKIP`
 line when it is not checked out. The result is `partial`, not a fully verified pass.
-No CI workflow is configured (Actions quota); run the commands locally.
+GitHub Actions runs the standalone suite. Run `task check` with the architecture
+and knowledge sources available to validate their declarations.
 
 ## Quality gate (not just a green unit-test count)
 

@@ -145,7 +145,7 @@ tasks:
     desc: Validate portfolio context links
     dir: infra
     cmds:
-      - python3 scripts/setup/run-python3.py scripts/utils/portfolio_context_guard.py
+      - python3 scripts/setup/run-python3.py scripts/utils/portfolio_context_guard.py {{.CLI_ARGS}}
 
   portfolio:contexts:
     desc: Project portfolio context links
