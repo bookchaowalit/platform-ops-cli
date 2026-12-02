@@ -216,5 +216,28 @@ pre.mermaid{{background:none;text-align:center;padding:0}} pre.mermaid svg{{max-
 .toc{{break-after:page}} .toch{{border:none}} .toc ul{{list-style:none;padding-left:0}} .toc li{{padding:5px 0;border-bottom:1px dotted var(--line)}} .toc a{{color:var(--ink);text-decoration:none}}
 a{{color:var(--brand)}}
 """
-out.write_text(f'<!doctype html><html lang="th"><head><meta charset="utf-8"><title>{html.escape(short)}</title><style>{css}</style>{mer}</head><body>{cover}{tocsec}{body}</body></html>', encoding="utf-8")
+if meta.get("doc_type") == "product-card":
+    card_metadata = " · ".join(meta[key] for key in ("doc_id", "version", "date", "status") if meta.get(key))
+    card_header = (
+        f'<header class="card-header"><div class="brand">{html.escape(brand)}</div>'
+        f'<div class="card-metadata">{html.escape(card_metadata)}</div></header>'
+    )
+    content = f'<article class="product-card">{card_header}{body}</article>'
+    css += """
+@page{size:A4;margin:10mm 12mm}
+.product-card{font-size:10pt;line-height:1.32}
+.product-card .card-header{border-top:4px solid var(--brand);padding:5px 0 3px}
+.product-card .brand{font-size:9pt;letter-spacing:1px}
+.product-card .card-metadata{color:var(--muted);font-size:8.5pt}
+.product-card h1.doc-h1{font-size:17pt;margin:4px 0 7px;padding-bottom:4px;border-bottom-width:2px}
+.product-card h2{font-size:11.5pt;margin:6px 0 2px;padding:0;border:0}
+.product-card h3,.product-card h4{font-size:10pt;margin:5px 0 2px}
+.product-card p,.product-card ul,.product-card ol{margin:3px 0}
+.product-card .tbl{margin:3px 0 5px}
+.product-card table{font-size:9pt;line-height:1.30}
+.product-card th,.product-card td{padding:2px 4px}
+"""
+else:
+    content = cover + tocsec + body
+out.write_text(f'<!doctype html><html lang="th"><head><meta charset="utf-8"><title>{html.escape(short)}</title><style>{css}</style>{mer}</head><body>{content}</body></html>', encoding="utf-8")
 print(src.name, "landscape" if landscape else "portrait", "internal" if internal else "client")
