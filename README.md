@@ -97,6 +97,9 @@ owning checkout.
 
 ## Delivery definitions and role documentation
 
+See the [documentation review runbook](docs/operations/documentation-review-runbook.md)
+for offline evidence checks and role handoffs across repositories.
+
 The read-only `delivery` command shares `src/delivery-context.ts` with the MCP
 aggregator. It reads validated sources from `SOLO_ARCHITECTURE_ROOT` or the
 `../architecture-docs` sibling; no hub paths, live task stores or production API
