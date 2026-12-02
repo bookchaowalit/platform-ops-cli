@@ -10,7 +10,7 @@ import os
 import re
 import subprocess
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
@@ -34,6 +34,9 @@ CONTRACT_PATH = ARCHITECTURE_ROOT / "systems" / "research-and-development" / "rn
 TRACKER_PATH = ARCHITECTURE_ROOT / "systems" / "research-and-development" / "initiatives.csv"
 ID_RE = re.compile(r"^RND-\d{4}$")
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+SHA_RE = re.compile(r"[0-9a-f]{40}")
+BOOK_DEV_PREFIX = ("projects", "product", "engineering", "book-dev", "github")
+REGULAR_FILE_MODES = ("100644", "100755")
 REQUIRED_TOP_LEVEL = (
     "version",
     "kind",
@@ -106,8 +109,83 @@ def load_tracker(path: Path = TRACKER_PATH) -> list[dict[str, str]]:
         return [dict(row) for row in reader]
 
 
-def _external_evidence(contract: dict[str, Any], errors: list[str], warnings: list[str], *, require_checkouts: bool) -> dict[str, Path]:
-    declared: dict[str, Path] = {}
+def _evidence_path(value: str) -> PurePosixPath:
+    path = PurePosixPath(value)
+    if (
+        not path.parts or path.is_absolute() or ".." in path.parts
+        or "\\" in value or "\0" in value or path.as_posix() != value
+    ):
+        raise ValueError("evidence paths must be canonical repository-relative paths")
+    return path
+
+
+def _is_sha(value: Any) -> bool:
+    return isinstance(value, str) and SHA_RE.fullmatch(value) is not None
+
+
+def _github_metadata(route: str, fields: str) -> dict[str, Any]:
+    """Read only the fields needed to verify an archived repository's pins."""
+    try:
+        result = subprocess.run(
+            ["gh", "api", "--hostname", "github.com", "--method", "GET", route, "--jq", fields],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15, check=False,
+            env={**os.environ, "GH_PROMPT_DISABLED": "1"},
+        )
+        data = json.loads(result.stdout) if result.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        raise ValueError("GitHub metadata unavailable (check GitHub CLI access to the archive)")
+    return data
+
+
+def _archive_matches(repository: str, commit: str, files: dict[str, str]) -> set[str]:
+    endpoint = f"repos/{repository}"
+    identity = _github_metadata(endpoint, "{full_name, archived}")
+    full_name = identity.get("full_name")
+    if not isinstance(full_name, str) or full_name.casefold() != repository.casefold() or identity.get("archived") is not True:
+        raise ValueError("GitHub repository identity or archived status did not match")
+    pinned = _github_metadata(f"{endpoint}/git/commits/{commit}", "{sha, tree: {sha: .tree.sha}}")
+    root = pinned.get("tree")
+    if pinned.get("sha") != commit or not isinstance(root, dict) or not _is_sha(root.get("sha")):
+        raise ValueError("GitHub commit did not resolve to the pinned commit and tree")
+    trees: dict[str, dict[str, dict[str, Any]]] = {}
+
+    def child(tree_sha: str, name: str) -> dict[str, Any]:
+        if tree_sha not in trees:
+            tree = _github_metadata(
+                f"{endpoint}/git/trees/{tree_sha}", "{sha, truncated, tree: [.tree[] | {path, mode, type, sha}]}",
+            )
+            entries = tree.get("tree")
+            if tree.get("sha") != tree_sha or tree.get("truncated") is not False or not isinstance(entries, list):
+                raise ValueError("GitHub tree is incomplete or does not match the requested tree")
+            indexed = {row["path"]: row for row in entries if isinstance(row, dict) and isinstance(row.get("path"), str)}
+            if len(indexed) != len(entries):
+                raise ValueError("GitHub tree contains invalid or duplicate entries")
+            trees[tree_sha] = indexed
+        return trees[tree_sha].get(name, {})
+
+    matches = set()
+    for path, blob in files.items():
+        *directories, filename = PurePosixPath(path).parts
+        tree_sha = root["sha"]
+        for directory in directories:
+            node = child(tree_sha, directory)
+            if node.get("type") != "tree" or node.get("mode") != "040000" or not _is_sha(node.get("sha")):
+                break
+            tree_sha = node["sha"]
+        else:
+            node = child(tree_sha, filename)
+            if node.get("type") == "blob" and node.get("mode") in REGULAR_FILE_MODES and node.get("sha") == blob:
+                matches.add(path)
+    return matches
+
+
+def _external_evidence(
+    contract: dict[str, Any], errors: list[str], warnings: list[str], *,
+    require_checkouts: bool, verify_archives: bool = False, verified_archive_files: list[str] | None = None,
+) -> set[str]:
+    declared: set[str] = set()
     entries = contract.get("external_evidence", [])
     if not isinstance(entries, list):
         errors.append("external evidence: declarations must be a list")
@@ -117,48 +195,91 @@ def _external_evidence(contract: dict[str, Any], errors: list[str], warnings: li
         if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) for key in ("repository", "checkout_root", "commit")):
             errors.append(f"{label}: owner and pin provenance are required")
             continue
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", entry["repository"]) or not re.fullmatch(r"[0-9a-f]{40}", entry["commit"]):
+        repository, commit = entry["repository"], entry["commit"]
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+", repository) or not _is_sha(commit):
             errors.append(f"{label}: invalid repository or commit pin")
             continue
         try:
-            checkout = contained(PROJECT_ROOT, entry["checkout_root"])
+            checkout_root = _evidence_path(entry["checkout_root"])
+            checkout = contained(PROJECT_ROOT, checkout_root.as_posix())
         except ValueError:
             errors.append(f"{label}: invalid owner checkout path")
             continue
+        is_book_dev = checkout_root.parts[:len(BOOK_DEV_PREFIX)] == BOOK_DEV_PREFIX
+        github_root = book_dev_github_root() if is_book_dev else None
+        if is_book_dev:
+            owner_path = checkout_root.parts[len(BOOK_DEV_PREFIX):]
+            if len(owner_path) < 3 or owner_path[1] not in {"public", "private"}:
+                errors.append(f"{label}: invalid owner checkout path")
+                continue
+            if f"{owner_path[0]}/{owner_path[-1]}".casefold() != repository.casefold():
+                errors.append(f"{label}: owner checkout path does not match the repository")
+                continue
+            if github_root is not None and checkout != github_root.resolve().joinpath(*owner_path):
+                errors.append(f"{label}: owner checkout resolves outside its declared path")
+                continue
         files = entry.get("files")
         if not isinstance(files, list) or not files:
             errors.append(f"{label}: files must be a non-empty list")
             continue
-        available = checkout.exists()
+        available = (not is_book_dev or github_root is not None) and checkout.exists()
         has_boundary = available and checkout.is_dir() and (checkout / ".git").exists()
         if available and not has_boundary:
             errors.append(f"{label}: owner checkout has no Git boundary")
+        expected: dict[str, str] = {}
+        prior_error_count = len(errors)
         for item in files:
-            if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not isinstance(item.get("blob"), str) or not re.fullmatch(r"[0-9a-f]{40}", item["blob"]):
+            if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not _is_sha(item.get("blob")):
                 errors.append(f"{label}: each file needs a relative path and blob pin")
                 continue
             try:
-                path = contained(checkout, item["path"])
-                reference = repo_rel(path)
+                file_path = _evidence_path(item["path"])
+                if available:
+                    contained(checkout, file_path.as_posix())
             except ValueError:
                 errors.append(f"{label}: file path escapes the owning checkout")
                 continue
+            reference = (checkout_root / file_path).as_posix()
             if reference in declared:
                 errors.append(f"{label}: duplicate external evidence path")
-            declared[reference] = checkout
-            if available and not path.is_file():
+                continue
+            declared.add(reference)
+            expected[item["path"]] = item["blob"]
+        if len(errors) != prior_error_count:
+            continue
+        if not available and verify_archives:
+            if not is_book_dev:
+                errors.append(f"{label}: archive verification requires a repository-bound Book Dev checkout path")
+                continue
+            try:
+                matches = _archive_matches(repository, commit, expected)
+            except ValueError as exc:
+                errors.append(f"{label}: {exc}")
+                continue
+            for path in expected:
+                reference = (checkout_root / path).as_posix()
+                if path not in matches:
+                    errors.append(f"{label}: pinned archive file unavailable or mismatched: {reference}")
+                elif verified_archive_files is not None:
+                    verified_archive_files.append(reference)
+            continue
+        for path, blob in expected.items():
+            reference = (checkout_root / path).as_posix()
+            if available and not (checkout / path).is_file():
                 errors.append(f"{label}: declared external evidence file is missing")
-            if not available:
+            elif not available:
                 (errors if require_checkouts else warnings).append(
                     f"unverified external evidence: {reference} (owner checkout not present; pinned metadata only)"
                 )
             elif has_boundary:
                 try:
                     result = subprocess.run(
-                        ["git", "-C", str(checkout), "rev-parse", "--verify", f"{entry['commit']}:{item['path']}"],
+                        ["git", "-C", str(checkout), "--literal-pathspecs", "ls-tree", "-z", f"{commit}^{{commit}}", "--", path],
                         capture_output=True, text=True, timeout=10, check=False,
                     )
-                    verified = result.returncode == 0 and result.stdout.strip() == item["blob"]
+                    verified = result.returncode == 0 and any(
+                        result.stdout == f"{mode} blob {blob}\t{path}\0" for mode in REGULAR_FILE_MODES
+                    )
                 except (OSError, subprocess.TimeoutExpired):
                     verified = False
                 if not verified:
@@ -166,9 +287,15 @@ def _external_evidence(contract: dict[str, Any], errors: list[str], warnings: li
     return declared
 
 
-def validate(contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_PATH, *, warnings: list[str] | None = None, require_checkouts: bool | None = None) -> list[str]:
+def validate(
+    contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_PATH, *,
+    warnings: list[str] | None = None, require_checkouts: bool | None = None,
+    verify_archives: bool = False, verified_archive_files: list[str] | None = None,
+) -> list[str]:
     errors: list[str] = []
     warnings = warnings if warnings is not None else []
+    if require_checkouts is True and verify_archives:
+        return ["external evidence: checkout-only and archive verification are mutually exclusive"]
     if require_checkouts is None:
         require_checkouts = os.environ.get("SOLO_EMPIRE_CI") != "1"
     if not contract_path.is_file():
@@ -190,7 +317,10 @@ def validate(contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_P
         errors.append("contract: contract must be solo-empire.rnd-lifecycle.v1")
     if contract.get("status") != "current":
         errors.append("contract: status must be current")
-    external = _external_evidence(contract, errors, warnings, require_checkouts=require_checkouts)
+    external = _external_evidence(
+        contract, errors, warnings, require_checkouts=require_checkouts,
+        verify_archives=verify_archives, verified_archive_files=verified_archive_files,
+    )
 
     for field in ("template_path", "workspace_registry"):
         _path_from_repo(str(contract.get(field, "")), f"contract.{field}", errors)
@@ -327,18 +457,22 @@ def validate(contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_P
             paths = raw_paths.split(";") if path_field == "evidence_paths" else [raw_paths]
             for path_index, path_value in enumerate(paths):
                 value = path_value.strip()
-                checkout = external.get(value) if path_field == "evidence_paths" else None
-                _path_from_repo(
-                    value, f"{label}.{path_field}[{path_index}]", errors,
-                    must_exist=checkout is None or checkout.exists(),
-                )
+                if path_field != "evidence_paths" or value not in external:
+                    _path_from_repo(value, f"{label}.{path_field}[{path_index}]", errors)
 
     return errors
 
 
-def report(contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_PATH, *, require_checkouts: bool | None = None) -> dict[str, Any]:
+def report(
+    contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_PATH, *,
+    require_checkouts: bool | None = None, verify_archives: bool = False,
+) -> dict[str, Any]:
     warnings: list[str] = []
-    errors = validate(contract_path, tracker_path, warnings=warnings, require_checkouts=require_checkouts)
+    verified_archive_files: list[str] = []
+    errors = validate(
+        contract_path, tracker_path, warnings=warnings, require_checkouts=require_checkouts,
+        verify_archives=verify_archives, verified_archive_files=verified_archive_files,
+    )
     try:
         count = len(load_tracker(tracker_path)) if tracker_path.is_file() else 0
     except (OSError, ValueError, csv.Error):
@@ -347,6 +481,7 @@ def report(contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_PAT
         "contract": "solo-empire.rnd-lifecycle.v1",
         "status": "pass" if not errors else "fail",
         "initiative_count": count,
+        "verified_archive_files": len(verified_archive_files),
         "tracker": relative(tracker_path),
         "errors": errors,
         "warnings": warnings,
@@ -355,11 +490,17 @@ def report(contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_PAT
 
 def main() -> int:
     skip_without_architecture("rnd_pipeline_guard.py")  # standalone: no architecture-docs checkout -> SKIP, not FAIL
-    parser = argparse.ArgumentParser(description="Validate the central Science and R&D pipeline")
+    parser = argparse.ArgumentParser(
+        description="Validate the central Science and R&D pipeline",
+        epilog="Local runs verify missing archives through GitHub. Portable CI keeps metadata-only warnings by default.",
+    )
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--require-checkouts", action="store_true", default=None, help="require declared external evidence checkouts, including portable CI")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--require-checkouts", action="store_true", default=None, help="require local checkouts for external evidence")
+    mode.add_argument("--verify-archives", action="store_true", help="verify missing archived checkouts through GitHub, including in portable CI")
     args = parser.parse_args()
-    result = report(require_checkouts=args.require_checkouts)
+    verify_archives = not args.require_checkouts and (args.verify_archives or os.environ.get("SOLO_EMPIRE_CI") != "1")
+    result = report(require_checkouts=args.require_checkouts, verify_archives=verify_archives)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
@@ -368,6 +509,8 @@ def main() -> int:
         print("=" * 70)
         print(f"  Tracker: {result['tracker']}")
         print(f"  Initiatives: {result['initiative_count']}")
+        if result["verified_archive_files"]:
+            print(f"  Verified archive files: {result['verified_archive_files']}")
         for warning in result["warnings"]:
             print(f"  WARN: {warning}")
         if result["errors"]:

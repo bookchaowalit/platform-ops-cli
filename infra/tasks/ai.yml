@@ -12,7 +12,7 @@ tasks:
       - python3 scripts/setup/run-python3.py scripts/utils/ai_doc_evaluation_guard.py
 
   rnd:check:
-    desc: Validate the research and development pipeline
+    desc: Validate the research and development pipeline and pinned archive evidence
     dir: infra
     cmds:
       - python3 scripts/setup/run-python3.py scripts/utils/rnd_pipeline_guard.py {{.CLI_ARGS}}
