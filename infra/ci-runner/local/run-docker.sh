@@ -20,7 +20,11 @@ KEY=${CI_DOCKER_KEY:-$HOME/.ssh/homelab_ed25519}
 IMAGE=docker.io/library/ci-runner-local:latest
 UNIT=ci-runner-docker
 LABELS=self-hosted,linux,x64,docker
-RUNNERS=$(grep -v '^\s*#' "$here/runners-docker.txt" | xargs)
+source "$here/runner-manifest.sh"
+action=${1:-status}
+case "$action" in
+  plan|up|status) load_runner_manifest "$here/runners-docker.txt" ;;
+esac
 
 # cd /tmp first: sudo -u ci-docker cannot enter this user's home.
 remote() { ssh -i "$KEY" -o BatchMode=yes "$HOST" "cd /tmp && $*"; }
@@ -165,7 +169,8 @@ EOF
 systemctl --user daemon-reload && systemctl --user enable --now podman-ci-prune.timer >/dev/null 2>&1 && systemctl --user is-enabled podman-ci-prune.timer'"
 }
 
-case ${1:-status} in
+case "$action" in
+  plan) print_runner_plan ;;
   up) load_image; register; install_unit; install_prune_script; install_prune ;;
   prune-timer) install_prune_script; install_prune ;;
   down) remote "$AS systemctl --user stop $UNIT.service" ;;
@@ -176,5 +181,5 @@ case ${1:-status} in
         -q '.runners[]|select(.name|startswith("docker-"))|"  "+.name+" "+.status+(if .busy then " busy" else "" end)'
     done
     ;;
-  *) echo "usage: $0 up|down|status|prune-timer" >&2; exit 2 ;;
+  *) echo "usage: $0 plan|up|down|status|prune-timer" >&2; exit 2 ;;
 esac

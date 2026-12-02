@@ -25,15 +25,16 @@ CONTAINER=ci-runner-local${INSTANCE:+-$INSTANCE}
 STATE=${CI_RUNNER_STATE:-$HOME/.local/share/ci-runner-local${INSTANCE:+-$INSTANCE}}
 PREFIX=local${INSTANCE}
 LABELS=self-hosted,linux,x64,railway,local
-RUNNERS=$(grep -v '^\s*#' "$here/runners.txt" | xargs)
+source "$here/runner-manifest.sh"
+action=${1:-status}
+case "$action" in
+  plan|up|status) load_runner_manifest "$here/runners.txt" ;;
+esac
 MEMORY=${CI_RUNNER_MEMORY:-8g}
 CPUS=${CI_RUNNER_CPUS:-6}
 # SELinux hosts (Fedora) need the volume relabelled for the container.
 RW=${CI_RUNNER_SELINUX:+:Z}
 RO=:ro${CI_RUNNER_SELINUX:+,Z}
-
-common=(-e RUNNERS="$RUNNERS" -e LABELS="$LABELS" -e RUNNER_NAME_PREFIX="$PREFIX" -e JOB_CLEANUP=off
-  -e DISABLE_AUTOMATIC_DEREGISTRATION=true -v "$STATE/config:/runner-config$RW")
 
 # GitHub API call with the right credentials: repo paths via the local gh token, org paths via
 # the Infisical /github PAT. Extra arguments go to gh api.
@@ -73,8 +74,11 @@ register() {
   rm -f "$envfile"
 }
 
-case ${1:-status} in
+case "$action" in
+  plan) print_runner_plan ;;
   up)
+    common=(-e RUNNERS="$RUNNERS" -e LABELS="$LABELS" -e RUNNER_NAME_PREFIX="$PREFIX" -e JOB_CLEANUP=off
+      -e DISABLE_AUTOMATIC_DEREGISTRATION=true -v "$STATE/config:/runner-config$RW")
     # On a remote DOCKER_HOST the bind path must already exist there (Docker creates it root-owned otherwise).
     if [[ -z ${DOCKER_HOST:-} ]]; then mkdir -p "$STATE/config"; fi
     docker build -q -t "$IMAGE" "$here/.." >/dev/null
@@ -84,7 +88,7 @@ case ${1:-status} in
     # jobs cannot reach this machine's credentials.
     docker run -d --name "$CONTAINER" --restart unless-stopped --memory "$MEMORY" --cpus "$CPUS" \
       "${common[@]}" "$IMAGE" >/dev/null
-    echo "started $CONTAINER: $RUNNERS"
+    echo "started $CONTAINER with $RUNNER_TOTAL runners"
     ;;
   down) docker stop "$CONTAINER" ;;
   status)
@@ -94,5 +98,5 @@ case ${1:-status} in
         -q '.runners[]|"  "+.name+" "+.status+(if .busy then " busy" else "" end)'
     done
     ;;
-  *) echo "usage: $0 up|down|status" >&2; exit 2 ;;
+  *) echo "usage: $0 plan|up|down|status" >&2; exit 2 ;;
 esac

@@ -75,8 +75,24 @@ volume and registrations kept). A job queued while both hosts are down waits for
 queues self-hosted jobs for up to 24 hours. Both hosts take jobs while both are up (GitHub has no runner
 priority).
 
-Adding a runner: append to `local/runners.txt` AND to Railway `RUNNERS` (same position), then
-`local/run.sh up` and the Railway steps below. The two must not drift, or the fallback misses repositories.
+### Add a repository to the homelab runners
+
+Keep local-only private repository additions in the operator's config directory. Store entries for
+the two standard instances in `${XDG_CONFIG_HOME:-$HOME/.config}/platform-ops-cli/ci-runner/runners.txt`
+and entries for the Docker-capable instance in `runners-docker.txt` in the same directory.
+Use `name=https://github.com/owner/repo`, the same form as the checked-in lists. Assign a unique,
+stable runner name to each registration. A saved registration belongs to that name and original target.
+Keep these files private to the operator and use the same files for every homelab controller.
+
+`local/run.sh plan` and `local/run-docker.sh plan` show the labels, counts and default image capacity.
+They validate names and repository scopes without contacting GitHub or the host. The `up` and `status`
+commands use the same inputs. To select an additions file explicitly for an invocation, set
+`CI_RUNNER_EXTRA_MANIFEST` to its path. Both standard instances use the same standard additions file.
+
+Apply changes to both standard instances and, if needed, to the Docker instance using the host setup
+above. Validate the repository's GitHub runner assignments and labels before retrying its workflow.
+For repositories that also use the Railway fallback, maintain the corresponding registrations and
+`RUNNERS` entries separately there. The local additions files apply to the homelab only.
 
 ## Registration and credentials
 
