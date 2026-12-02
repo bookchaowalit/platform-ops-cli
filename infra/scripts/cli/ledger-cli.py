@@ -12,6 +12,7 @@
     ledger-cli.py clients [--q TEXT]
     ledger-cli.py client-add NAME [--company TEXT] [--status lead|prospect|active|past|churned]
     ledger-cli.py summary [--since YYYY-MM-DD]
+    ledger-cli.py --json stripe-delivery
 
 Add --json to any command for machine-readable output. Revenue and invoices live
 in the CRM since 2026-10-11 (infra/scripts/utils/crm_ledger.py); this replaces the
@@ -84,6 +85,7 @@ def main(argv: list[str] | None = None) -> int:
     cla.add_argument("--status", default="lead")
     summ = sub.add_parser("summary")
     summ.add_argument("--since", default=date.today().replace(day=1).isoformat())
+    sub.add_parser("stripe-delivery", help="Read metadata-only evidence of committed Stripe ledger changes")
     args = parser.parse_args(argv)
 
     try:
@@ -132,7 +134,15 @@ def main(argv: list[str] | None = None) -> int:
             unpaid = [i for i in ledger.invoices() if i["status"] in ("sent", "overdue")]
             emit({"since": args.since, "revenue": totals, "unpaid_invoices": len(unpaid)}, args.as_json,
                  f"Revenue since {args.since}: {money(totals)}\nUnpaid invoices: {len(unpaid)}")
+        elif args.command == "stripe-delivery":
+            report = ledger.stripe_delivery()
+            emit(report, args.as_json, f"Stripe ledger delivery evidence: {report.get('status', 'unknown')}")
     except (LedgerError, ClientConfigError) as exc:
+        if args.command == "stripe-delivery":
+            unavailable = isinstance(exc, ClientConfigError) or exc.status == 404
+            print("Stripe delivery evidence is unavailable" if unavailable else
+                  "Stripe delivery evidence could not be read", file=sys.stderr)
+            return 3 if unavailable else 1
         print(f"❌ {exc}", file=sys.stderr)
         return 1
     return 0
