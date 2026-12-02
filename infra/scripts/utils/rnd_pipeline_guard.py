@@ -15,7 +15,7 @@ from typing import Any
 
 import yaml
 
-from _env import KNOWLEDGE_ROOT, PROJECT_ROOT, repo_rel, repo_file, ARCHITECTURE_ROOT, book_dev_github_root, skip_without_architecture
+from _env import ARCHITECTURE_ROOT, KNOWLEDGE_DOCS_ROOT, PROJECT_ROOT, book_dev_github_root, repo_file, repo_rel, skip_without_architecture
 
 
 def contained(root: Path, path: str) -> Path:
@@ -23,7 +23,7 @@ def contained(root: Path, path: str) -> Path:
     if not isinstance(path, str) or Path(path).is_absolute() or ".." in Path(path).parts:
         raise ValueError("registry paths must be repository-relative")
     if root == PROJECT_ROOT:
-        return repo_file(path).resolve()
+        return repo_file(path, knowledge_root=KNOWLEDGE_DOCS_ROOT).resolve()
     resolved = (root / path).resolve()
     if not resolved.is_relative_to(root.resolve()):
         raise ValueError(f"path escapes repository: {path}")
@@ -63,9 +63,9 @@ def _path_from_repo(value: str, label: str, errors: list[str], *, must_exist: bo
     if not isinstance(value, str) or not value or value.startswith("/") or ".." in value.split("/"):
         errors.append(f"{label}: must be a repository-relative path without '..'")
         return None
-    path = repo_file(value)
+    path = repo_file(value, knowledge_root=KNOWLEDGE_DOCS_ROOT)
     resolved = path.resolve()
-    roots = (PROJECT_ROOT.resolve(), KNOWLEDGE_ROOT.resolve(), ARCHITECTURE_ROOT.resolve(), *([book_dev_github_root().resolve()] if book_dev_github_root() else []))
+    roots = (PROJECT_ROOT.resolve(), KNOWLEDGE_DOCS_ROOT.resolve(), ARCHITECTURE_ROOT.resolve(), *([book_dev_github_root().resolve()] if book_dev_github_root() else []))
     if resolved not in roots and not any(root in resolved.parents for root in roots):
         errors.append(f"{label}: resolved path escapes the repository: {value}")
         return None
@@ -106,7 +106,30 @@ def load_tracker(path: Path = TRACKER_PATH) -> list[dict[str, str]]:
         return [dict(row) for row in reader]
 
 
-def _external_evidence(contract: dict[str, Any], errors: list[str], warnings: list[str], *, require_checkouts: bool) -> dict[str, Path]:
+def _remote_blob_pins(repository: str, commit: str) -> dict[str, str] | None:
+    """Read Git metadata for the pinned commit, without fetching file contents."""
+    try:
+        result = subprocess.run(
+            ["gh", "api", "--hostname", "github.com", f"repos/{repository}/git/trees/{commit}?recursive=1"],
+            capture_output=True, text=True, timeout=20, check=True,
+        )
+        tree = json.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    if not isinstance(tree, dict) or tree.get("truncated") is not False or not isinstance(tree.get("tree"), list):
+        return None
+    return {
+        item["path"]: item["sha"]
+        for item in tree["tree"]
+        if isinstance(item, dict) and item.get("type") == "blob"
+        and isinstance(item.get("path"), str) and isinstance(item.get("sha"), str)
+    }
+
+
+def _external_evidence(
+    contract: dict[str, Any], errors: list[str], warnings: list[str], *,
+    require_checkouts: bool, verify_remote_pins: bool,
+) -> dict[str, Path]:
     declared: dict[str, Path] = {}
     entries = contract.get("external_evidence", [])
     if not isinstance(entries, list):
@@ -133,6 +156,11 @@ def _external_evidence(contract: dict[str, Any], errors: list[str], warnings: li
         has_boundary = available and checkout.is_dir() and (checkout / ".git").exists()
         if available and not has_boundary:
             errors.append(f"{label}: owner checkout has no Git boundary")
+        remote_pins = None
+        if not available and verify_remote_pins:
+            remote_pins = _remote_blob_pins(entry["repository"], entry["commit"])
+            if remote_pins is None:
+                errors.append(f"{label}: remote Git tree unavailable for {entry['repository']} at {entry['commit']}")
         for item in files:
             if not isinstance(item, dict) or not isinstance(item.get("path"), str) or not isinstance(item.get("blob"), str) or not re.fullmatch(r"[0-9a-f]{40}", item["blob"]):
                 errors.append(f"{label}: each file needs a relative path and blob pin")
@@ -148,7 +176,10 @@ def _external_evidence(contract: dict[str, Any], errors: list[str], warnings: li
             declared[reference] = checkout
             if available and not path.is_file():
                 errors.append(f"{label}: declared external evidence file is missing")
-            if not available:
+            if not available and verify_remote_pins:
+                if remote_pins is not None and remote_pins.get(item["path"]) != item["blob"]:
+                    errors.append(f"{label}: remote blob pin missing or mismatched for {item['path']}")
+            elif not available:
                 (errors if require_checkouts else warnings).append(
                     f"unverified external evidence: {reference} (owner checkout not present; pinned metadata only)"
                 )
@@ -166,7 +197,10 @@ def _external_evidence(contract: dict[str, Any], errors: list[str], warnings: li
     return declared
 
 
-def validate(contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_PATH, *, warnings: list[str] | None = None, require_checkouts: bool | None = None) -> list[str]:
+def validate(
+    contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_PATH, *,
+    warnings: list[str] | None = None, require_checkouts: bool | None = None, verify_remote_pins: bool = False,
+) -> list[str]:
     errors: list[str] = []
     warnings = warnings if warnings is not None else []
     if require_checkouts is None:
@@ -190,7 +224,9 @@ def validate(contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_P
         errors.append("contract: contract must be solo-empire.rnd-lifecycle.v1")
     if contract.get("status") != "current":
         errors.append("contract: status must be current")
-    external = _external_evidence(contract, errors, warnings, require_checkouts=require_checkouts)
+    external = _external_evidence(
+        contract, errors, warnings, require_checkouts=require_checkouts, verify_remote_pins=verify_remote_pins,
+    )
 
     for field in ("template_path", "workspace_registry"):
         _path_from_repo(str(contract.get(field, "")), f"contract.{field}", errors)
@@ -336,9 +372,15 @@ def validate(contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_P
     return errors
 
 
-def report(contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_PATH, *, require_checkouts: bool | None = None) -> dict[str, Any]:
+def report(
+    contract_path: Path = CONTRACT_PATH, tracker_path: Path = TRACKER_PATH, *,
+    require_checkouts: bool | None = None, verify_remote_pins: bool = False,
+) -> dict[str, Any]:
     warnings: list[str] = []
-    errors = validate(contract_path, tracker_path, warnings=warnings, require_checkouts=require_checkouts)
+    errors = validate(
+        contract_path, tracker_path, warnings=warnings,
+        require_checkouts=require_checkouts, verify_remote_pins=verify_remote_pins,
+    )
     try:
         count = len(load_tracker(tracker_path)) if tracker_path.is_file() else 0
     except (OSError, ValueError, csv.Error):
@@ -357,9 +399,11 @@ def main() -> int:
     skip_without_architecture("rnd_pipeline_guard.py")  # standalone: no architecture-docs checkout -> SKIP, not FAIL
     parser = argparse.ArgumentParser(description="Validate the central Science and R&D pipeline")
     parser.add_argument("--json", action="store_true")
-    parser.add_argument("--require-checkouts", action="store_true", default=None, help="require declared external evidence checkouts, including portable CI")
+    evidence = parser.add_mutually_exclusive_group()
+    evidence.add_argument("--require-checkouts", action="store_true", default=None, help="require declared external evidence checkouts, including portable CI")
+    evidence.add_argument("--verify-remote-pins", action="store_true", help="verify missing checkouts against pinned GitHub trees via gh")
     args = parser.parse_args()
-    result = report(require_checkouts=args.require_checkouts)
+    result = report(require_checkouts=args.require_checkouts, verify_remote_pins=args.verify_remote_pins)
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))
     else:
@@ -383,5 +427,5 @@ def main() -> int:
 if __name__ == "__main__":
     from _env import skip_without_knowledge
 
-    skip_without_knowledge("rnd_pipeline_guard.py")
+    skip_without_knowledge("rnd_pipeline_guard.py", root=KNOWLEDGE_DOCS_ROOT)
     raise SystemExit(main())

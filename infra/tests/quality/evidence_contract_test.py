@@ -24,6 +24,7 @@ from evidence_contract_guard import (  # noqa: E402
 
 
 def main() -> int:
+    exit_unless_exists(WORKSPACES_PATH, "knowledge workspace registry")
     contract = load_yaml(CONTRACT_PATH)
     workspaces = load_yaml(WORKSPACES_PATH)
     lifecycle = load_yaml(LIFECYCLE_PATH)

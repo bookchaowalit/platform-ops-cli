@@ -47,5 +47,48 @@ class ArchitectureSnapshotRootTest(unittest.TestCase):
             self.assertEqual(_env.architecture_root(), self.base / "explicit")
 
 
+class KnowledgeDocumentsRootTest(unittest.TestCase):
+    def test_readers_pin_snapshot_version_without_selecting_it_for_local_writes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "archived-checkout"
+            version = root / "snapshot-version"
+            version.mkdir()
+            (version / ".snapshot.json").write_text("{}", encoding="utf-8")
+            link = root / "snapshot"
+            link.symlink_to(version, target_is_directory=True)
+
+            with patch.dict(os.environ, {"SOLO_KNOWLEDGE_SNAPSHOT": str(link)}), \
+                    patch.object(_env, "KNOWLEDGE_ROOT", checkout), \
+                    patch.object(_env, "KNOWLEDGE_DOCS_ROOT", version):
+                os.environ.pop("SOLO_KNOWLEDGE_ROOT", None)
+                self.assertEqual(_env.knowledge_docs_root(), version)
+                path = "projects/workspaces.yaml"
+                self.assertEqual(_env.repo_file(path, knowledge_root=version), version / path)
+                self.assertEqual(_env.repo_rel(version / path), path)
+                self.assertEqual(_env.repo_file("diary/entries"), checkout / "diary/entries")
+
+                os.environ["SOLO_KNOWLEDGE_ROOT"] = str(checkout)
+                self.assertEqual(_env.knowledge_docs_root(), checkout)
+
+    def test_readers_fall_back_to_checkout_without_a_snapshot_stamp(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkout = root / "checkout"
+            with patch.dict(os.environ, {"SOLO_KNOWLEDGE_SNAPSHOT": str(root)}), \
+                    patch.object(_env, "KNOWLEDGE_ROOT", checkout):
+                os.environ.pop("SOLO_KNOWLEDGE_ROOT", None)
+                self.assertEqual(_env.knowledge_docs_root(), checkout)
+
+
+class BookDevRootTest(unittest.TestCase):
+    def test_linked_worktree_uses_the_main_clones_siblings(self) -> None:
+        github = Path("/local/repositories/github")
+        with patch.dict(os.environ), patch.object(_env, "PROJECT_ROOT", Path("/local/worktrees/ops-review")), \
+                patch.object(_env, "SIBLINGS_PARENT", github / "owner/public"):
+            os.environ.pop("SOLO_BOOK_DEV_GITHUB_ROOT", None)
+            self.assertEqual(_env.book_dev_github_root(), github)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -165,8 +165,7 @@ def sibling_repo_root(repo: str) -> Path:
     return other if other.exists() else default
 
 
-# Workspace documentation (projects/, knowledge/, roles/, learning/, quiz/, goals/ ...)
-# lives in bookchaowalit/knowledge-base (SOLO_KNOWLEDGE_ROOT, default ../knowledge-base).
+# Local working copy for tools that write to disk, including the diary's private copy.
 KNOWLEDGE_ROOT = sibling_repo_root("knowledge-base")
 KNOWLEDGE_BASE = KNOWLEDGE_ROOT / "knowledge"
 # Architecture docs, systems, operations, templates (architecture-docs SPEC-001 phase 2):
@@ -195,7 +194,7 @@ def architecture_root(environ=os.environ) -> Path:
     return snapshot.resolve()
 
 
-def warn_if_stale_snapshot(snapshot: Path, max_age_hours: float = 24) -> None:
+def warn_if_stale_snapshot(snapshot: Path, max_age_hours: float = 24, *, space: str = "architecture-docs") -> None:
     """Readers keep working on an old snapshot but say so on stderr (SPEC-001: stale after 24 h)."""
     import json
     import time
@@ -205,11 +204,26 @@ def warn_if_stale_snapshot(snapshot: Path, max_age_hours: float = 24) -> None:
         return
     age = (time.time() - pulled) / 3600
     if age > max_age_hours:
-        print(f"WARN: architecture snapshot {snapshot} is {age:.0f} h old; refresh it with the hub's "
-              "knowledge_snapshot.py --space architecture-docs --refresh", file=sys.stderr)
+        print(f"WARN: {space} snapshot {snapshot} is {age:.0f} h old; refresh it with the hub's "
+              f"knowledge_snapshot.py --space {space} --refresh", file=sys.stderr)
 
 
 ARCHITECTURE_ROOT = architecture_root()
+
+
+def knowledge_docs_root() -> Path:
+    """Resolve published knowledge documents for read-only consumers."""
+    if os.environ.get("SOLO_KNOWLEDGE_ROOT"):
+        return KNOWLEDGE_ROOT
+    override = os.environ.get("SOLO_KNOWLEDGE_SNAPSHOT", "").strip()
+    snapshot = Path(override).expanduser() if override else Path.home() / ".cache" / "solo-empire" / "knowledge-base"
+    if not (snapshot / SNAPSHOT_STAMP).is_file():
+        return KNOWLEDGE_ROOT
+    warn_if_stale_snapshot(snapshot, space="knowledge-base")
+    return snapshot.resolve()
+
+
+KNOWLEDGE_DOCS_ROOT = knowledge_docs_root()
 # Agent skills: bookchaowalit/platform-agent-skills (SOLO_SKILLS_ROOT, default ../platform-agent-skills).
 SKILLS_ROOT = sibling_repo_root("platform-agent-skills")
 # Registry of repositories/systems (the `repository-catalog` folder). It is owned by
@@ -251,9 +265,8 @@ def book_dev_github_root() -> Path | None:
     override = os.environ.get("SOLO_BOOK_DEV_GITHUB_ROOT")
     if override:
         return Path(override).expanduser()
-    parents = PROJECT_ROOT.parents
-    if len(parents) >= 3 and parents[0].name in {"private", "public"}:
-        return parents[2]
+    if SIBLINGS_PARENT.name in {"private", "public"}:
+        return SIBLINGS_PARENT.parent.parent
     return None
 
 
@@ -421,10 +434,10 @@ _MISSING_ROOT = Path("/nonexistent-solo-registry")
 _BOOK_DEV_PREFIX = ("projects", "product", "engineering", "book-dev", "github")
 
 
-def repo_file(relative) -> Path:
+def repo_file(relative, *, knowledge_root: Path | None = None) -> Path:
     """Resolve a legacy repository-relative path to the repository that owns it now.
 
-    knowledge folders -> knowledge-base, docs/systems/operations/templates ->
+    knowledge folders -> local knowledge-base (or the supplied read-only root), docs/systems/operations/templates ->
     architecture-docs, skills -> agent-skills, repository-catalog -> SOLO_REGISTRY_DIR
     (non-existent path when unset), everything else -> this repository.
     """
@@ -438,7 +451,7 @@ def repo_file(relative) -> Path:
         github = book_dev_github_root()
         return (github or _MISSING_ROOT) / Path(*parts[len(_BOOK_DEV_PREFIX):])
     if head in KNOWLEDGE_DIRS:
-        return KNOWLEDGE_ROOT / rel
+        return (KNOWLEDGE_ROOT if knowledge_root is None else knowledge_root) / rel
     if head in ARCHITECTURE_DIRS:
         return ARCHITECTURE_ROOT / rel
     if head == "skills":
@@ -452,7 +465,8 @@ def repo_rel(path) -> str:
     """Repository-relative POSIX path in the legacy layout (inverse of repo_file)."""
     path = Path(path)
     for root, prefix in (
-        (KNOWLEDGE_ROOT, ""), (ARCHITECTURE_ROOT, ""), (SKILLS_ROOT, "skills/"), (PROJECT_ROOT, ""),
+        (KNOWLEDGE_ROOT, ""), (KNOWLEDGE_DOCS_ROOT, ""), (ARCHITECTURE_ROOT, ""),
+        (SKILLS_ROOT, "skills/"), (PROJECT_ROOT, ""),
     ):
         try:
             return prefix + path.relative_to(root).as_posix()
@@ -467,21 +481,16 @@ def repo_rel(path) -> str:
     raise ValueError(f"{path} is outside the repository")
 
 
-def knowledge_checkout_missing() -> bool:
-    """True when the knowledge-base checkout is absent."""
-    return not KNOWLEDGE_ROOT.is_dir()
-
-
-def skip_without_knowledge(guard: str) -> None:
-    """Exit 0 with a WARN when knowledge-base is absent AND SOLO_EMPIRE_CI=1.
+def skip_without_knowledge(guard: str, *, root: Path | None = None) -> None:
+    """Exit 0 with a skip when knowledge-base is absent and SOLO_EMPIRE_CI=1.
 
     CI checks out only this repository (the sibling is private); locally a missing
     checkout is unexpected, so the guard continues and fails on its own.
     """
-    if knowledge_checkout_missing() and os.environ.get("SOLO_EMPIRE_CI") == "1":
+    root = KNOWLEDGE_ROOT if root is None else root
+    if not root.is_dir() and os.environ.get("SOLO_EMPIRE_CI") == "1":
         print(
-            f"WARN: {guard} skipped: knowledge-base checkout not found at "
-            f"{KNOWLEDGE_ROOT} (SOLO_EMPIRE_CI=1)"
+            f"SKIP: {guard}: knowledge-base documents not found at {root} (SOLO_EMPIRE_CI=1)"
         )
         raise SystemExit(0)
 

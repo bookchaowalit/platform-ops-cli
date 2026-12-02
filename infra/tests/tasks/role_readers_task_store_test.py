@@ -20,9 +20,9 @@ from siblings import ARCHITECTURE_ROOT, exit_unless_exists  # noqa: E402
 exit_unless_exists(ARCHITECTURE_ROOT / "docs/registries", "architecture-docs checkout (SOLO_ARCHITECTURE_ROOT)")
 sys.path.insert(0, str(ROOT / "infra" / "scripts" / "utils"))
 
-from _env import skip_without_knowledge  # noqa: E402
+from _env import KNOWLEDGE_DOCS_ROOT  # noqa: E402
 
-skip_without_knowledge("role_readers_task_store_test.py")  # needs knowledge-base; skipped in CI when absent
+exit_unless_exists(KNOWLEDGE_DOCS_ROOT / "roles", "knowledge role documents")
 
 # The goals, projects and roles-skills tables left schema.sql (migration 084); fixtures still seed them.
 LEGACY_PORTFOLIO = Path(__file__).resolve().parents[1] / "support" / "legacy_portfolio_tables.sql"

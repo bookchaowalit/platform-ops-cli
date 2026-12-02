@@ -20,22 +20,26 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
 from siblings import ARCHITECTURE_ROOT, exit_unless_exists  # noqa: E402
 exit_unless_exists(ARCHITECTURE_ROOT / "systems/research-and-development", "architecture-docs checkout (SOLO_ARCHITECTURE_ROOT)")
 sys.path.insert(0, str(ROOT / "infra" / "scripts" / "utils"))
-from _env import repo_file, skip_without_knowledge  # noqa: E402
+from _env import KNOWLEDGE_DOCS_ROOT, repo_file  # noqa: E402
 
-skip_without_knowledge("rnd_pipeline_test.py")  # needs knowledge-base; skipped in CI when absent
+exit_unless_exists(KNOWLEDGE_DOCS_ROOT / "projects/workspaces.yaml", "knowledge workspace registry")
 
 from rnd_pipeline_guard import CONTRACT_PATH, TRACKER_PATH, load_contract, validate  # noqa: E402
+import rnd_pipeline_guard  # noqa: E402
 
 
 class RndPipelineTests(unittest.TestCase):
     @contextlib.contextmanager
     def _without_external_checkout(self):
-        owner = repo_file("projects/product/engineering/book-dev/github/bookchaowalit/private/ai-doc-assistant")
+        owners = [
+            repo_file(entry["checkout_root"]).resolve()
+            for entry in load_contract()["external_evidence"]
+        ]
         original = {name: getattr(Path, name) for name in ("exists", "is_dir", "is_file")}
         with contextlib.ExitStack() as stack:
             for name, method in original.items():
                 def probe(path, method=method):
-                    return False if path.is_relative_to(owner) else method(path)
+                    return False if any(path.is_relative_to(owner) for owner in owners) else method(path)
                 stack.enter_context(patch.object(Path, name, probe))
             yield
 
@@ -43,7 +47,9 @@ class RndPipelineTests(unittest.TestCase):
         warnings = []
         with self._without_external_checkout(), patch.dict(os.environ, {"SOLO_EMPIRE_CI": "1"}):
             self.assertEqual(validate(warnings=warnings), [])
-        self.assertEqual(len(warnings), 5)
+        expected_count = sum(len(entry["files"]) for entry in load_contract()["external_evidence"])
+        self.assertGreater(expected_count, 0)
+        self.assertEqual(len(warnings), expected_count)
         self.assertTrue(all("unverified external evidence" in warning for warning in warnings))
 
     def test_required_external_checkout_must_be_present(self):
@@ -56,28 +62,51 @@ class RndPipelineTests(unittest.TestCase):
             errors = validate()
         self.assertTrue(any("checkout not present" in error for error in errors))
 
+    def test_remote_pins_verify_the_exact_archived_tree(self):
+        owners = load_contract()["external_evidence"]
+        by_commit = {
+            (entry["repository"], entry["commit"]): {item["path"]: item["blob"] for item in entry["files"]}
+            for entry in owners
+        }
+        warnings = []
+        with self._without_external_checkout(), patch.object(
+            rnd_pipeline_guard, "_remote_blob_pins", side_effect=lambda repository, commit: by_commit[(repository, commit)],
+        ) as remote:
+            self.assertEqual(validate(verify_remote_pins=True, warnings=warnings), [])
+            self.assertEqual(remote.call_count, len(owners))
+        self.assertEqual(warnings, [])
+
+    def test_remote_unavailable_or_wrong_pin_fails_even_in_ci(self):
+        for pins, expected in ((None, "remote Git tree unavailable"), ({}, "remote blob pin missing or mismatched")):
+            with self.subTest(pins=pins), self._without_external_checkout(), patch.object(
+                rnd_pipeline_guard, "_remote_blob_pins", return_value=pins,
+            ):
+                errors = validate(require_checkouts=False, verify_remote_pins=True)
+                self.assertTrue(any(expected in error for error in errors), errors)
+
     def test_external_evidence_provenance_cannot_be_malformed(self):
         with tempfile.TemporaryDirectory() as directory:
             contract = load_contract()
-            contract["external_evidence"] = [{
-                "repository": "bookchaowalit/ai-doc-assistant",
-                "checkout_root": "projects/product/engineering/book-dev/github/bookchaowalit/private/ai-doc-assistant",
-                "commit": "invalid-pin", "files": [{"path": "main.py", "blob": "1" * 40}],
-            }]
+            contract["external_evidence"][0]["commit"] = "invalid-pin"
             path = Path(directory) / "contract.yaml"
             path.write_text(yaml.safe_dump(contract), encoding="utf-8")
             self.assertTrue(any("external evidence" in error for error in validate(path)))
 
     def test_external_evidence_typo_is_not_optional(self):
+        entry = load_contract()["external_evidence"][0]
+        reference = f"{entry['checkout_root']}/{entry['files'][0]['path']}"
+        typo = f"{reference}.missing"
+        tracker = TRACKER_PATH.read_text(encoding="utf-8")
+        self.assertIn(reference, tracker)
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "initiatives.csv"
-            path.write_text(TRACKER_PATH.read_text(encoding="utf-8").replace(
-                "ai-doc-assistant/main.py", "ai-doc-assistant/main-typo.py"), encoding="utf-8")
+            path.write_text(tracker.replace(reference, typo), encoding="utf-8")
             with self._without_external_checkout():
                 errors = validate(tracker_path=path)
-        self.assertTrue(any("main-typo.py" in error and "path does not exist" in error for error in errors))
-    def test_checked_in_contract_and_tracker_pass(self):
-        self.assertEqual(validate(), [])
+        self.assertTrue(any(typo in error and "path does not exist" in error for error in errors), errors)
+    def test_checked_in_contract_and_tracker_pass_portable_validation(self):
+        with self._without_external_checkout():
+            self.assertEqual(validate(require_checkouts=False), [])
         contract = load_contract()
         self.assertEqual(contract["contract"], "solo-empire.rnd-lifecycle.v1")
         self.assertEqual(contract["kind"], "research-and-development-lifecycle")

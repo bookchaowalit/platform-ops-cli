@@ -14,9 +14,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
 from siblings import ARCHITECTURE_ROOT, exit_unless_exists  # noqa: E402
 exit_unless_exists(ARCHITECTURE_ROOT / "docs/registries", "architecture-docs checkout (SOLO_ARCHITECTURE_ROOT)")
 sys.path.insert(0, str(ROOT / "infra" / "scripts" / "utils"))
-from _env import skip_without_knowledge  # noqa: E402
+from _env import KNOWLEDGE_DOCS_ROOT  # noqa: E402
 
-skip_without_knowledge("role_task_guard_test.py")  # needs knowledge-base; skipped in CI when absent
+exit_unless_exists(KNOWLEDGE_DOCS_ROOT / "roles", "knowledge role documents")
 import role_task_guard as guard  # noqa: E402
 
 
