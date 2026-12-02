@@ -37,3 +37,9 @@ def test_non_dict_token_response_is_safe_error():
         else:  # pragma: no cover - assertion guard
             raise AssertionError("expected GoogleOAuthError")
 
+
+if __name__ == "__main__":
+    test_invalid_grant_is_classified_without_provider_body()
+    test_non_dict_token_response_is_safe_error()
+    print("Google OAuth error handling tests passed")
+
