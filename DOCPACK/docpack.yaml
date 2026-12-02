@@ -1,0 +1,8 @@
+system_id: bookchaowalit/public/platform-ops-cli
+prefix: OP
+brand: "PLATFORM OPS CLI"
+subtitle: "เอกสารระบบสำหรับเจ้าของ ผู้ดูแล และ QA"
+footer: "Platform Ops CLI — ฉบับร่างเพื่อพิจารณา"
+color: "#344654"
+audience: internal
+tier: L1
