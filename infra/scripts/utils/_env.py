@@ -180,6 +180,12 @@ KNOWLEDGE_BASE = KNOWLEDGE_ROOT / "knowledge"
 SNAPSHOT_STAMP = ".snapshot.json"
 
 
+def knowledge_snapshot(environ=os.environ) -> Path:
+    """Location of the knowledge cache for consumers that explicitly support snapshots."""
+    override = (environ.get("SOLO_KNOWLEDGE_SNAPSHOT") or "").strip()
+    return Path(override).expanduser() if override else Path.home() / ".cache" / "solo-empire" / "knowledge-base"
+
+
 def architecture_snapshot(environ=os.environ) -> Path:
     override = (environ.get("SOLO_ARCHITECTURE_SNAPSHOT") or "").strip()
     return Path(override).expanduser() if override else Path.home() / ".cache" / "solo-empire" / "architecture-docs"
