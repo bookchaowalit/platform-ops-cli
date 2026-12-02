@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from _env import PROJECT_ROOT, repo_file, ARCHITECTURE_ROOT, display_path  # noqa: E402
+from _env import ARCHITECTURE_ROOT, KNOWLEDGE_DOCS_ROOT, PROJECT_ROOT, display_path, repo_file  # noqa: E402
 from cell_store import CellStoreError, open_cell_store  # noqa: E402
 from task_store import ClientConfigError, open_task_store  # noqa: E402
 
@@ -119,7 +119,7 @@ def validate_registries() -> tuple[
         if not isinstance(artifacts, list) or not artifacts:
             raise ValueError(f"{role_id}: evidence_artifacts must be non-empty")
         for artifact in artifacts:
-            artifact_path = repo_file(str(artifact))
+            artifact_path = repo_file(str(artifact), knowledge_root=KNOWLEDGE_DOCS_ROOT)
             if not artifact_path.is_file():
                 raise ValueError(f"{role_id}: missing evidence artifact: {artifact}")
 
@@ -127,7 +127,7 @@ def validate_registries() -> tuple[
     if not isinstance(default_paths, list) or not default_paths:
         raise ValueError("ROLE-LEARNING.yaml must declare default_learning_paths")
     for path_value in default_paths:
-        path = repo_file(str(path_value))
+        path = repo_file(str(path_value), knowledge_root=KNOWLEDGE_DOCS_ROOT)
         if not path.is_file():
             raise ValueError(f"missing default learning path: {path_value}")
 
@@ -136,7 +136,7 @@ def validate_registries() -> tuple[
         if not isinstance(skill_slugs, list) or not skill_slugs:
             raise ValueError(f"{role_id}: skill_slugs must be non-empty")
         for path_value in row.get("learning_paths", []):
-            path = repo_file(str(path_value))
+            path = repo_file(str(path_value), knowledge_root=KNOWLEDGE_DOCS_ROOT)
             if not path.is_file():
                 raise ValueError(f"{role_id}: missing learning path: {path_value}")
 

@@ -82,13 +82,16 @@ Siblings are looked up as `../<repo>` next to this checkout, or through `SOLO_<N
 
 | Variable | Default | Used for |
 |---|---|---|
-| `SOLO_KNOWLEDGE_ROOT` | `../knowledge-base` | diary entries (`diary/entries`), roles, goals, learning, quiz |
+| `SOLO_KNOWLEDGE_ROOT` | `../knowledge-base` | local knowledge files such as private diary copies, or an explicit root for document readers |
+| `SOLO_KNOWLEDGE_SNAPSHOT` | `~/.cache/solo-empire/knowledge-base` | read-only workspace and role documents consumed by portfolio, evidence, and R&D checks when `SOLO_KNOWLEDGE_ROOT` is unset |
 | `SOLO_ARCHITECTURE_ROOT` | `../architecture-docs` (for `architecture/`: `../../private/architecture-docs`) | docs, systems, operations, templates read by the contract guards and by `architecture/` |
 | `SOLO_SKILLS_ROOT` | `../platform-agent-skills` | skill packages |
 | `SOLO_MCP_ROOT` | `../platform-mcp-aggregator` | `infra/cli.ts` imports `src/*.ts` from here (same module instances as the MCP server) |
 | `SOLO_REGISTRY_DIR` | *(none)* | the registry repository's `repository-catalog` folder; tools that read `online-systems.yaml`, `runtime-boundaries.yaml`, `docpack-coverage.yaml` need it and skip clearly when unset |
 | `SOLO_BOOK_DEV_GITHUB_ROOT` | derived from `.../github/<owner>/private/platform-ops-cli` | the folder that holds the repository clones |
 | `SOLO_ACCOUNTS_ROOT`, `SOLO_MEDIA_ROOT`, `SOLO_INTEGRATIONS_ROOT`, ... | `../<repo>` | per-repository lookups |
+
+Run `task rnd:check -- --verify-remote-pins` to verify pinned R&D evidence in archived GitHub repositories through `gh` without a checkout. The command checks only Git tree metadata and fails if a tree or expected blob is unavailable.
 
 `infra/scripts/utils/_env.py` is the single resolver (`PROJECT_ROOT` = this checkout, `repo_file()`,
 `sibling_repo_root()`); the legacy repository-relative names `docs/`, `systems/`, `projects/`, `skills/`,

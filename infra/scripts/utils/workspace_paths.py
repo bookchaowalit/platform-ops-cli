@@ -14,11 +14,11 @@ try:
 except ImportError as exc:  # pragma: no cover - covered by environment setup
     raise RuntimeError("PyYAML is required to load projects/workspaces.yaml") from exc
 
-from _env import KNOWLEDGE_ROOT, PROJECT_ROOT, book_dev_github_root
+from _env import KNOWLEDGE_DOCS_ROOT, KNOWLEDGE_ROOT, PROJECT_ROOT, book_dev_github_root
 
 
-# Workspace docs live in the knowledge-base repository (SOLO_KNOWLEDGE_ROOT).
-REGISTRY_PATH = KNOWLEDGE_ROOT / "projects" / "workspaces.yaml"
+# Published workspace metadata is independent of the local workspace paths.
+REGISTRY_PATH = KNOWLEDGE_DOCS_ROOT / "projects" / "workspaces.yaml"
 # Workspaces whose checkout is a local-only (gitignored) tree owned by solo-empire.
 EXTERNAL_WORKSPACE_PATHS = frozenset({"projects/product/engineering/book-dev"})
 VALID_STATUSES = frozenset({"active", "planned"})

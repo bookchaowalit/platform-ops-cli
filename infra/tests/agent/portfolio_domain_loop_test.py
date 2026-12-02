@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
 from siblings import ARCHITECTURE_ROOT, exit_unless_exists  # noqa: E402
 exit_unless_exists(ARCHITECTURE_ROOT / "systems", "architecture-docs checkout (SOLO_ARCHITECTURE_ROOT)")
+from _env import KNOWLEDGE_DOCS_ROOT  # noqa: E402
+exit_unless_exists(KNOWLEDGE_DOCS_ROOT / "projects/workspaces.yaml", "knowledge workspace registry")
 sys.path.insert(0, str(ROOT / "infra" / "scripts" / "workflows"))
 
 from portfolio_domain_loop import (  # noqa: E402

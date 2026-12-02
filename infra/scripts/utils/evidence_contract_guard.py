@@ -32,11 +32,11 @@ except ImportError:  # pragma: no cover - repository toolchain normally provides
     print("FAIL: PyYAML is required (import yaml)")
     raise SystemExit(1)
 
-from _env import KNOWLEDGE_ROOT, PROJECT_ROOT, repo_rel, repo_file, ARCHITECTURE_ROOT, skip_without_architecture  # noqa: E402
+from _env import ARCHITECTURE_ROOT, KNOWLEDGE_DOCS_ROOT, PROJECT_ROOT, repo_file, repo_rel, skip_without_architecture  # noqa: E402
 
 
 CONTRACT_PATH = ARCHITECTURE_ROOT / "docs" / "registries" / "DOMAIN-EVIDENCE-AUDIT-MATRIX.yaml"
-WORKSPACES_PATH = KNOWLEDGE_ROOT / "projects" / "workspaces.yaml"
+WORKSPACES_PATH = KNOWLEDGE_DOCS_ROOT / "projects" / "workspaces.yaml"
 LIFECYCLE_PATH = ARCHITECTURE_ROOT / "docs" / "lifecycle" / "DEVELOPMENT-LIFECYCLE.yaml"
 WORKFLOW_PATH = ARCHITECTURE_ROOT / "systems" / "architecture" / "book-dev-domain-workflows.yaml"
 REPORT_JSON_PATH = PROJECT_ROOT / "data" / "generated" / "briefings" / "domain-evidence-audit-matrix.json"
@@ -112,7 +112,7 @@ def validate_contract(
             errors.append(f"sources.{key} must point to {rel(expected)}")
     for key, value in sources.items():
         if isinstance(value, str) and value and not value.startswith(("http://", "https://")):
-            if not (repo_file(value)).is_file():
+            if not repo_file(value, knowledge_root=KNOWLEDGE_DOCS_ROOT).is_file():
                 errors.append(f"sources.{key} points to missing file: {value}")
 
     enforcement = as_mapping(contract.get("enforcement"), "enforcement", errors)
@@ -320,7 +320,7 @@ def audit_domain(
     group_profile: dict[str, Any],
 ) -> dict[str, Any]:
     status = workspace.get("status")
-    workspace_path = repo_file(str(workspace.get("path", "")))
+    workspace_path = repo_file(str(workspace.get("path", "")), knowledge_root=KNOWLEDGE_DOCS_ROOT)
     if status == "planned":
         return {
             "slug": workspace.get("slug"),
@@ -635,5 +635,5 @@ def main() -> int:
 if __name__ == "__main__":
     from _env import skip_without_knowledge
 
-    skip_without_knowledge("evidence_contract_guard.py")
+    skip_without_knowledge("evidence_contract_guard.py", root=KNOWLEDGE_DOCS_ROOT)
     raise SystemExit(main())

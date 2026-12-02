@@ -721,7 +721,7 @@ def _write_paths_report(catalog_by_id: dict, learning_by_id: dict, paths: dict) 
 
 
 if __name__ == "__main__":
-    from _env import skip_without_knowledge
+    from _env import KNOWLEDGE_DOCS_ROOT, skip_without_knowledge
 
-    skip_without_knowledge("role_task_guard.py")
+    skip_without_knowledge("role_task_guard.py", root=KNOWLEDGE_DOCS_ROOT)
     raise SystemExit(main())
