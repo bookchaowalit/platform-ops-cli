@@ -416,6 +416,7 @@ def main() -> int:
     if failed:
         print("❌ Source-of-truth guard failed — remove duplicates/legacy paths before merge")
         return 1
+    assert passed > 0
     print("✅ Single source of truth intact")
     return 0
 

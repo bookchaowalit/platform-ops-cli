@@ -279,6 +279,7 @@ def main():
     print("=" * 70)
 
     if failed == 0:
+        assert passed > 0
         print("✅ All integration sandbox tests passed!")
         return 0
     else:

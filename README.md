@@ -21,8 +21,10 @@ task typecheck         # tsc --noEmit for infra/cli.ts (after task install)
 task --list            # all other tasks (platform, integrations, learning, portfolio, ...)
 ```
 
-`task test` passes in a fresh clone: tests that need a sibling repository skip with a clear `SKIP`
-line when it is not checked out. The result is `partial`, not a fully verified pass.
+`task test` permits dependency skips in a fresh clone and reports them as a partial run.
+`task test:strict` requires every discovered script to run with zero skips. Both fail when no
+scripts match or a script provides no execution evidence. Add `-- --json` to get per-script
+statuses, assertion and unittest counts, and skipped unittest case IDs on stdout.
 No CI workflow is configured (Actions quota); run the commands locally.
 
 ## Quality gate (not just a green unit-test count)
@@ -50,8 +52,8 @@ Evidence defaults to `.runtime/quality/core-latest.json` (ignored). It contains 
 statuses, explicit skipped cases, timestamp, each HEAD/dirty flag and a checkout fingerprint
 before/after. Changing a checkout while testing blocks the result. `--only` is explicitly a
 subset, never a full-core pass. Reports contain no raw test logs or environment values.
-Older evidence is not reused. The script-runner JSON is machine-only (`--json`); timeout
-kills descendants, not just the test leader. Full pytest runs clear ambient `PYTEST_ADDOPTS`
+Older evidence is not reused. The script-runner JSON is machine-only (`--json`). On POSIX, a
+timeout stops the script's process group, including child processes in that group. Full pytest runs clear ambient `PYTEST_ADDOPTS`
 and configured `addopts`; deselected tests do not count as a full pass. A stand-alone
 assertion script must execute its assertions and print completion evidence (or use unittest);
 a silent empty module cannot pass. The normal `task check` now uses `test:strict`.

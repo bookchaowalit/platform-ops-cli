@@ -151,6 +151,7 @@ def main():
     print("=" * 70)
 
     if all(results):
+        assert results
         print("✅ All security tests passed!")
         return 0
     else:

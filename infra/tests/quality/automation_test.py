@@ -26,7 +26,10 @@ from pathlib import Path
 
 if not os.environ.get('SOLO_EMPIRE_AUTOMATION_FIXTURE'):
     from automation_fixture import run_isolated
-    raise SystemExit(run_isolated(Path(__file__), sys.argv[1:]))
+    status, assertions = run_isolated(Path(__file__), sys.argv[1:])
+    if status == 0:
+        assert assertions > 0, "no assertions ran in the automation fixture"
+    raise SystemExit(status)
 
 fixture_root = Path(__file__).resolve().parents[3]
 if (
@@ -451,6 +454,8 @@ def main():
             print(f'    ❌ {e}')
     print()
 
+    if failed == 0:
+        assert passed > 0
     sys.exit(0 if failed == 0 else 1)
 
 

@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import sys
 import threading
+import os
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -14,11 +15,14 @@ ROOT = Path(__file__).resolve().parents[2]
 PLATFORM_SCRIPTS = ROOT / "scripts" / "platform"
 if str(PLATFORM_SCRIPTS) not in sys.path:
     sys.path.insert(0, str(PLATFORM_SCRIPTS))
+sys.path.insert(0, str(ROOT / "scripts" / "utils"))
 
 import cell_probe  # noqa: E402
+from _env import sibling_repo_root  # noqa: E402
 
-AUTOMATIONS = (ROOT.parent.parent / "platform-empire"
-               / "contracts/automations/v1/automations.json")
+platform_root = os.environ.get("SOLO_PLATFORM_ROOT")
+PLATFORM_ROOT = Path(platform_root).expanduser() if platform_root else sibling_repo_root("platform-empire")
+AUTOMATIONS = PLATFORM_ROOT / "contracts/automations/v1/automations.json"
 
 
 class Handler(BaseHTTPRequestHandler):

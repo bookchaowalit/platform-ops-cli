@@ -105,9 +105,7 @@ def main() -> int:
                 print("FAIL: learning sync promote did not create a canonical note")
                 return 1
             canonical = fake_track / "qa" / "invoice-evidence.md"
-            if not canonical.is_file():
-                print("FAIL: promoted canonical learning note is missing")
-                return 1
+            assert canonical.is_file(), "promoted canonical learning note is missing"
         finally:
             sync.QA_INBOX = original_inbox
             sync.CANDIDATE_DIR = original_candidates

@@ -293,6 +293,8 @@ def main():
         for e in errors:
             print(f"  - {e}")
 
+    if failed == 0:
+        assert passed > 0
     sys.exit(0 if failed == 0 else 1)
 
 
