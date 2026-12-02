@@ -104,21 +104,43 @@ def result_check(name: str, invocation: list[str], summary: dict, full_pass: boo
     return {**failed_check(name, invocation, "incomplete_or_failed_tests", code), **summary}
 
 
-def pytest_result(report: Path, stdout: str) -> dict:
+def case_property(case: ElementTree.Element, name: str, pattern: str) -> str | None:
+    values = [prop.get("value") for prop in case.findall("properties/property") if prop.get("name") == name]
+    if len(values) == 1 and values[0] and re.fullmatch(pattern, values[0]):
+        return values[0]
+    return None
+
+
+def pytest_result(report: Path, stdout: str, *, fixture_evidence: bool = False) -> dict:
     tree = ElementTree.parse(report)
     passed = 0
     failed = []
     skipped = []
+    executed_functions = {}
+    fixture_skips = {}
     for case in tree.iter("testcase"):
         name = f"{case.get('classname', '')}.{case.get('name', '')}"
-        if case.find("skipped") is not None:
+        skip = case.find("skipped")
+        function = None
+        if fixture_evidence:
+            function = case_property(case, "cellkit.test_function", r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+")
+        if skip is not None:
             skipped.append(name)
+            if function and skip.get("type") == "pytest.skip":
+                requirement = case_property(case, "cellkit.not_applicable", r"[a-z][a-z0-9_]*")
+                if requirement:
+                    fixture_skips[name] = {"test_function": function, "fixture_requirement": requirement}
         elif case.find("failure") is not None or case.find("error") is not None:
             failed.append(name)
         else:
             passed += 1
+            if function:
+                executed_functions.setdefault(function, name)
     deselected = re.findall(r"\b([1-9]\d*) deselected\b", stdout)
-    return {"passed": passed, "failed_cases": failed, "skipped_cases": skipped, "deselected": max(map(int, deselected), default=0)}
+    summary = {"passed": passed, "failed_cases": failed, "skipped_cases": skipped, "deselected": max(map(int, deselected), default=0)}
+    if fixture_evidence:
+        summary.update(executed_functions=executed_functions, fixture_skips=fixture_skips)
+    return summary
 
 
 def full_pytest_pass(summary: dict) -> bool:
@@ -127,18 +149,50 @@ def full_pytest_pass(summary: dict) -> bool:
 
 def run_pytest(
     name: str, path: Path, python: Path, arguments: list[str], env: dict[str, str], scratch: Path, timeout: int,
+    *, fixture_evidence: bool = False,
 ) -> dict:
     report = scratch / f"{name}.xml"
-    args = ["-m", "pytest", "-o", "addopts=", "--color=no", "-q", *arguments]
+    metadata_format = ["-o", "junit_family=xunit1"] if fixture_evidence else []
+    args = ["-m", "pytest", "-o", "addopts=", *metadata_format, "--color=no", "-q", *arguments]
     display = ["python", *args, "--junitxml=<temporary>"]
     outcome, stdout, code = run_command([str(python), *args, f"--junitxml={report}"], path, env, timeout)
     if outcome in {"timeout", "command_unavailable"}:
         return failed_check(name, display, outcome, code)
     try:
-        result = pytest_result(report, stdout)
+        result = pytest_result(report, stdout, fixture_evidence=fixture_evidence)
     except (OSError, ElementTree.ParseError):
         return failed_check(name, display, "pytest_evidence_missing" if outcome == "ok" else outcome, code)
     return result_check(name, display, result, full_pytest_pass(result), code)
+
+
+def classify_cellkit_applicability(checks: list[dict]) -> None:
+    """Confirm each capability omission with an executed case of the same implementation."""
+    witnesses = {}
+    for check in checks:
+        functions = check.pop("executed_functions", {})
+        if check.get("exit_code") == 0 and not (check.get("failed_cases") or check.get("deselected")):
+            for function, case in functions.items():
+                witnesses.setdefault(function, {"check": check["check"], "case": case})
+
+    for check in checks:
+        candidates = check.pop("fixture_skips", {})
+        unresolved = []
+        inapplicable = []
+        for case in check.get("skipped_cases", []):
+            candidate = candidates.get(case)
+            covered_by = witnesses.get(candidate["test_function"]) if candidate else None
+            if covered_by and covered_by != {"check": check["check"], "case": case}:
+                inapplicable.append({"case": case, **candidate, "covered_by": covered_by})
+            else:
+                unresolved.append(case)
+        if "skipped_cases" not in check:
+            continue
+        check["skipped_cases"] = unresolved
+        check["not_applicable_cases"] = inapplicable
+        if (check.get("error") == "incomplete_or_failed_tests" and check["exit_code"] == 0
+                and full_pytest_pass(check)):
+            check["status"] = "passed"
+            del check["error"]
 
 
 def script_summary(data: dict) -> dict:
@@ -259,8 +313,11 @@ def run_suite(target: str, path: Path, env: dict[str, str], scratch: Path, timeo
     source = check_python_source("cellkit-source", "cellkit", path, python, env, timeout)
     if source["status"] != "passed":
         return [source]
-    results = [source, run_pytest("cellkit-generated", path, python, ["tests/kit"], env, scratch, timeout)]
+    results = [run_pytest("cellkit-generated", path, python, ["tests/kit"], env, scratch, timeout, fixture_evidence=True)]
     for fixture in ("finance-accounts", "finance-transactions"):
         fixture_env = {**env, "CELLKIT_ROOT": f"tests/fixtures/{fixture}"}
-        results.append(run_pytest(f"cellkit-{fixture}", path, python, ["tests/finance"], fixture_env, scratch, timeout))
-    return results
+        results.append(run_pytest(
+            f"cellkit-{fixture}", path, python, ["tests/finance"], fixture_env, scratch, timeout, fixture_evidence=True,
+        ))
+    classify_cellkit_applicability(results)
+    return [source, *results]

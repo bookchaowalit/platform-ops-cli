@@ -91,10 +91,12 @@ timeout, or checkout change is not a full pass. Fix the reported cause and rerun
 the affected check; do not waive it or add retries solely to obtain green output.
 
 CellKit evidence identifies the generated-cell suite, finance-accounts, and
-finance-transactions separately. All skips currently block a full core result.
-The test inventory has grown beyond the two resource-specific cases in earlier
-guidance. The owning test contract needs to name any approved non-applicable
-cases before the gate can recognize them.
+finance-transactions separately. An owning JUnit report records
+`cellkit.test_function` to identify the same implementation across imports.
+For a skipped case with `cellkit.not_applicable`, the gate looks for a passing
+instance of that implementation in these suites. The report records the
+omission, fixture requirement, and passing case under `not_applicable_cases`.
+Skips without both pieces of evidence remain in `skipped_cases` and block Core.
 
 The web owner command is `npm run --silent check:release -- --json`. Its stdout
 must contain one JSON object with `status` and the values of these five
