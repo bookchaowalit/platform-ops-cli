@@ -30,12 +30,15 @@ from rnd_pipeline_guard import CONTRACT_PATH, TRACKER_PATH, load_contract, valid
 class RndPipelineTests(unittest.TestCase):
     @contextlib.contextmanager
     def _without_external_checkout(self):
-        owner = repo_file("projects/product/engineering/book-dev/github/bookchaowalit/private/ai-doc-assistant")
+        owners = {
+            repo_file(entry["checkout_root"]).resolve()
+            for entry in load_contract()["external_evidence"]
+        }
         original = {name: getattr(Path, name) for name in ("exists", "is_dir", "is_file")}
         with contextlib.ExitStack() as stack:
             for name, method in original.items():
                 def probe(path, method=method):
-                    return False if path.is_relative_to(owner) else method(path)
+                    return False if any(path.is_relative_to(owner) for owner in owners) else method(path)
                 stack.enter_context(patch.object(Path, name, probe))
             yield
 
@@ -43,7 +46,9 @@ class RndPipelineTests(unittest.TestCase):
         warnings = []
         with self._without_external_checkout(), patch.dict(os.environ, {"SOLO_EMPIRE_CI": "1"}):
             self.assertEqual(validate(warnings=warnings), [])
-        self.assertEqual(len(warnings), 5)
+        expected_count = sum(len(entry["files"]) for entry in load_contract()["external_evidence"])
+        self.assertGreater(expected_count, 0)
+        self.assertEqual(len(warnings), expected_count)
         self.assertTrue(all("unverified external evidence" in warning for warning in warnings))
 
     def test_required_external_checkout_must_be_present(self):
@@ -59,11 +64,7 @@ class RndPipelineTests(unittest.TestCase):
     def test_external_evidence_provenance_cannot_be_malformed(self):
         with tempfile.TemporaryDirectory() as directory:
             contract = load_contract()
-            contract["external_evidence"] = [{
-                "repository": "bookchaowalit/ai-doc-assistant",
-                "checkout_root": "projects/product/engineering/book-dev/github/bookchaowalit/private/ai-doc-assistant",
-                "commit": "invalid-pin", "files": [{"path": "main.py", "blob": "1" * 40}],
-            }]
+            contract["external_evidence"][0]["commit"] = "invalid-pin"
             path = Path(directory) / "contract.yaml"
             path.write_text(yaml.safe_dump(contract), encoding="utf-8")
             self.assertTrue(any("external evidence" in error for error in validate(path)))
