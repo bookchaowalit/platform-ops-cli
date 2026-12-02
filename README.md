@@ -147,3 +147,7 @@ knowledge-base, never committed).
 
 Credentials come from `infra/.env` (git-ignored; template: `infra/.env.example`) or the configured secret
 provider. Tests never need them: they use placeholders and the SQLite store doubles under `infra/tests/support/`.
+
+## ขั้นปฏิบัติรายบทบาท
+
+[คู่มือและหลักฐานของแต่ละขั้น](docs/lifecycle/APPLICATION-ROLE-ACTIONS.md)
