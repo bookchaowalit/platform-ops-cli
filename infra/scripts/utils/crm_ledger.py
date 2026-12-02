@@ -89,6 +89,9 @@ class CrmLedger:
             "received": None if received is None else str(bool(received)).lower()} | {"limit": min(limit, MAX_LIMIT)})
         return out["items"], out["totals"]
 
+    def stripe_delivery(self) -> dict[str, Any]:
+        return self._call("GET", "/stripe-delivery")
+
     def add_revenue(self, fields: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         out = self._call("POST", "/revenue", fields)
         return out["outcome"], out["revenue"]
