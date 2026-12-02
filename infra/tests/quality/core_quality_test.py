@@ -114,6 +114,70 @@ class CoreQualityTest(unittest.TestCase):
         self.assertEqual(report["deselected"], 2)
         self.assertFalse(suites.full_pytest_pass(report))
 
+    def test_cellkit_requires_the_same_function_to_pass_before_accepting_a_fixture_skip(self) -> None:
+        kit = self.root / "kit.xml"
+        finance = self.root / "finance.xml"
+        kit.write_text(
+            '<testsuites><testsuite>'
+            '<testcase classname="tests.kit.test_contract" name="test_money[widget]">'
+            '<properties><property name="cellkit.test_function" value="cellkit.contract.test_money"/>'
+            '<property name="cellkit.not_applicable" value="money_field"/></properties>'
+            '<skipped type="pytest.skip" message="fixture capability unavailable"/></testcase>'
+            '<testcase classname="tests.kit.test_contract" name="test_money[part]">'
+            '<properties><property name="cellkit.test_function" value="cellkit.contract.test_money"/></properties>'
+            '<skipped type="pytest.skip" message="fixture capability unavailable"/></testcase>'
+            '<testcase classname="tests.kit.test_contract" name="test_currency[widget]">'
+            '<properties><property name="cellkit.test_function" value="cellkit.contract.test_currency"/>'
+            '<property name="cellkit.not_applicable" value="currency_field"/></properties>'
+            '<skipped type="pytest.skip" message="fixture capability unavailable"/></testcase>'
+            '<testcase classname="tests.kit.test_contract" name="test_unrelated"/>'
+            '</testsuite></testsuites>', encoding="utf-8",
+        )
+        finance.write_text(
+            '<testsuites><testsuite><testcase classname="tests.finance.test_contract" name="test_money[account]">'
+            '<properties><property name="cellkit.test_function" value="cellkit.contract.test_money"/></properties>'
+            '</testcase></testsuite></testsuites>', encoding="utf-8",
+        )
+        kit_result = suites.pytest_result(kit, "", fixture_evidence=True)
+        finance_result = suites.pytest_result(finance, "", fixture_evidence=True)
+        checks = [
+            suites.result_check("kit", ["pytest"], kit_result, False, 0),
+            suites.result_check("finance", ["pytest"], finance_result, True, 0),
+        ]
+        suites.classify_cellkit_applicability(checks)
+        self.assertEqual(checks[0]["status"], "failed")
+        self.assertEqual(checks[0]["skipped_cases"], [
+            "tests.kit.test_contract.test_money[part]", "tests.kit.test_contract.test_currency[widget]",
+        ])
+        self.assertEqual(checks[0]["not_applicable_cases"], [{
+            "case": "tests.kit.test_contract.test_money[widget]",
+            "test_function": "cellkit.contract.test_money",
+            "fixture_requirement": "money_field",
+            "covered_by": {"check": "finance", "case": "tests.finance.test_contract.test_money[account]"},
+        }])
+        self.assertNotIn("executed_functions", checks[1])
+
+    def test_cellkit_cannot_use_a_failed_or_deselected_suite_as_a_witness(self) -> None:
+        case = "tests.kit.test_contract.test_money[widget]"
+        function = "cellkit.contract.test_money"
+        for code, deselected in ((1, 0), (0, 1)):
+            with self.subTest(code=code, deselected=deselected):
+                source = {
+                    "passed": 1, "failed_cases": [], "skipped_cases": [case], "deselected": 0,
+                    "fixture_skips": {case: {"test_function": function, "fixture_requirement": "money_field"}},
+                }
+                witness = {
+                    "passed": 1, "failed_cases": [], "skipped_cases": [], "deselected": deselected,
+                    "executed_functions": {function: "tests.finance.test_contract.test_money[account]"},
+                }
+                checks = [
+                    suites.result_check("kit", ["pytest"], source, False, 0),
+                    suites.result_check("finance", ["pytest"], witness, False, code),
+                ]
+                suites.classify_cellkit_applicability(checks)
+                self.assertEqual(checks[0]["skipped_cases"], [case])
+                self.assertEqual(checks[0]["status"], "failed")
+
     def test_owner_web_missing_release_script_is_a_blocker(self) -> None:
         (self.repo / "package.json").write_text('{"scripts":{"test":"vitest run"}}', encoding="utf-8")
         result = suites.run_suite("solo-web", self.repo, {}, self.root, 1)

@@ -45,7 +45,7 @@ The runner installs nothing and performs no deployment or live API/credential lo
 - Ops runs its entire offline suite in strict mode. Missing ImageMagick/FFmpeg or sibling tests remain visible blockers.
 - MCP runs typecheck and its real in-memory MCP/CLI contract tests, with a command/process-tree deadline.
 - Platform runs the full suite against disposable local PostgreSQL, including the real HTTP adapter contract with `ops-toolkit`.
-- Cell kit runs the generated-cell suite and both finance fixtures. The report records every skipped case by fixture. The current owning suites contain more skips than the earlier two documented non-applicable cases, so the gate reports them as blockers pending an explicit owning contract.
+- Cell kit runs the generated-cell suite and both finance fixtures. A named fixture omission keeps its cause and a passing instance of the same test implementation in the report. An unexplained skip or missing passing instance blocks the gate.
 - Web requires an owning `check:release` command. It verifies typecheck, unit tests, installed Python auth parity, build, and managed local browser journeys. Provide `SERVICE_AUTH_PYTHON` (a test Python with `service-auth` installed) and Playwright's Chromium/system libraries. Tests use synthetic local services.
 
 Evidence defaults to `.runtime/quality/core-latest.json` (ignored). It contains commands,
