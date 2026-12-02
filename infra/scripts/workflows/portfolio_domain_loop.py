@@ -52,6 +52,11 @@ RUNNABLE_STATUSES = {"todo", "in_progress", "waiting"}
 MAX_CONTEXT_FILES = 8
 MAX_STATUS_LINES = 20
 MAX_FILE_SCAN = 5000
+TASK_DATA_UNAVAILABLE = "Tasks cell read unavailable"
+
+
+class TaskDataUnavailable(ValueError):
+    """A task read failed before a complete result was available."""
 
 
 @dataclass(frozen=True)
@@ -314,8 +319,8 @@ def _read_task_rows() -> list[dict[str, Any]]:
     try:
         store = open_task_store(None, AUTOMATION_ID)
         tasks = store.list(include_archived=True)
-    except (RuntimeError, ClientConfigError) as exc:
-        raise ValueError("Tasks cell read unavailable") from exc
+    except (RuntimeError, ClientConfigError, OSError, json.JSONDecodeError) as exc:
+        raise TaskDataUnavailable(TASK_DATA_UNAVAILABLE) from exc
     status_rank = {"in_progress": 0, "todo": 1, "waiting": 2, "blocked": 3}
     rows = [
         task for task in tasks
@@ -509,18 +514,21 @@ def build_candidate(
 
 
 def build_report(
-    profile: dict[str, Any], tasks: list[dict[str, Any]], workspace: dict[str, Any],
+    profile: dict[str, Any], tasks: list[dict[str, Any]] | None, workspace: dict[str, Any],
     tools: list[dict[str, Any]], *, missing_tool_ids: Iterable[str] = (),
     generated_at: str | None = None, max_tasks: int = 5, context_files: list[str] | None = None,
 ) -> dict[str, Any]:
     missing = list(missing_tool_ids)
+    task_data_available = tasks is not None
+    tasks = tasks or []
     runnable = [task for task in tasks if task.get("status") in RUNNABLE_STATUSES]
     candidates = [
         build_candidate(task, profile, workspace, tools, context_files=context_files)
         for task in runnable[:max_tasks]
     ]
-    return {
+    report = {
         "contract": CONTRACT, "generated_at": generated_at or _now_iso(),
+        "status": "ok" if task_data_available else "partial",
         "domain": {
             "slug": profile["slug"], "name": profile["name"], "bu": profile["bu"],
             "group": profile["group"], "adapter": profile["adapter"], "workspace": profile["path"],
@@ -532,12 +540,16 @@ def build_report(
             "task_selection": "explicit project or title-prefix adapter match",
         },
         "summary": {
-            "open_task_count": len(tasks), "runnable_task_count": len(runnable),
-            "blocked_task_count": sum(1 for task in tasks if task.get("status") == "blocked"),
+            "open_task_count": len(tasks) if task_data_available else None,
+            "runnable_task_count": len(runnable) if task_data_available else None,
+            "blocked_task_count": (
+                sum(task.get("status") == "blocked" for task in tasks) if task_data_available else None
+            ),
             "candidate_count": len(candidates), "tool_recommendation_count": len(tools),
             "missing_tool_id_count": len(missing),
         },
-        "workspace": workspace, "tool_recommendations": tools, "missing_tool_ids": missing,
+        "workspace": {**workspace, "context_files": context_files or []},
+        "tool_recommendations": tools, "missing_tool_ids": missing,
         "candidates": candidates,
         "workflow": {
             "id": profile["workflow_id"],
@@ -563,10 +575,18 @@ def build_report(
             "พร้อมตรวจ official terms ของ tool ก่อนเปิดใช้"
         ),
     }
+    if not task_data_available:
+        report["task_data_error"] = TASK_DATA_UNAVAILABLE
+        report["next_action"] = "ตรวจการเชื่อมต่อ Tasks API ก่อนจัดทำ execution ticket"
+    return report
 
 
 def render_markdown(report: dict[str, Any]) -> str:
     summary, domain = report["summary"], report["domain"]
+    open_tasks = (
+        f"**{summary['open_task_count']}** ({summary['blocked_task_count']} blocked)"
+        if summary["open_task_count"] is not None else "unavailable"
+    )
     lines = [
         f"# Book Dev Domain Loop — {domain['slug']}", "",
         "> Handoff นี้สร้างจาก task database, workspace registry และ free-resource registry แบบ local",
@@ -580,7 +600,7 @@ def render_markdown(report: dict[str, Any]) -> str:
         f"- Stages: {' → '.join(report['workflow']['stages'])}",
         f"- Objective: {report['workflow']['objective']}",
         "",
-        "## สรุป", "", f"- Open tasks: **{summary['open_task_count']}** ({summary['blocked_task_count']} blocked)",
+        "## สรุป", "", f"- Open tasks: {open_tasks}",
         f"- Candidates: **{summary['candidate_count']}**",
         f"- OSS/free recommendations: **{summary['tool_recommendation_count']}**", "",
         "## Workspace evidence", "", f"- State: `{report['workspace']['state']}`",
@@ -602,7 +622,9 @@ def render_markdown(report: dict[str, Any]) -> str:
     else:
         lines.append("- ไม่มีรายการ tool ที่ resolve ได้จาก free-resource registry")
     lines.extend(["", "## Candidate queue", ""])
-    if not report["candidates"]:
+    if report.get("status") == "partial":
+        lines.append("_ยังประเมินรายการงานไม่ได้_")
+    elif not report["candidates"]:
         lines.append("_ไม่พบ runnable task ที่ match กับ domain adapter นี้_\n")
     else:
         for index, candidate in enumerate(report["candidates"], 1):
@@ -662,14 +684,17 @@ def build_all_report(reports: Iterable[dict[str, Any]]) -> dict[str, Any]:
             }
         )
     items.sort(key=lambda item: item["slug"])
-    return {
+    blocked_counts = [item["blocked_task_count"] for item in items]
+    partial = None in blocked_counts
+    index = {
         "contract": f"{CONTRACT}-all",
         "generated_at": _now_iso(),
+        "status": "partial" if partial else "ok",
         "summary": {
             "domain_count": len(items),
             "candidate_count": sum(item["candidate_count"] for item in items),
             "tool_recommendation_count": sum(item["tool_recommendation_count"] for item in items),
-            "blocked_task_count": sum(item["blocked_task_count"] for item in items),
+            "blocked_task_count": None if partial else sum(blocked_counts),
             "clean_workspace_count": sum(item["workspace_state"] == "clean" for item in items),
             "dirty_workspace_count": sum(item["workspace_state"] == "dirty" for item in items),
         },
@@ -681,6 +706,10 @@ def build_all_report(reports: Iterable[dict[str, Any]]) -> dict[str, Any]:
         },
         "next_action": "เลือก domain เดียวเพื่อ queue execution ticket หลัง review portfolio index",
     }
+    if partial:
+        index["task_data_error"] = TASK_DATA_UNAVAILABLE
+        index["next_action"] = "ตรวจการเชื่อมต่อ Tasks API ก่อนจัดทำ execution ticket"
+    return index
 
 
 def render_all_markdown(index: dict[str, Any]) -> str:
@@ -749,6 +778,8 @@ def _render_execution_markdown(ticket: dict[str, Any]) -> str:
 
 
 def queue_execution(report: dict[str, Any], execution_dir: Path, *, write: bool = True, force: bool = False) -> dict[str, Any]:
+    if write and report.get("status") == "partial":
+        raise TaskDataUnavailable(TASK_DATA_UNAVAILABLE)
     if write and report.get("workspace", {}).get("read_only"):
         raise ValueError("writing an execution ticket requires an owner checkout")
     candidates = report.get("candidates") or []
@@ -823,9 +854,18 @@ def _validate_report_limits(max_tasks: int, max_tools: int) -> None:
         raise ValueError("max_tools must be between 1 and 20")
 
 
+def _read_report_task_rows(*, write: bool) -> list[dict[str, Any]] | None:
+    try:
+        return _read_task_rows()
+    except TaskDataUnavailable:
+        if write:
+            raise
+        return None
+
+
 def _domain_report(
     profile: dict[str, Any], catalog: WorkspaceCatalog, resources: dict[str, Any], *,
-    max_tasks: int, max_tools: int, task_rows: list[dict[str, Any]] | None = None,
+    max_tasks: int, max_tools: int, task_rows: list[dict[str, Any]] | None,
 ) -> dict[str, Any]:
     workspace_root = registered_workspace_path(profile, catalog.root)
     source = "local_tree" if profile["path"] in EXTERNAL_WORKSPACE_PATHS else catalog.provenance["kind"]
@@ -836,7 +876,7 @@ def _domain_report(
     workspace["read_only"] = catalog.from_snapshot
     context_files = _context_files(profile, workspace, workspace_root=workspace_root, knowledge_root=catalog.root)
     tools, missing_tool_ids = recommend_tools(profile, resources, max_tools=max_tools)
-    tasks = load_domain_tasks(profile, rows=task_rows)
+    tasks = None if task_rows is None else load_domain_tasks(profile, rows=task_rows)
     report = build_report(
         profile, tasks, workspace, tools, missing_tool_ids=missing_tool_ids,
         max_tasks=max_tasks, context_files=context_files,
@@ -857,8 +897,10 @@ def run_loop(
     catalog = load_portfolio_catalog(allow_snapshot=not write)
     registry = load_workflow_registry(config_path)
     profile = load_profile(domain, registry, catalog=catalog)
+    resources = load_registry(free_resource_path)
     report = _domain_report(
-        profile, catalog, load_registry(free_resource_path), max_tasks=max_tasks, max_tools=max_tools,
+        profile, catalog, resources, max_tasks=max_tasks, max_tools=max_tools,
+        task_rows=_read_report_task_rows(write=write),
     )
     if write:
         target_dir = output_dir or (DEFAULT_OUTPUT_ROOT / domain)
@@ -888,7 +930,7 @@ def run_all(
     reports = []
     target_root = output_dir or DEFAULT_OUTPUT_ROOT
     active = [row["slug"] for row in catalog.entries.values() if row["status"] == "active"]
-    rows = _read_task_rows() if active else []
+    rows = _read_report_task_rows(write=write) if active else []
     for slug in active:
         profile = load_profile(slug, registry, catalog=catalog)
         report = _domain_report(
@@ -899,7 +941,7 @@ def run_all(
         reports.append(report)
     index = build_all_report(reports)
     index["workspace_catalog"] = catalog.provenance
-    if catalog.from_snapshot:
+    if catalog.from_snapshot and index["status"] == "ok":
         index["next_action"] = "เลือก owner checkout สำหรับ domain ก่อนจัดทำ execution ticket"
     if write:
         index["outputs"] = write_all_index(index, target_root)
@@ -957,9 +999,13 @@ def main() -> int:
         print(json.dumps({"contract": CONTRACT, "status": "error", "error": str(exc)}, ensure_ascii=False))
         return 1
 
-    if not args.json and payload["workspace_catalog"]["kind"] == "snapshot":
-        stale = " (stale)" if payload["workspace_catalog"]["stale"] else ""
-        print(f"Using a cached knowledge snapshot{stale}.", file=sys.stderr)
+    partial = payload.get("status") == "partial"
+    if not args.json:
+        if payload["workspace_catalog"]["kind"] == "snapshot":
+            stale = " (stale)" if payload["workspace_catalog"]["stale"] else ""
+            print(f"Using a cached knowledge snapshot{stale}.", file=sys.stderr)
+        if partial:
+            print("Workspace evidence is partial because the Tasks cell is unavailable.", file=sys.stderr)
     if args.json:
         print(json.dumps(payload, ensure_ascii=False, indent=2))
     elif args.list:
@@ -986,7 +1032,7 @@ def main() -> int:
             print(json.dumps(payload.get("outputs", {}), ensure_ascii=False))
         if payload.get("execution"):
             print(json.dumps(payload["execution"], ensure_ascii=False))
-    return 0
+    return 1 if partial else 0
 
 
 if __name__ == "__main__":
