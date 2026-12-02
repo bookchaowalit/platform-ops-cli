@@ -50,9 +50,10 @@ Worker อ่านเฉพาะ GitHub repository metadata และไฟล
 
 ## ตัวตั้งเวลาแบบ hosted
 
-ตั้งแต่ 2026-10-28 งานประจำวันรันบน GitHub Actions ของ repo นี้ (public จึงใช้
-GitHub-hosted runner) workflow `.github/workflows/org-hub-sync.yml` ชื่อ
-**Org hub sync** เวลา **09:00 ทุกวัน Asia/Bangkok** (`0 2 * * *` UTC) และกดรันเองได้
+งาน `org-hub-sync` ของ [Platform Jobs Worker](https://github.com/bookchaowalit/platform-jobs-worker/blob/main/src/jobs.ts)
+ตั้งตาราง `0 2 * * *` UTC ให้เริ่มทุกวัน **09:00 Asia/Bangkok** จากนั้น worker ส่ง `workflow_dispatch`
+ไปยัง **Org hub sync** ใน `.github/workflows/org-hub-sync.yml` งานรันบน GitHub-hosted runner
+และผู้ดูแลเริ่มรอบเองผ่าน workflow เดียวกันได้เมื่อได้รับอนุญาต
 
 ```bash
 gh workflow run org-hub-sync.yml --repo bookchaowalit/platform-ops-cli
@@ -151,9 +152,11 @@ infisical run --projectId "$INFISICAL_PROJECT_ID" --env dev --path /github --sil
 `UnsetEnvironment=GITHUB_APP_ID GITHUB_APP_PRIVATE_KEY` เพื่อไม่รับค่าจาก user manager
 (เช่นหลัง `systemctl --user import-environment`)
 
-Log ของ run แสดงเฉพาะสถานะต่อ target (`unchanged`, `updated` หรือ `blocked` พร้อม code)
-และ job ล้มเมื่อมี target ที่ blocked ซึ่ง GitHub แจ้งเจ้าของทางอีเมล รายงานเต็ม
-ไม่ถูกเผยแพร่เพราะ repo นี้ public Commit ใช้ชื่อ `bookchaowalit-org-hub-sync`
+ขั้น Summary แสดงสถานะต่อ target (`unchanged`, `updated` หรือ `blocked` พร้อม code)
+และ job ล้มเมื่อมี target ที่ blocked งาน `heartbeat` ส่งผลสำเร็จ ล้มเหลว หรือถูกยกเลิกไปยัง
+Uptime Worker ซึ่งตรวจรอบที่ไม่มาด้วย ผู้รับช่วงเก็บ run ID, workflow revision, ผลต่อ target
+และ revision ของทะเบียนที่ตรวจจริง รายงานเต็มเก็บใน runner และ log เผยแพร่เฉพาะสถานะ
+Commit ใช้ชื่อ `bookchaowalit-org-hub-sync`
 
 ## ตัวตั้งเวลาในเครื่อง (ปิดแล้ว)
 
