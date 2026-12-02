@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import URLError
 
 import yaml
 
@@ -128,6 +129,51 @@ class PortfolioSnapshotTests(unittest.TestCase):
         self.assertEqual(payload["candidates"][0]["target"]["kind"], "workspace_reference")
         self.assertIn("projects/product/rnd/first/README.md", payload["candidates"][0]["context_files"])
         self.assertNotIn(str(self.version), json.dumps(payload))
+
+    def test_missing_task_configuration_still_reports_workspace_evidence(self) -> None:
+        self.open_store.side_effect = RuntimeError("sensitive fixture configuration detail")
+        code, payload = self.call("--domain", "first")
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(payload["task_data_error"], "Tasks cell read unavailable")
+        self.assertEqual(payload["workspace"]["state"], "snapshot")
+        self.assertIn("projects/product/rnd/first/README.md", payload["workspace"]["context_files"])
+        self.assertIsNone(payload["summary"]["open_task_count"])
+        self.assertIsNone(payload["summary"]["runnable_task_count"])
+        self.assertIsNone(payload["summary"]["blocked_task_count"])
+        self.assertEqual(payload["candidates"], [])
+        self.assertNotIn("sensitive fixture configuration detail", json.dumps(payload))
+
+    def test_transport_failure_keeps_all_workspace_states_and_no_task_totals(self) -> None:
+        self.task_store.list.side_effect = URLError("sensitive fixture backend address")
+        code, payload = self.call("--all")
+        self.assertEqual(code, 1)
+        self.assertEqual(payload["status"], "partial")
+        self.assertEqual(payload["task_data_error"], "Tasks cell read unavailable")
+        self.assertEqual(payload["summary"]["domain_count"], 2)
+        self.assertIsNone(payload["summary"]["blocked_task_count"])
+        self.assertEqual([domain["workspace_state"] for domain in payload["domains"]], ["snapshot", "snapshot"])
+        self.assertTrue(all(domain["blocked_task_count"] is None for domain in payload["domains"]))
+        self.assertNotIn("sensitive fixture backend address", json.dumps(payload))
+        self.task_store.list.assert_called_once()
+
+    def test_task_read_failure_prevents_checkout_handoff_and_direct_ticket_write(self) -> None:
+        self.populate(self.checkout, "owner")
+        self.open_store.side_effect = RuntimeError("sensitive fixture credential detail")
+        code, partial = self.call("--domain", "owner", explicit_root=str(self.checkout))
+        self.assertEqual(code, 1)
+        self.assertEqual(partial["status"], "partial")
+        with self.assertRaisesRegex(ValueError, "Tasks cell read unavailable"):
+            portfolio.queue_execution(partial, self.output)
+        for args in (("--domain", "owner", "--queue-execution"), ("--all",)):
+            with self.subTest(args=args):
+                code, payload = self.call(
+                    *args, "--write", "--output-dir", str(self.output), explicit_root=str(self.checkout),
+                )
+                self.assertEqual(code, 1, payload)
+                self.assertEqual(payload["status"], "error")
+                self.assertEqual(payload["error"], "Tasks cell read unavailable")
+                self.assertFalse(self.output.exists())
 
     def test_snapshot_permissions_do_not_allow_handoff_or_execution_writes(self) -> None:
         for explicit in ("", str(self.version)):
