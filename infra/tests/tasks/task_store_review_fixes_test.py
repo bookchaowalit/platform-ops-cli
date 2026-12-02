@@ -6,6 +6,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "infra" / "scripts" / "utils"))
@@ -55,6 +56,28 @@ def test_recurring_instances_keep_their_parent_reference():
     parent = s.create({"title": "Weekly review", "recurrence_rule": "weekly", "due_date": "2026-10-01"})
     child = s.generate_occurrences(parent, "2026-10-08")[0]
     assert s.get(child)["parent_recurring_id"] == parent
+
+
+def test_reminder_requests_use_the_same_timestamp_for_writes_filters_and_delivery():
+    store = task_store.ApiTaskStore("http://127.0.0.1:1", "synthetic-test-token")
+    record = {"id": "fixture-id", "number": 7, "title": "Stretch", "status": "todo", "priority": 3}
+    for supplied, expected in (
+        ("2026-10-10 09:00:00", "2026-10-10T09:00:00+00:00"),
+        ("2026-10-10T09:00:00", "2026-10-10T09:00:00+00:00"),
+        ("2026-10-10T09:00:00+07:00", "2026-10-10T09:00:00+07:00"),
+        ("2026-10-10 09:00:00-04:00", "2026-10-10 09:00:00-04:00"),
+        ("2026-10-10T09:00:00Z", "2026-10-10T09:00:00Z"),
+    ):
+        with patch.object(store, "_call", side_effect=[record, {}, {"items": []}, {"outcome": "recorded"}]) as call:
+            number = store.create({"title": "Stretch", "reminder_at": supplied})
+            store.update(number, {"reminder_at": supplied})
+            store.list(reminder_due_before=supplied)
+            assert store.record_reminder_delivered(number, supplied, "console")
+        create, update, listing, delivery = call.call_args_list
+        assert create.args[2]["reminder_at"] == expected
+        assert update.args[2]["reminder_at"] == expected
+        assert listing.kwargs["params"]["reminder_due_before"] == expected
+        assert delivery.args[2]["reminder_at"] == expected
 
 
 if __name__ == "__main__":
