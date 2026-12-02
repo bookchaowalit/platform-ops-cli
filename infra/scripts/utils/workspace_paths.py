@@ -143,14 +143,19 @@ def _contained_path(path: Path, root: Path) -> Path:
 def workspace_path(slug: str) -> Path:
     """Return the canonical repository path for an active workspace slug."""
 
-    record = workspace_record(slug)
+    return registered_workspace_path(workspace_record(slug), KNOWLEDGE_ROOT)
+
+
+def registered_workspace_path(record: dict[str, str], knowledge_root: Path) -> Path:
+    """Resolve a validated workspace record against its selected knowledge root."""
+    slug = record["slug"]
     if record["status"] != "active":
         raise ValueError(f"Workspace {slug!r} is registered as planned, not active")
     parts = PurePosixPath(record["path"]).parts
     if record["path"] in EXTERNAL_WORKSPACE_PATHS:
         return repo_path(*parts).resolve()
-    projects_root = KNOWLEDGE_ROOT / "projects"
-    path = _contained_path(knowledge_path(*parts), projects_root)
+    projects_root = knowledge_root / "projects"
+    path = _contained_path(knowledge_root.joinpath(*parts), projects_root)
     if path == projects_root:
         raise ValueError(f"Workspace {slug!r} resolves to the projects root")
     return path
