@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
-import argparse
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -16,15 +16,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
 from siblings import KNOWLEDGE_ROOT, exit_unless_exists  # noqa: E402
 exit_unless_exists(KNOWLEDGE_ROOT / "learning", "knowledge-base checkout (SOLO_KNOWLEDGE_ROOT)")
 RUNNER = ROOT / "infra" / "scripts" / "learning" / "learning_sync.py"
-sys.path.insert(0, str(ROOT / "infra" / "scripts" / "learning"))
-sys.path.insert(0, str(ROOT / "infra" / "scripts" / "utils"))
-import learning_sync as sync  # noqa: E402
-
-
-def run(*args: str) -> subprocess.CompletedProcess[str]:
+def run(*args: str, knowledge_root: Path | None = None) -> subprocess.CompletedProcess[str]:
+    env = None if knowledge_root is None else {**os.environ, "SOLO_KNOWLEDGE_ROOT": str(knowledge_root)}
     return subprocess.run(
         [sys.executable, str(RUNNER), *args],
         cwd=ROOT,
+        env=env,
         text=True,
         capture_output=True,
         check=False,
@@ -77,41 +74,33 @@ def main() -> int:
 
     with tempfile.TemporaryDirectory(prefix="learning-sync-test-") as temporary:
         temporary_root = Path(temporary)
-        original_inbox = sync.QA_INBOX
-        original_candidates = sync.CANDIDATE_DIR
-        original_discover_tracks = sync.discover_tracks
-        fake_track = temporary_root / "business-systems"
-        fake_track.mkdir()
+        fake_track = temporary_root / "learning" / "business-systems"
+        fake_track.mkdir(parents=True)
         (fake_track / "README.md").write_text("# test track\n", encoding="utf-8")
-        sync.QA_INBOX = temporary_root / "qa-inbox"
-        sync.CANDIDATE_DIR = sync.QA_INBOX / "candidates"
-        sync.discover_tracks = lambda: [fake_track]
-        try:
-            capture_args = argparse.Namespace(
-                track="business-systems",
-                source="learning/business-systems/erpnext-business-logic-path.md",
-                question="Which evidence gate comes before invoicing?",
-                answer="Delivery acceptance or the agreed milestone must pass first.",
-                conversation_ref="conversation-summary:test",
-                tags="business-rules,review",
-                slug="invoice-evidence",
-            )
-            if sync.capture(capture_args) != 0:
-                print("FAIL: learning sync capture did not create a candidate")
-                return 1
-            candidate = sync.CANDIDATE_DIR / "invoice-evidence.md"
-            promote_args = argparse.Namespace(promote=str(candidate))
-            if sync.promote(promote_args) != 0:
-                print("FAIL: learning sync promote did not create a canonical note")
-                return 1
-            canonical = fake_track / "qa" / "invoice-evidence.md"
-            if not canonical.is_file():
-                print("FAIL: promoted canonical learning note is missing")
-                return 1
-        finally:
-            sync.QA_INBOX = original_inbox
-            sync.CANDIDATE_DIR = original_candidates
-            sync.discover_tracks = original_discover_tracks
+        (fake_track / "source.md").write_text("Delivery evidence fixture.\n", encoding="utf-8")
+        capture = run(
+            "--capture", "--track", "business-systems",
+            "--source", "learning/business-systems/source.md",
+            "--question", "Which evidence gate comes before invoicing?",
+            "--answer", "Delivery acceptance or the agreed milestone must pass first.",
+            "--conversation-ref", "conversation-summary:test", "--tags", "business-rules,review",
+            "--slug", "invoice-evidence", knowledge_root=temporary_root,
+        )
+        if capture.returncode != 0:
+            print("FAIL: learning sync capture did not create a candidate")
+            print(capture.stderr)
+            return 1
+        promote = run(
+            "--promote", "learning/qa-inbox/candidates/invoice-evidence.md",
+            knowledge_root=temporary_root,
+        )
+        if promote.returncode != 0:
+            print("FAIL: learning sync promote did not create a canonical note")
+            print(promote.stderr)
+            return 1
+        if not (fake_track / "qa" / "invoice-evidence.md").is_file():
+            print("FAIL: promoted canonical learning note is missing")
+            return 1
 
     print("OK: learning sync workflow checks passed")
     return 0
