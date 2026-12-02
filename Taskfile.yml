@@ -107,6 +107,11 @@ tasks:
     cmds:
       - python3 infra/tests/run_all.py --strict {{.CLI_ARGS}}
 
+  quality:core:
+    desc: Run local owning suites and record revision-bound core evidence
+    cmds:
+      - python3 infra/scripts/quality/core_quality.py {{.CLI_ARGS}}
+
   typecheck:
     desc: Type-check the owner CLI (needs `task install`)
     dir: infra
