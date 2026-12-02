@@ -167,7 +167,10 @@ def sibling_repo_root(repo: str) -> Path:
 
 # Workspace documentation (projects/, knowledge/, roles/, learning/, quiz/, goals/ ...)
 # lives in bookchaowalit/knowledge-base (SOLO_KNOWLEDGE_ROOT, default ../knowledge-base).
-KNOWLEDGE_ROOT = sibling_repo_root("knowledge-base")
+# A hosted snapshot alias is swapped atomically. Pin the selected version so
+# each process resolves workspace metadata and documents against the same root.
+_KNOWLEDGE_CHECKOUT = sibling_repo_root("knowledge-base").absolute()
+KNOWLEDGE_ROOT = _KNOWLEDGE_CHECKOUT.resolve()
 KNOWLEDGE_BASE = KNOWLEDGE_ROOT / "knowledge"
 # Architecture docs, systems, operations, templates (architecture-docs SPEC-001 phase 2):
 # SOLO_ARCHITECTURE_ROOT, else the architecture-docs checkout (../architecture-docs or the other
@@ -451,6 +454,11 @@ def repo_file(relative) -> Path:
 def repo_rel(path) -> str:
     """Repository-relative POSIX path in the legacy layout (inverse of repo_file)."""
     path = Path(path)
+    if _KNOWLEDGE_CHECKOUT != KNOWLEDGE_ROOT and path.is_relative_to(_KNOWLEDGE_CHECKOUT):
+        resolved = path.resolve()
+        if not resolved.is_relative_to(KNOWLEDGE_ROOT):
+            raise ValueError(f"{path} is outside the pinned knowledge repository")
+        return resolved.relative_to(KNOWLEDGE_ROOT).as_posix()
     for root, prefix in (
         (KNOWLEDGE_ROOT, ""), (ARCHITECTURE_ROOT, ""), (SKILLS_ROOT, "skills/"), (PROJECT_ROOT, ""),
     ):
