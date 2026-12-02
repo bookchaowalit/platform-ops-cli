@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Behavioral contracts for the document metadata validator (docs:meta:check / docs:meta:next-id).
 
-The schema and category list come from the bookchaowalit-empire checkout
-(BOOKCHAOWALIT_EMPIRE_ROOT, else ~/bookchaowalit-empire); the tests skip when it is absent.
+The CLI reads a synthetic registry that exercises its validation behavior.
 """
 from __future__ import annotations
 
@@ -10,7 +9,6 @@ import contextlib
 import importlib.util
 import io
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
@@ -20,8 +18,6 @@ from unittest.mock import patch
 
 
 SCRIPT = Path(__file__).resolve().parents[3] / 'infra/scripts/sync/document_metadata.py'
-EMPIRE = Path(os.environ.get('BOOKCHAOWALIT_EMPIRE_ROOT') or Path.home() / 'bookchaowalit-empire')
-SCHEMAS = EMPIRE / 'registry/schemas'
 
 
 def front_matter(**changes) -> dict:
@@ -44,7 +40,6 @@ def markdown(value: dict, body: str = '# Body\n') -> str:
     return '---\n' + yaml_text(value) + '---\n\n' + body
 
 
-@unittest.skipUnless((SCHEMAS / 'document-metadata.v1.schema.json').exists(), f'empire schemas not found at {SCHEMAS}')
 class DocumentMetadataTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -53,6 +48,41 @@ class DocumentMetadataTest(unittest.TestCase):
             cls.module = importlib.util.module_from_spec(spec)
             sys.modules[spec.name] = cls.module
             spec.loader.exec_module(cls.module)
+        fixture = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(fixture.cleanup)
+        cls.registry = Path(fixture.name)
+        schema_dir = cls.registry / "registry/schemas"
+        schema_dir.mkdir(parents=True)
+        (schema_dir / "document-metadata.v1.schema.json").write_text(json.dumps({
+            "type": "object",
+            "required": list(front_matter()),
+            "properties": {
+                "schema": {"const": "bookchaowalit.document-metadata.v1"},
+                "id": {"pattern": "^DOC-[0-9]{4,}$"},
+                "title": {"type": "string", "minLength": 1},
+                "type": {"enum": ["plan", "dataset", "media"]},
+                "categories": {"type": "array", "minItems": 1, "items": {"type": "string"}},
+                "status": {"enum": ["draft", "deprecated"]},
+                "owner": {"type": "string"},
+                "classification": {"enum": ["public", "internal", "confidential", "restricted"]},
+                "created": {"type": "string", "format": "date"},
+                "updated": {"type": "string", "format": "date"},
+                "version": {"type": "string"},
+                "language": {"type": "string"},
+                "tags": {"type": "array"},
+                "file": {"type": "string"},
+                "superseded_by": {"pattern": "^DOC-[0-9]{4,}$"},
+            },
+            "patternProperties": {"^x-[a-z0-9-]+$": {}},
+            "additionalProperties": False,
+            "allOf": [{
+                "if": {"required": ["superseded_by"]},
+                "then": {"properties": {"status": {"const": "deprecated"}}},
+            }],
+        }), encoding="utf-8")
+        (schema_dir / "document-categories.v1.json").write_text(
+            json.dumps({"categories": ["ai", "business", "design", "finance"]}), encoding="utf-8",
+        )
 
     def setUp(self):
         self.assertTrue(SCRIPT.exists(), 'The document metadata validator is not implemented')
@@ -75,7 +105,7 @@ class DocumentMetadataTest(unittest.TestCase):
         return code, out.getvalue()
 
     def check(self, visibility: str = 'private') -> tuple[int, dict]:
-        code, out = self.run_main('check', str(self.repo), '--empire', str(EMPIRE),
+        code, out = self.run_main('check', str(self.repo), '--empire', str(self.registry),
                                   '--visibility', visibility, '--json')
         return code, json.loads(out)
 
@@ -185,7 +215,7 @@ class DocumentMetadataTest(unittest.TestCase):
         self.write('a.md', markdown(front_matter(classification='restricted')))
         with patch.object(self.m, 'origin_slug', return_value='o/r'), \
                 patch.object(self.m, 'github_json', return_value={'visibility': 'public'}) as api:
-            code, out = self.run_main('check', str(self.repo), '--empire', str(EMPIRE), '--json')
+            code, out = self.run_main('check', str(self.repo), '--empire', str(self.registry), '--json')
         api.assert_called_once_with('repos/o/r')
         self.assertEqual(code, 1)
         self.assertEqual(json.loads(out)['visibility'], 'public')
@@ -193,22 +223,22 @@ class DocumentMetadataTest(unittest.TestCase):
     def test_unknown_visibility_or_missing_registry_blocks(self):
         self.write('a.md', markdown(front_matter()))
         with patch.object(self.m, 'origin_slug', return_value=None):
-            code, out = self.run_main('check', str(self.repo), '--empire', str(EMPIRE), '--json')
+            code, out = self.run_main('check', str(self.repo), '--empire', str(self.registry), '--json')
         self.assertEqual((code, json.loads(out)['code']), (2, 'visibility_unknown'))
         with patch.object(self.m, 'origin_slug', return_value='o/r'), \
                 patch.object(self.m, 'github_json', side_effect=self.m.MetadataError('github_read_failed')):
-            code, out = self.run_main('check', str(self.repo), '--empire', str(EMPIRE), '--json')
+            code, out = self.run_main('check', str(self.repo), '--empire', str(self.registry), '--json')
         self.assertEqual((code, json.loads(out)['code']), (2, 'github_read_failed'))
         code, out = self.run_main('check', str(self.repo), '--empire', self.temp.name,
                                   '--visibility', 'private', '--json')
         self.assertEqual((code, json.loads(out)['code']), (2, 'registry_missing'))
-        code, out = self.run_main('check', str(self.repo / 'nope'), '--empire', str(EMPIRE),
+        code, out = self.run_main('check', str(self.repo / 'nope'), '--empire', str(self.registry),
                                   '--visibility', 'private', '--json')
         self.assertEqual((code, json.loads(out)['code']), (2, 'repository_missing'))
 
     def test_human_output_lists_each_error(self):
         self.write('a.md', markdown(front_matter(categories=['astrology'])))
-        code, out = self.run_main('check', str(self.repo), '--empire', str(EMPIRE), '--visibility', 'private')
+        code, out = self.run_main('check', str(self.repo), '--empire', str(self.registry), '--visibility', 'private')
         self.assertEqual(code, 1)
         self.assertIn('a.md: unknown_category', out)
 

@@ -14,7 +14,7 @@ checkouts. From this repository:
 export SOLO_OPS_ROOT="$PWD"
 export SOLO_MCP_ROOT="$PWD/../platform-mcp-aggregator"
 export SOLO_PLATFORM_ROOT="$PWD/../platform-empire"
-export SOLO_CELL_KIT_ROOT="$PWD/../solo-cell-kit"
+export SOLO_CELL_KIT_ROOT="$PWD/../platform-cellkit"
 export SOLO_WEB_ROOT="$PWD/../life-dashboard-web"
 ```
 
@@ -50,6 +50,11 @@ export PATH="$PWD/.runtime/quality/ops-venv/bin:$PATH"
 
 The platform/cell-kit use their own development environments; the web's
 authorization parity interpreter remains the separate `SERVICE_AUTH_PYTHON`.
+The platform and CellKit commands default to their checkout's `.venv/bin/python`.
+Use `SOLO_PLATFORM_PYTHON` or `SOLO_CELL_KIT_PYTHON` when the prepared interpreter
+is elsewhere. The selected interpreter must import its owning package from the
+selected checkout. The platform environment also needs the Identity package
+for cross-service tests.
 
 On this Ubuntu 24.04 workstation, the missing media tools and browser libraries
 were prepared in the ignored `.runtime/quality/` directory without administrator
@@ -85,8 +90,17 @@ passed at unchanged checkout fingerprints. A subset, skip, missing dependency,
 timeout, or checkout change is not a full pass. Fix the reported cause and rerun
 the affected check; do not waive it or add retries solely to obtain green output.
 
-The cell kit has two explicitly named resource-specific not-applicable cases;
-they remain visible in its report and are not missing-dependency exceptions.
+CellKit evidence identifies the generated-cell suite, finance-accounts, and
+finance-transactions separately. All skips currently block a full core result.
+The test inventory has grown beyond the two resource-specific cases in earlier
+guidance. The owning test contract needs to name any approved non-applicable
+cases before the gate can recognize them.
+
+The web owner command is `npm run --silent check:release -- --json`. Its stdout
+must contain one JSON object with `status` and the values of these five
+`phases`: `typecheck`, `unit`, `auth-parity`, `build`, and `browser`.
+A passing phase has the value `passed`. A missing command, incomplete phase
+report, or unsuccessful run blocks local web evidence.
 
 The added portfolio manifest acceptance test requires three explicit inputs:
 `--manifest`, `--commercial-catalog` and `--clone-root`. The standard operations

@@ -37,7 +37,7 @@ task quality:core -- --only solo-web,empire-platform
 task quality:core -- --require-clean   # additionally refuses dirty release candidates
 ```
 
-The core targets are `solo-ops`, `solo-mcp`, `empire-platform` and `solo-web` (target ids of the core quality gate).
+The core target IDs are `solo-ops`, `solo-mcp`, `empire-platform`, `solo-cell-kit` and `solo-web`.
 Resolution is `SOLO_OPS_ROOT`, `SOLO_MCP_ROOT`, `SOLO_PLATFORM_ROOT`, `SOLO_CELL_KIT_ROOT`,
 `SOLO_WEB_ROOT`, otherwise `../<repository>`. Missing checkouts/dependencies never pass.
 The runner installs nothing and performs no deployment or live API/credential lookup.
@@ -45,8 +45,8 @@ The runner installs nothing and performs no deployment or live API/credential lo
 - Ops runs its entire offline suite in strict mode. Missing ImageMagick/FFmpeg or sibling tests remain visible blockers.
 - MCP runs typecheck and its real in-memory MCP/CLI contract tests, with a command/process-tree deadline.
 - Platform runs the full suite against disposable local PostgreSQL, including the real HTTP adapter contract with `ops-toolkit`.
-- Cell kit runs its full generated-cell contract. Exactly two named resource-specific non-applicable cases are reported explicitly; no dependency skip is waived.
-- Web runs `check:release`: typecheck, all unit/script tests, installed Python auth parity, build, and managed local browser journeys. Provide `SERVICE_AUTH_PYTHON` (a test Python with `service-auth` installed) and Playwright's Chromium/system libraries. Tests use synthetic local services, not real owner login.
+- Cell kit runs the generated-cell suite and both finance fixtures. The report records every skipped case by fixture. The current owning suites contain more skips than the earlier two documented non-applicable cases, so the gate reports them as blockers pending an explicit owning contract.
+- Web requires an owning `check:release` command. It verifies typecheck, unit tests, installed Python auth parity, build, and managed local browser journeys. Provide `SERVICE_AUTH_PYTHON` (a test Python with `service-auth` installed) and Playwright's Chromium/system libraries. Tests use synthetic local services.
 
 Evidence defaults to `.runtime/quality/core-latest.json` (ignored). It contains commands,
 statuses, explicit skipped cases, timestamp, each HEAD/dirty flag and a checkout fingerprint
@@ -57,6 +57,7 @@ timeout stops the script's process group, including child processes in that grou
 and configured `addopts`; deselected tests do not count as a full pass. A stand-alone
 assertion script must execute its assertions and print completion evidence (or use unittest);
 a silent empty module cannot pass. The normal `task check` now uses `test:strict`.
+See [the core quality runbook](docs/core-quality.md) for prerequisites and the owner web result contract.
 
 **A passing local gate is not release approval.** Hosted real OIDC login, production
 post-deploy smoke, business UAT and products outside these five targets are always marked
