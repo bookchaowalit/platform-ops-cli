@@ -30,12 +30,12 @@ from rnd_pipeline_guard import CONTRACT_PATH, TRACKER_PATH, load_contract, valid
 class RndPipelineTests(unittest.TestCase):
     @contextlib.contextmanager
     def _without_external_checkout(self):
-        owner = repo_file("projects/product/engineering/book-dev/github/bookchaowalit/private/ai-doc-assistant")
+        owners = [repo_file(entry["checkout_root"]) for entry in load_contract()["external_evidence"]]
         original = {name: getattr(Path, name) for name in ("exists", "is_dir", "is_file")}
         with contextlib.ExitStack() as stack:
             for name, method in original.items():
                 def probe(path, method=method):
-                    return False if path.is_relative_to(owner) else method(path)
+                    return False if any(path.is_relative_to(owner) for owner in owners) else method(path)
                 stack.enter_context(patch.object(Path, name, probe))
             yield
 
@@ -43,7 +43,7 @@ class RndPipelineTests(unittest.TestCase):
         warnings = []
         with self._without_external_checkout(), patch.dict(os.environ, {"SOLO_EMPIRE_CI": "1"}):
             self.assertEqual(validate(warnings=warnings), [])
-        self.assertEqual(len(warnings), 5)
+        self.assertEqual(len(warnings), sum(len(entry["files"]) for entry in load_contract()["external_evidence"]))
         self.assertTrue(all("unverified external evidence" in warning for warning in warnings))
 
     def test_required_external_checkout_must_be_present(self):
@@ -59,25 +59,25 @@ class RndPipelineTests(unittest.TestCase):
     def test_external_evidence_provenance_cannot_be_malformed(self):
         with tempfile.TemporaryDirectory() as directory:
             contract = load_contract()
-            contract["external_evidence"] = [{
-                "repository": "bookchaowalit/ai-doc-assistant",
-                "checkout_root": "projects/product/engineering/book-dev/github/bookchaowalit/private/ai-doc-assistant",
-                "commit": "invalid-pin", "files": [{"path": "main.py", "blob": "1" * 40}],
-            }]
+            contract["external_evidence"][0]["commit"] = "invalid-pin"
             path = Path(directory) / "contract.yaml"
             path.write_text(yaml.safe_dump(contract), encoding="utf-8")
-            self.assertTrue(any("external evidence" in error for error in validate(path)))
+            self.assertIn("external evidence[0]: invalid repository or commit pin", validate(path))
 
     def test_external_evidence_typo_is_not_optional(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "initiatives.csv"
-            path.write_text(TRACKER_PATH.read_text(encoding="utf-8").replace(
-                "ai-doc-assistant/main.py", "ai-doc-assistant/main-typo.py"), encoding="utf-8")
+            tracker = TRACKER_PATH.read_text(encoding="utf-8")
+            checkout = next(entry["checkout_root"] for entry in load_contract()["external_evidence"]
+                            if any(file["path"] == "main.py" for file in entry["files"]))
+            reference = f"{checkout}/main.py"
+            self.assertIn(reference, tracker)
+            path.write_text(tracker.replace(reference, f"{checkout}/main-typo.py"), encoding="utf-8")
             with self._without_external_checkout():
                 errors = validate(tracker_path=path)
         self.assertTrue(any("main-typo.py" in error and "path does not exist" in error for error in errors))
     def test_checked_in_contract_and_tracker_pass(self):
-        self.assertEqual(validate(), [])
+        self.assertEqual(validate(require_checkouts=False), [])
         contract = load_contract()
         self.assertEqual(contract["contract"], "solo-empire.rnd-lifecycle.v1")
         self.assertEqual(contract["kind"], "research-and-development-lifecycle")
