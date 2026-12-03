@@ -22,6 +22,7 @@ import os
 import subprocess
 import sys
 from dataclasses import dataclass
+from http.client import HTTPException
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
@@ -319,7 +320,7 @@ def _read_task_rows() -> list[dict[str, Any]]:
     try:
         store = open_task_store(None, AUTOMATION_ID)
         tasks = store.list(include_archived=True)
-    except (RuntimeError, ClientConfigError, OSError, json.JSONDecodeError) as exc:
+    except (RuntimeError, ClientConfigError, OSError, HTTPException, json.JSONDecodeError) as exc:
         raise TaskDataUnavailable(TASK_DATA_UNAVAILABLE) from exc
     status_rank = {"in_progress": 0, "todo": 1, "waiting": 2, "blocked": 3}
     rows = [

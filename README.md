@@ -25,6 +25,12 @@ The static gate prints a skip for checks that require live cells. To verify the
 live portfolio links and projection freshness, run `task portfolio:contexts:check -- --live`
 in a configured environment.
 
+Run `task rnd:check` in a configured checkout to verify archive pins using GitHub
+metadata. The static gate lists missing archive checkouts as verification deferred.
+Read-only Book Dev portfolio reports retain workspace evidence if the Tasks API
+read fails. They return `status: partial` and exit 1 so automation can stop before
+using incomplete task evidence.
+
 `task test` passes in a fresh clone: tests that need a sibling repository skip with a clear `SKIP`
 line when it is not checked out. The result is `partial`, not a fully verified pass.
 GitHub Actions runs the standalone suite. Run `task check` with the architecture

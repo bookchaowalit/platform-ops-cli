@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 import io
 import json
 import os
+from http.client import IncompleteRead
 from pathlib import Path
 import sys
 import tempfile
@@ -145,17 +146,22 @@ class PortfolioSnapshotTests(unittest.TestCase):
         self.assertNotIn("sensitive fixture configuration detail", json.dumps(payload))
 
     def test_transport_failure_keeps_all_workspace_states_and_no_task_totals(self) -> None:
-        self.task_store.list.side_effect = URLError("sensitive fixture backend address")
-        code, payload = self.call("--all")
-        self.assertEqual(code, 1)
-        self.assertEqual(payload["status"], "partial")
-        self.assertEqual(payload["task_data_error"], "Tasks cell read unavailable")
-        self.assertEqual(payload["summary"]["domain_count"], 2)
-        self.assertIsNone(payload["summary"]["blocked_task_count"])
-        self.assertEqual([domain["workspace_state"] for domain in payload["domains"]], ["snapshot", "snapshot"])
-        self.assertTrue(all(domain["blocked_task_count"] is None for domain in payload["domains"]))
-        self.assertNotIn("sensitive fixture backend address", json.dumps(payload))
-        self.task_store.list.assert_called_once()
+        detail = "sensitive fixture backend address"
+        failures = (URLError(detail), IncompleteRead(detail.encode(), 20))
+        for failure in failures:
+            with self.subTest(failure=type(failure).__name__):
+                self.task_store.list.reset_mock(side_effect=True)
+                self.task_store.list.side_effect = failure
+                code, payload = self.call("--all")
+                self.assertEqual(code, 1)
+                self.assertEqual(payload["status"], "partial")
+                self.assertEqual(payload["task_data_error"], "Tasks cell read unavailable")
+                self.assertEqual(payload["summary"]["domain_count"], 2)
+                self.assertIsNone(payload["summary"]["blocked_task_count"])
+                self.assertEqual([domain["workspace_state"] for domain in payload["domains"]], ["snapshot", "snapshot"])
+                self.assertTrue(all(domain["blocked_task_count"] is None for domain in payload["domains"]))
+                self.assertNotIn(detail, json.dumps(payload))
+                self.task_store.list.assert_called_once()
 
     def test_task_read_failure_prevents_checkout_handoff_and_direct_ticket_write(self) -> None:
         self.populate(self.checkout, "owner")
