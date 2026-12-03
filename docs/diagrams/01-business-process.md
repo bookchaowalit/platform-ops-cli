@@ -54,6 +54,12 @@ flowchart LR
 
 Sources: `README.md`, `PRODUCT.md`, `Taskfile.yml`, commit `524c52d`, `infra/tasks/operations.yml`, `infra/tasks/portfolio.yml`, `architecture/Taskfile.yml`, `infra/scripts/workflows/book_dev_ai_dispatch.py`, `infra/ci-runner/README.md`, `infra/ci-runner/local/runners-docker.txt`, `.github/workflows/org-hub-sync.yml`, `.github/workflows/ci-runner-failover.yml`, `.github/workflows/ci.yml`, `infra/scripts/workflows/install_book_dev_dispatch_timer.py`, `infra/templates/tracker-sync/tracker-sync-pilot.timer`, `infra/scripts/workflows/daily_diary.py`, `infra/scripts/utils/knowledge_store.py`, `docs/operations/book-dev-linear-dispatch.md`
 
+### As-Is: การตรวจเอกสารและหลักฐาน R&D
+
+`task check` รัน `docs:check` และชุดทดสอบ ตัวตรวจเอกสารทั้ง 8 รายการรับโหมด static จากคำสั่งเดียวกันและใช้ snapshot เอกสารในเครื่อง ตัวตรวจ R&D อ่านสัญญากับ tracker จาก snapshot รุ่นเดียวกันตลอดการรัน แม้ตัว refresh จะสลับ symlink ระหว่างนั้น ส่วน `task rnd:check` ที่รันปกติจะตรวจ checkout ก่อน หาก checkout ของ archive ไม่มี จะเทียบ commit และ blob ที่ pin ไว้กับ GitHub metadata
+
+Sources: `Taskfile.yml`, `infra/scripts/utils/_env.py`, `infra/scripts/utils/rnd_pipeline_guard.py`
+
 ### As-Is: daily diary (กระบวนการที่ทำบ่อยที่สุด)
 
 ```mermaid
@@ -87,6 +93,7 @@ repo นี้ไม่มี `specs/` หรือ `docs/UPGRADE-PLAN.md` To-Be
 | G2 | CI runner failover can switch only with `RAILWAY_TOKEN` (workflow warns and switches nothing when unset); private repos' CI runs on the Fedora local runners kept here (this repo's own CI is GitHub-hosted), Railway runner-multi stopped → owner decides whether failover to Railway stays | decide | owner | `.github/workflows/ci-runner-failover.yml`, `infra/ci-runner/README.md` (Fedora host 2026-11-10, Railway stopped); ops record: ci-hosting-policy (2026-11-10) |
 | G3 | tracker sync template, no active timer in the repo → pilot on after credential preflight | blocked | owner | `docs/superpowers/specs/2026-10-14-tracker-sync.md`, `infra/templates/tracker-sync/tracker-sync-pilot.timer`, `infra/platform/tracker-sync-pilot.json`; no change since commit `8986913` |
 | G4 | `task check` runs `test`; `test:strict` and `quality:core` are not in the Taskfile → `task test:strict` with skip = 0 and release evidence | todo | claude | `PRODUCT.md` §Measures and `README.md` describe `test:strict`; `Taskfile.yml` `check` calls `test` at `524c52d` |
+| G5 | Child guards lost static mode and R&D could mix snapshot generations → propagate static mode through `docs:check` and pin the R&D document paths | done | platform-ops-cli | `task check`, `infra/tests/platform/architecture_snapshot_root_test.py` |
 
 ## Open questions
 
