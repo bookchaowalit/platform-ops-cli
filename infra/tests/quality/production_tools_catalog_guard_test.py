@@ -137,6 +137,17 @@ class ProductionToolsPortabilityTests(unittest.TestCase):
     def test_legacy_hub_relative_tool_passes_through(self):
         self.assertIs(guard.localize_tool(self.tool, {}, []), self.tool)
 
+    def test_evidence_uses_the_current_content_production_repository(self):
+        repositories = {"content-production": {"path": "catalog-checkout"}, "book-tool": {"path": self.owner}}
+        tool = dict(self.tool, owning_repo="bookchaowalit/book-tool", evidence=["docs/plan.md"])
+        errors = []
+
+        resolved = guard.localize_tool(tool, repositories, errors)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(resolved["owning_repo"], self.owner)
+        self.assertEqual(resolved["evidence"], ["catalog-checkout/docs/plan.md"])
+
 
 if __name__ == "__main__":
     unittest.main()
