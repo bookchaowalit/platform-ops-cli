@@ -32,7 +32,7 @@ platforms=(
   "workflow|platform-workflow|Workflow|jobs, queues, schedules, retries, approvals, execution history|src/platform_workflow|implemented-in-this-repository|platform-workflow"
   "security|platform-security|Security|secret references, policy, audit, WAF controls, privacy|src/platform_security/__main__.py;src/platform_security/app.py;src/platform_security/store.py;src/platform_security/migrations.py;src/platform_security/gateway.py;src/platform_security/_edge.py|implemented-in-this-repository|platform-security"
   "observability|platform-observability|Observability|logs, metrics, traces|src/platform_observability/__init__.py;src/platform_observability/middleware.py;src/platform_observability/export.py;config/prometheus.yaml;config/shared-alerts.yaml;config/discovery-rbac.yaml|implemented-in-this-repository|none"
-  "developer|platform-developer|Developer|repository templates, CI/CD, config, feature flags|.github;infra/tasks|current-implementation-in-solo-empire|none"
+  "developer|platform-developer|Developer|workspace feature flags|src/platform_developer/__main__.py;src/platform_developer/app.py;src/platform_developer/store.py;src/platform_developer/migrations.py;src/platform_developer/gateway.py;Dockerfile|implemented-in-this-repository|platform-developer"
 )
 
 escape_sed() {
