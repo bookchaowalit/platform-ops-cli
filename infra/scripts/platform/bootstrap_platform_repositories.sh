@@ -20,7 +20,7 @@ fi
 # repository-catalog/registries/platforms.yaml (checked by
 # the platform_repository_guard tests in the registry repository).
 platforms=(
-  "api-gateway|platform-api-gateway|API Gateway|routing, request identity, rate limiting, ingress policy|infra/api/server.ts;infra/api/rate_limit.ts|current-implementation-in-solo-empire|none"
+  "api-gateway|platform-api-gateway|API Gateway|routing, request identity, rate limiting, ingress policy|src/book_api_gateway/server.py;src/book_api_gateway/edge.py;src/book_api_gateway/routes.py;src/book_api_gateway/limiter.py;src/book_api_gateway/jwt_verify.py;src/book_api_gateway/assertion.py;routes.json|implemented-in-this-repository|none"
   "identity|platform-identity|Identity|authentication, tenant, membership, RBAC, API keys|services/platform/platform_api/routes.py;src/empire_platform/jwks.py;services/platform/migrations/0001_platform_core.sql;services/platform/migrations/0003_authorization_decision_point.sql|adjacent-domain-repository|platform-identity"
   "payment|platform-payment|Payment|payment intent, checkout, billing, ledger, reconciliation|src/platform_payment|implemented-in-this-repository|platform-payment"
   "commerce|platform-commerce|Commerce|catalog, cart, pricing, order, promotion|projects/product/engineering/book-dev/github/bookchaowalit/public/book-apps/tools/commerce-product-scraper|adjacent-domain-repository|platform-commerce"
