@@ -90,7 +90,7 @@ class RndPipelineTests(unittest.TestCase):
             contract["external_evidence"][0]["commit"] = "invalid-pin"
             path = Path(directory) / "contract.yaml"
             path.write_text(yaml.safe_dump(contract), encoding="utf-8")
-            self.assertTrue(any("external evidence" in error for error in validate(path)))
+            self.assertIn("external evidence[0]: invalid repository or commit pin", validate(path))
 
     def test_external_evidence_typo_is_not_optional(self):
         entry = load_contract()["external_evidence"][0]
