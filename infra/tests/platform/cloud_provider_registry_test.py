@@ -43,6 +43,12 @@ class CloudProviderRegistryTest(unittest.TestCase):
                 "gcp",
                 "azure",
                 "aws",
+                "aiven",
+                "stripe",
+                "resend",
+                "motherduck",
+                "preset",
+                "collate",
             },
         )
         for provider in providers.values():

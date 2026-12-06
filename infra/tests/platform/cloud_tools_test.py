@@ -16,7 +16,7 @@ class CloudToolsTest(unittest.TestCase):
     def test_default_never_executes_cli(self):
         runner = Mock()
         report = build_tools_doctor(which=lambda _: "C:\\Tools\\cli.exe", process_runner=runner)
-        self.assertEqual(report["summary"]["installed"], 17)
+        self.assertEqual(report["summary"]["installed"], 19)
         runner.assert_not_called()
 
     def test_version_output_is_allowlisted_and_not_logged(self):
@@ -51,7 +51,9 @@ class CloudToolsTest(unittest.TestCase):
                 self.assertNotIn("private", json.dumps(report))
         runner = Mock(return_value=subprocess.CompletedProcess([], 0, "unknown", ""))
         report = build_tools_doctor(which=lambda _: "cli", check_versions=True, process_runner=runner)
-        self.assertTrue(all(tool["version_status"] == "unrecognized" for tool in report["tools"]))
+        self.assertTrue(all(
+            tool["version_status"] == "unrecognized" for tool in report["tools"] if tool["binary"]
+        ))
 
     def test_colored_version_with_build_suffix_is_sanitized(self):
         runner = Mock(return_value=subprocess.CompletedProcess(
