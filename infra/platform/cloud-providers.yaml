@@ -44,12 +44,19 @@ providers:
           - infra/scripts/platform/cloudflare_r2_usage.py
           - systems/cloud-platform/cloud-generalist-stack.md
       - project: solo-empire
-        uses: [workers, pages]
+        uses: [workers, queues]
+        status: integrated
+        evidence:
+          - docs/architecture/SERVICE-INVENTORY.md
+          - docs/architecture/decisions/ADR-0008-messaging-queue-and-event-broker.md
+        note: Live Workers on 2026-11-12 include jobs-worker, ai-media-worker, meta-capture, checkin-worker, uptime monitor and mcp-remote; Queues carry jobs, hooks-inbound and ai-media (ADR-0008).
+      - project: solo-empire
+        uses: [pages]
         status: documented
         evidence:
           - docs/ARCHITECTURE.md
           - systems/cloud-platform/cloud-generalist-stack.md
-        note: Runtime use is documented, but a live deployment was not verified by this registry change.
+        note: Pages is documented as the default static host, but no live Pages project is recorded in the service inventory.
 
   - id: github
     name: GitHub
@@ -127,11 +134,10 @@ providers:
           - infra/scripts/platform/vercel_billing.py
       - project: solo-empire
         uses: [hosting]
-        status: documented
+        status: integrated
         evidence:
-          - docs/ARCHITECTURE.md
-          - systems/cloud-platform/cloud-generalist-stack.md
-        note: The architecture mentions Vercel, while the cloud stack calls it an optional comparison lane; live deployment is unverified.
+          - docs/architecture/SERVICE-INVENTORY.md
+        note: Hosts the owner web (life-dashboard-web) and the frontends; 127 frontends were audited on 2026-11-12.
 
   - id: render
     name: Render
@@ -213,7 +219,13 @@ providers:
         evidence:
           - infra/scripts/platform/paas_health.py
           - infra/scripts/platform/paas_inventory.py
-        note: The repository has read-only adapters, but no deployed project using Railway is recorded.
+        note: Read-only adapters only; deployments are not driven from this registry.
+      - project: solo-empire
+        uses: [hosting, cron]
+        status: integrated
+        evidence:
+          - docs/architecture/SERVICE-INVENTORY.md
+        note: Main backend runtime; 59 Railway projects on 2026-11-12 run the cell APIs, platform services, crons and the nightly ops-backups db-backup.
 
   - id: fly-io
     name: Fly.io
@@ -252,7 +264,7 @@ providers:
         evidence:
           - infra/scripts/platform/paas_health.py
           - infra/scripts/platform/paas_inventory.py
-        note: The repository has read-only adapters, but no deployed project using Fly.io is recorded.
+        note: Account exists and is a target of operations/platform/cloud-benchmark-lab only; no long-running app is recorded (checked 2026-12-06).
 
   - id: heroku
     name: Heroku
@@ -325,16 +337,14 @@ providers:
         uses: [postgres-database]
         status: documented
         evidence:
-          - infra/.env.example
-          - infra/scripts/workflows/daily-dashboard.py
-          - mcp/MCP-REFERENCE.md
+          - docs/ARCHITECTURE.md
         note: The database connection is documented as Neon; live connectivity was not checked.
       - project: solo-empire
-        uses: [optional-data-lake-catalog]
-        status: planned
+        uses: [postgres-per-cell]
+        status: integrated
         evidence:
-          - infra/.env.example
-          - systems/cloud-platform/cloud-generalist-stack.md
+          - docs/architecture/SERVICE-INVENTORY.md
+        note: Each cell API has its own Neon database (pooler host); used by about 40 online services on 2026-11-12.
 
   - id: runpod
     name: RunPod
@@ -397,12 +407,17 @@ providers:
     paas: false
     project_usage:
       - project: solo-empire
+        uses: [x-intel-postgres]
+        status: integrated
+        evidence:
+          - docs/architecture/SERVICE-INVENTORY.md
+        note: The x-lakehouse Railway cron and the intake bots write the x_intel inbox and curated schema.
+      - project: solo-empire
         uses: [optional-baas-comparison]
         status: planned
         evidence:
-          - systems/cloud-platform/cloud-generalist-stack.md
-          - infra/.env.example
-        note: A documented access token does not establish an active project deployment.
+          - systems/cloud-platform/free-cloud-saas-catalog.md
+        note: Auth, Realtime and Storage are not used.
 
   - id: upstash
     name: Upstash
@@ -435,8 +450,9 @@ providers:
         uses: [optional-cache-rate-limit-queue]
         status: planned
         evidence:
-          - systems/cloud-platform/cloud-generalist-stack.md
-          - infra/scripts/data_lake/hosted_integrations.py
+          - systems/cloud-platform/free-cloud-saas-catalog.md
+          - docs/architecture/SERVICE-INVENTORY.md
+        note: Only optional rate counters in ai-chat-playground-web and an optional media-worker state backend; Cloudflare Queues was chosen over QStash (ADR-0008).
 
   - id: infisical
     name: Infisical
@@ -498,11 +514,11 @@ providers:
     paas: false
     project_usage:
       - project: solo-empire
-        uses: [optional-error-observability]
-        status: planned
+        uses: [error-observability]
+        status: integrated
         evidence:
-          - systems/cloud-platform/cloud-generalist-stack.md
-          - infra/.env.example
+          - docs/architecture/SERVICE-INVENTORY.md
+        note: Almost every online backend reports to Sentry (2026-11-12 inventory).
 
   - id: posthog
     name: PostHog
@@ -532,11 +548,12 @@ providers:
     paas: false
     project_usage:
       - project: solo-empire
-        uses: [optional-product-analytics]
-        status: planned
+        uses: [product-analytics]
+        status: integrated
         evidence:
-          - systems/cloud-platform/cloud-generalist-stack.md
-          - infra/.env.example
+          - docs/architecture/decisions/ADR-0005-product-analytics-standard.md
+          - docs/architecture/SERVICE-INVENTORY.md
+        note: Product analytics standard (ADR-0005); productivity-tracking-web sends to PostHog EU.
 
   - id: gcp
     name: Google Cloud
@@ -570,8 +587,8 @@ providers:
         uses: [cli-session, oauth-client-setup]
         status: planned
         evidence:
-          - infra/platform/cloud-providers.yaml
-        note: Health only proves a local gcloud login; OAuth consent and client IDs are still created in the Cloud Console.
+          - systems/ai-data/hosted-data-integrations.md
+        note: Billing account closed in July 2026 when credits ended; no running resources known. BigQuery stays a planned comparison lab.
 
   - id: azure
     name: Microsoft Azure
@@ -605,8 +622,8 @@ providers:
         uses: [cli-session, entra-app-registration]
         status: planned
         evidence:
-          - infra/platform/cloud-providers.yaml
-        note: Health only proves a local az login; no Azure resources are verified by this registry entry.
+          - systems/cloud-platform/free-cloud-saas-catalog.md
+        note: No personal Azure resources; Azure appears only in freelance client work.
 
   - id: aws
     name: Amazon Web Services
@@ -640,5 +657,5 @@ providers:
         uses: [cli-session]
         status: planned
         evidence:
-          - infra/platform/cloud-providers.yaml
-        note: Health only proves a local AWS CLI credential; prefer IAM Identity Center over root credentials.
+          - systems/cloud-platform/free-cloud-saas-catalog.md
+        note: No resources in use; last billing statement mail was August 2025 and an SES production-access case from October 2025 may tie the account to client work. Not logged in to verify (2026-12-06).

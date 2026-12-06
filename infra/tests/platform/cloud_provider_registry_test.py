@@ -64,7 +64,10 @@ class CloudProviderRegistryTest(unittest.TestCase):
         runpod = providers["runpod"]["project_usage"][0]
         self.assertEqual(railway["status"], "adapter_only")
         self.assertEqual(runpod["status"], "control_only")
-        self.assertIn("no deployed project", railway["note"])
+        self.assertIn("not driven from this registry", railway["note"])
+        railway_hosting = providers["railway"]["project_usage"][1]
+        self.assertEqual(railway_hosting["status"], "integrated")
+        self.assertIn("docs/architecture/SERVICE-INVENTORY.md", railway_hosting["evidence"])
 
     def test_validator_rejects_duplicate_ids_and_direct_write_policy(self):
         registry = cloud_providers.load_registry()
