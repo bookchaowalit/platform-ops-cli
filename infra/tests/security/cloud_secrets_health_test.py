@@ -15,7 +15,7 @@ class CloudSecretsHealthTest(unittest.TestCase):
     def test_offline_checks_all_providers_without_probing(self):
         probe = Mock()
         report = cloud_secrets_health(offline=True, probe=probe)
-        self.assertEqual(len(report["providers"]), 17)
+        self.assertEqual(len(report["providers"]), 23)
         self.assertTrue(all(item["presence"] == "not_checked" for p in report["providers"] for item in p["secrets"]))
         probe.assert_not_called()
 
