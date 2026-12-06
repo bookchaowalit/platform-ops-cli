@@ -26,7 +26,7 @@ class PaaSControlPlaneTest(unittest.TestCase):
             {provider["id"] for provider in registry["providers"] if provider["paas"]},
             {"vercel", "render", "railway", "fly-io", "heroku"},
         )
-        self.assertEqual(len(registry["providers"]), 17)
+        self.assertEqual(len(registry["providers"]), 23)
         self.assertFalse(registry["deployment_enabled"])
         self.assertFalse(registry["write_actions_enabled"])
         self.assertEqual(registry["write_entrypoint"], "paas:action:propose")

@@ -659,3 +659,196 @@ providers:
         evidence:
           - systems/cloud-platform/free-cloud-saas-catalog.md
         note: No resources in use; last billing statement mail was August 2025 and an SES production-access case from October 2025 may tie the account to client work. Not logged in to verify (2026-12-06).
+
+  - id: aiven
+    name: Aiven for Apache Kafka
+    icon: "≋"
+    category: event-streaming
+    dashboard_url: https://console.aiven.io
+    api_docs: https://aiven.io/docs/tools/api
+    cli_binary: avn
+    cli_version_command: [avn, --version]
+    cli_install:
+      command: pip install aiven-client
+      url: https://aiven.io/docs/tools/cli
+    auth:
+      env: []
+      secret_manager: null
+      cli_session:
+        check_command: [avn, user, info]
+        token_command: null
+    optional_env: [STREAM_KAFKA_BOOTSTRAP, STREAM_KAFKA_SASL_MECHANISM, KAFKA_CLUSTER_ID]
+    capabilities:
+      health: false
+      inventory: false
+      usage: false
+      billing: false
+    adapter_status: planned
+    write_policy: proposal_only
+    paas: false
+    project_usage:
+      - project: solo-empire
+        uses: [event-broker]
+        status: integrated
+        evidence:
+          - docs/architecture/decisions/ADR-0008-messaging-queue-and-event-broker.md
+          - docs/architecture/SERVICE-INVENTORY.md
+        note: Free-tier Kafka carries platform, finance, commerce and data.ingest event topics from service outboxes (GitHub Actions relays); per-client SASL users live in Infisical /aiven.
+
+  - id: stripe
+    name: Stripe
+    icon: "＄"
+    category: payments
+    dashboard_url: https://dashboard.stripe.com
+    api_docs: https://docs.stripe.com/api
+    cli_binary: stripe
+    cli_version_command: [stripe, --version]
+    cli_install:
+      url: https://docs.stripe.com/stripe-cli
+    auth:
+      env: [STRIPE_SECRET_KEY]
+      secret_manager:
+        path: /stripe
+        names: [STRIPE_SECRET_KEY]
+      cli_session: null
+    optional_env: [STRIPE_READONLY_KEY, STRIPE_WEBHOOK_SECRET]
+    capabilities:
+      health: false
+      inventory: false
+      usage: false
+      billing: false
+    adapter_status: planned
+    write_policy: proposal_only
+    paas: false
+    project_usage:
+      - project: solo-empire
+        uses: [payments, webhooks]
+        status: integrated
+        evidence:
+          - docs/architecture/SERVICE-INVENTORY.md
+          - docs/architecture/decisions/ADR-0015-platform-gaps-build-or-defer-with-triggers.md
+        note: platform-payment takes Stripe payments and webhooks; platform-webhooks-worker (staged) queues Stripe events keyed by event id.
+
+  - id: resend
+    name: Resend
+    icon: "✉"
+    category: email
+    dashboard_url: https://resend.com/overview
+    api_docs: https://resend.com/docs/api-reference/introduction
+    cli_binary: null
+    cli_version_command: null
+    cli_install: null
+    auth:
+      env: [RESEND_API_KEY]
+      secret_manager:
+        path: /resend
+        names: [RESEND_API_KEY]
+      cli_session: null
+    optional_env: [RESEND_FROM, RESEND_AUDIENCE_ID, RESEND_WEBHOOK_SECRET]
+    capabilities:
+      health: false
+      inventory: false
+      usage: false
+      billing: false
+    adapter_status: planned
+    write_policy: proposal_only
+    paas: false
+    project_usage:
+      - project: solo-empire
+        uses: [transactional-email, audience]
+        status: integrated
+        evidence:
+          - docs/architecture/SERVICE-INVENTORY.md
+        note: portfolio-site-web calls the Resend API directly; platform-communication sends mail and receives Resend webhooks.
+
+  - id: motherduck
+    name: MotherDuck
+    icon: "◖"
+    category: analytics-warehouse
+    dashboard_url: https://app.motherduck.com
+    api_docs: https://motherduck.com/docs/
+    cli_binary: null
+    cli_version_command: null
+    cli_install: null
+    auth:
+      env: [MOTHERDUCK_TOKEN]
+      secret_manager:
+        path: /motherduck
+        names: [MOTHERDUCK_TOKEN, MOTHERDUCK_READER_TOKEN]
+      cli_session: null
+    optional_env: [MOTHERDUCK_READER_TOKEN, MOTHERDUCK_PG_HOST]
+    capabilities:
+      health: false
+      inventory: false
+      usage: false
+      billing: false
+    adapter_status: planned
+    write_policy: proposal_only
+    paas: false
+    project_usage:
+      - project: solo-empire
+        uses: [gold-warehouse]
+        status: documented
+        evidence:
+          - docs/architecture/decisions/ADR-0016-managed-analytics-stack-on-free-tiers.md
+        note: ADR-0016 rollout P2; data-lake-pipelines loads jobs Gold into MotherDuck (loader token) and a reader token serves Preset and Collate.
+
+  - id: preset
+    name: Preset
+    icon: "▦"
+    category: bi-dashboards
+    dashboard_url: https://manage.app.preset.io
+    api_docs: https://api-docs.preset.io/
+    cli_binary: null
+    cli_version_command: null
+    cli_install: null
+    auth:
+      env: []
+      secret_manager: null
+      cli_session: null
+    optional_env: []
+    capabilities:
+      health: false
+      inventory: false
+      usage: false
+      billing: false
+    adapter_status: planned
+    write_policy: proposal_only
+    paas: false
+    project_usage:
+      - project: solo-empire
+        uses: [bi-dashboards]
+        status: documented
+        evidence:
+          - docs/architecture/decisions/ADR-0016-managed-analytics-stack-on-free-tiers.md
+        note: ADR-0016 rollout P3; jobs dashboard on MotherDuck with parity checks in data-lake-pipelines. Owner login is in Infisical /preset.
+
+  - id: collate
+    name: Collate
+    icon: "⌘"
+    category: data-catalog
+    dashboard_url: https://www.getcollate.io
+    api_docs: https://docs.getcollate.io/
+    cli_binary: null
+    cli_version_command: null
+    cli_install: null
+    auth:
+      env: []
+      secret_manager: null
+      cli_session: null
+    optional_env: []
+    capabilities:
+      health: false
+      inventory: false
+      usage: false
+      billing: false
+    adapter_status: planned
+    write_policy: proposal_only
+    paas: false
+    project_usage:
+      - project: solo-empire
+        uses: [data-catalog]
+        status: documented
+        evidence:
+          - docs/architecture/decisions/ADR-0016-managed-analytics-stack-on-free-tiers.md
+        note: ADR-0016 rollout P4 is a connector test; Collate is adopted only if it passes, otherwise P4 closes as not adopted. Login is in Infisical /collate.
