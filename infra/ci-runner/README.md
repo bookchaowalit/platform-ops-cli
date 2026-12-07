@@ -209,6 +209,13 @@ Checked as root in a throwaway container: Chromium 149 rendered a Thai page and 
 the previous image failed with `libnspr4.so: cannot open shared object file`. The image grew from
 4.5 to 5.0 GB. When the checker moves to another Playwright version, raise `PLAYWRIGHT_VERSION`.
 
+On 2026-12-07 `bookchaowalit/content-photo-editor-web` (private; every CI run since 2026-11-30 was
+queued until cancelled because no runner served it) joined `local/runners.txt` (owner approval
+2026-12-07): runners `local-content-photo-editor-web` and `local2-content-photo-editor-web`. It has
+no image job, so no `docker-` runner. The owner is its only collaborator. Thirty-one of the
+thirty-two slots are now used: the next runner needs more slots (`ARG RUNNER_SLOTS`). Not in
+Railway `RUNNERS` either (same reason as content-photo-api above).
+
 Org-scoped
 registration tokens need `admin:org`: the local `gh` token lacks it, the Infisical `/github` PAT has it.
 Other organizations with private repositories (`bookchaowalit-freelance` client work, the `*-hub`
