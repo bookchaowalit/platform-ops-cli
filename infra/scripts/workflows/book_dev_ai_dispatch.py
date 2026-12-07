@@ -15,6 +15,7 @@ Usage:
     python3 book_dev_ai_dispatch.py --providers grok --mode plan --max-turns 4
     python3 book_dev_ai_dispatch.py --providers claude --mode plan
     python3 book_dev_ai_dispatch.py --providers claude --reviewer codex
+    python3 book_dev_ai_dispatch.py --providers claude --reviewer codex --goal --max-turns 80
     python3 book_dev_ai_dispatch.py --providers codex --reviewer codex \
         --builder-model gpt-6-luna --reviewer-model gpt-6.1-sol
 """
@@ -121,6 +122,15 @@ MAX_SUBTASKS = 6
 SUBTASK_ID_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,19}")
 REVIEWER_MODEL_ENV = "BOOK_DEV_REVIEWER_MODEL"
 MAX_FIX_ROUNDS = 2
+# Goal mode (--goal): each Claude build runs `/goal <condition>` in print mode, so Claude Code keeps
+# working until its evaluator judges the condition met instead of stopping after one answer. Claude
+# Code caps a goal condition at 4000 characters, so the full brief goes in as an appended system
+# prompt. --max-turns, the run timeout and --goal-budget-usd still bound every run, and the review
+# rounds above still gate the result. `codex exec` reads /goal as plain text (a TUI-only command).
+GOAL_BUILDERS = {"claude"}
+GOAL_CONDITION_LIMIT = 4000
+DEFAULT_GOAL_BUDGET_USD = 10.0
+MAX_GOAL_BUDGET_USD = 100.0
 PLAN_ATTEMPTS = 2  # the split plan, plus one retry when it is thin
 # CLI runs in one build-review flow at most: builds and reviews for the first round, each fix round
 # and the escalated round, plus the escalation fix plan.
@@ -379,6 +389,18 @@ Return a compact report with:
 """
 
 
+def goal_condition(branch: str) -> str:
+    """The `/goal` line of a goal-mode build; the brief itself is the appended system prompt."""
+    condition = (
+        "The Book Dev ticket in your system prompt is done: every item under its task details and "
+        "acceptance is met, every blocking finding in a fix-round section (if there is one) is fixed, "
+        "the verification commands it names pass in this worktree, and the change is committed on "
+        f"branch `{branch}`. Its hard stop rules still apply: when one blocks you, stop and report why "
+        "instead of working around it. Never push, deploy or open a pull request."
+    )
+    return "/goal " + condition[:GOAL_CONDITION_LIMIT]
+
+
 def write_prompt_file(prompt: str, dispatch_dir: Path, name: str = "prompt.md") -> Path:
     dispatch_dir.mkdir(parents=True, exist_ok=True)
     path = dispatch_dir / name
@@ -408,6 +430,8 @@ def build_provider_command(
     model: str | None = None,
     effort: str | None = None,
     output_schema: Path | None = None,
+    system_prompt_file: Path | None = None,
+    budget_usd: float | None = None,
 ) -> list[str]:
     model_flag = ["-m", model] if model else []
     if provider == "grok":
@@ -502,6 +526,9 @@ def build_provider_command(
             guard_settings(guard),
             "--max-turns",
             str(max_turns),
+            # Goal mode: the brief rides in the system prompt and the run has a dollar ceiling.
+            *(["--append-system-prompt-file", str(system_prompt_file)] if system_prompt_file else []),
+            *(["--max-budget-usd", f"{budget_usd:g}"] if budget_usd else []),
             # With a schema, print mode returns JSON whose .structured_output follows it (claude -p --json-schema).
             *(["--output-format", "json", "--json-schema", output_schema.read_text(encoding="utf-8")]
               if output_schema else ["--output-format", "text"]),
@@ -703,7 +730,10 @@ def run_provider(
     model: str | None = None,
     effort: str | None = None,
     output_schema: Path | None = None,
+    goal: str | None = None,
+    budget_usd: float | None = None,
 ) -> dict[str, Any]:
+    """goal (Claude only) sends that `/goal` line on stdin and the prompt file as the system prompt."""
     name = label or provider
     log_path = dispatch_dir / f"{name}.log"
     last_message_path = dispatch_dir / f"{name}.last-message.md"
@@ -716,6 +746,10 @@ def run_provider(
         "last_message": _path_label(last_message_path),
         "error": None,
     }
+    if goal and provider not in GOAL_BUILDERS:
+        result["status"] = "unavailable"
+        result["error"] = f"goal mode supports only {', '.join(sorted(GOAL_BUILDERS))}"
+        return result
 
     try:
         command = build_provider_command(
@@ -731,6 +765,8 @@ def run_provider(
             model=model,
             effort=effort if provider == "codex" else None,
             output_schema=output_schema if provider in {"codex", "claude"} else None,
+            system_prompt_file=prompt_file if goal else None,
+            budget_usd=budget_usd if goal else None,
         )
     except RuntimeError as exc:
         result["status"] = "unavailable"
@@ -741,12 +777,12 @@ def run_provider(
     if dry_run:
         result["status"] = "dry_run"
         log_path.write_text(
-            "DRY RUN\n" + " ".join(command) + "\n",
+            "DRY RUN\n" + " ".join(command) + "\n" + (f"STDIN: {goal}\n" if goal else ""),
             encoding="utf-8",
         )
         return result
 
-    stdin_data = prompt if provider in {"codex", "claude"} else None
+    stdin_data = goal or (prompt if provider in {"codex", "claude"} else None)
     try:
         completed = _run_process(
             command, input=stdin_data, cwd=str(cwd), env=provider_env(provider, guard), timeout=timeout_sec,
@@ -769,6 +805,7 @@ def run_provider(
     log_path.write_text(
         "COMMAND:\n"
         + " ".join(command)
+        + (f"\n\nGOAL:\n{goal}" if goal else "")
         + f"\n\nEXIT: {completed.returncode}\n\nSTDOUT:\n{completed.stdout}\n\nSTDERR:\n{completed.stderr}\n",
         encoding="utf-8",
     )
@@ -1680,6 +1717,8 @@ def build_review(
     start_head: str | None = None,
     base_override: str | None = None,
     pr_note: str = "",
+    goal: bool = False,
+    goal_budget_usd: float | None = None,
 ) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
     """Builder commits in a worktree, reviewer gates it, a passing branch becomes a PR.
 
@@ -1710,6 +1749,7 @@ def build_review(
         "base": base,
         "worktree": _path_label(worktree),
         "max_fix_rounds": MAX_FIX_ROUNDS,
+        "goal": {"budget_usd": goal_budget_usd} if goal else None,
         "reviews": [],
         "pull_request": None,
     }
@@ -1725,6 +1765,7 @@ def build_review(
     task = ((ticket.get("selected") or {}).get("task") or {})
     title = _clean(task.get("title"), 120) or branch
     common: dict[str, Any] = dict(max_turns=max_turns, timeout_sec=timeout_sec, dispatch_dir=dispatch_dir)
+    goal_run: dict[str, Any] = dict(goal=goal_condition(branch), budget_usd=goal_budget_usd) if goal else {}
     results: list[dict[str, Any]] = []
 
     if dry_run:
@@ -1736,6 +1777,7 @@ def build_review(
                 provider, prompt=prompt, prompt_file=prompt_file, mode=mode, dry_run=True,
                 cwd=repo_dir, label=label, isolated_review=mode == "plan",
                 guard="branch" if mode == "implement" else "release", model=model, effort=effort, **common,
+                **(goal_run if mode == "implement" else {}),
             ))
         statuses = {item["status"] for item in results}
         return ("dry_run" if statuses == {"dry_run"} else "unavailable"), results, flow
@@ -1807,6 +1849,7 @@ def build_review(
         result = run_provider(
             builder, prompt=text, prompt_file=round_file, mode="implement", dry_run=False,
             cwd=worktree, label=label, guard="branch", model=builder_model, effort=builder_effort, **common,
+            **goal_run,
         )
         results.append(result)
         if not pointer_intact():
@@ -2234,6 +2277,8 @@ def dispatch(
     open_pr: bool = True,
     plan: bool = True,
     base_override: str | None = None,
+    goal: bool = False,
+    goal_budget_usd: float = DEFAULT_GOAL_BUDGET_USD,
 ) -> dict[str, Any]:
     if mode not in MODES:
         raise ValueError(f"mode must be one of {sorted(MODES)}")
@@ -2243,6 +2288,13 @@ def dispatch(
         raise ValueError("timeout_sec must be between 30 and 7200")
 
     selected_providers = providers or list(DEFAULT_PROVIDERS)
+    if goal:
+        if not reviewer:
+            raise ValueError("goal mode needs the build-review flow (--reviewer)")
+        if selected_providers[0] not in GOAL_BUILDERS or len(selected_providers) != 1:
+            raise ValueError("goal mode supports only the claude builder (codex exec has no /goal)")
+        if not 0 < goal_budget_usd <= MAX_GOAL_BUDGET_USD:
+            raise ValueError(f"goal_budget_usd must be above 0 and at most {MAX_GOAL_BUDGET_USD:g}")
     if reviewer:
         if reviewer not in SUPPORTED_REVIEWERS:
             raise ValueError(f"unsupported reviewer: {reviewer}")
@@ -2285,7 +2337,9 @@ def dispatch(
         planner = (os.environ.get(PLANNER_ENV) or "claude").strip().lower()
         if planner not in {"claude", "none"}:
             raise ValueError(f"{PLANNER_ENV} must be claude or none")
-        plan_jobs = planner == "claude" and plan and selected_providers[0] in DISPATCHER_COMMITS and not dry_run
+        # The planner path has no goal mode; goal mode already requires the Claude builder, which it never takes.
+        plan_jobs = (planner == "claude" and plan and selected_providers[0] in DISPATCHER_COMMITS and not dry_run
+                     and not goal)
         if plan_jobs:
             overall, results, flow = planned_build(
                 ticket=ticket, ticket_path=ticket_path, dispatch_dir=dispatch_dir, stamp=stamp,
@@ -2294,7 +2348,8 @@ def dispatch(
         else:
             overall, results, flow = build_review(
                 ticket=ticket, dispatch_dir=dispatch_dir, stamp=stamp, dry_run=dry_run, open_pr=open_pr,
-                base_override=base_override, **options,
+                base_override=base_override, goal=goal, goal_budget_usd=goal_budget_usd if goal else None,
+                **options,
             )
         return _finish_report(
             ticket_path, ticket, dispatch_dir, mode=mode, providers=selected_providers,
@@ -2428,6 +2483,17 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base", help=argparse.SUPPRESS)  # subtask child: the parent's base commit
     parser.add_argument("--branch-only", action="store_true", help=argparse.SUPPRESS)  # subtask child: no PR
     parser.add_argument("--no-plan", action="store_true", help="skip the Claude planner for this run")
+    parser.add_argument(
+        "--goal",
+        action="store_true",
+        help="Claude builder runs /goal: keeps working until the ticket is done (raise --max-turns too)",
+    )
+    parser.add_argument(
+        "--goal-budget-usd",
+        type=float,
+        default=DEFAULT_GOAL_BUDGET_USD,
+        help=f"Dollar ceiling per goal-mode Claude run (default {DEFAULT_GOAL_BUDGET_USD:g})",
+    )
     parser.add_argument("--max-turns", type=int, default=24)
     parser.add_argument("--timeout-sec", type=int, default=1800)
     parser.add_argument("--dry-run", action="store_true")
@@ -2470,6 +2536,8 @@ def main() -> int:
             base_override=args.base,
             open_pr=not args.branch_only,
             plan=not args.no_plan,
+            goal=args.goal,
+            goal_budget_usd=args.goal_budget_usd,
         )
     except (OSError, ValueError, json.JSONDecodeError, RuntimeError) as exc:
         payload = {"contract": CONTRACT, "status": "error", "error": str(exc)}
