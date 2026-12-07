@@ -212,9 +212,14 @@ the previous image failed with `libnspr4.so: cannot open shared object file`. Th
 On 2026-12-07 `bookchaowalit/content-photo-editor-web` (private; every CI run since 2026-11-30 was
 queued until cancelled because no runner served it) joined `local/runners.txt` (owner approval
 2026-12-07): runners `local-content-photo-editor-web` and `local2-content-photo-editor-web`. It has
-no image job, so no `docker-` runner. The owner is its only collaborator. Thirty-one of the
-thirty-two slots are now used: the next runner needs more slots (`ARG RUNNER_SLOTS`). Not in
+no image job, so no `docker-` runner. The owner is its only collaborator. All thirty-two
+slots were then used. Not in
 Railway `RUNNERS` either (same reason as content-photo-api above).
+
+On 2026-12-07 the image went to forty-eight slots (`ARG RUNNER_SLOTS`): thirty-two of
+forty-eight are used, so sixteen runners can join `local/runners.txt` before the next raise. Slots
+are hard links in one layer, so the image size and idle memory do not change. The same rebuild moved
+the `docker-` runners (`run-docker.sh up`) to the image with Chromium's libraries.
 
 Org-scoped
 registration tokens need `admin:org`: the local `gh` token lacks it, the Infisical `/github` PAT has it.
