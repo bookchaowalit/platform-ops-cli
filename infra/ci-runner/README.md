@@ -201,6 +201,14 @@ the trust model above. Thirty of the thirty-two slots are now used. It is **not*
 `RUNNERS`: runner-multi is stopped, and a registration token expires in an hour, so the fallback can
 only take it on its next redeploy. Until then this repository has no fallback if Fedora is down.
 
+On 2026-12-07 the image gained Chromium's system libraries and fonts (Dockerfile,
+`playwright install-deps chromium` pinned to the design-floor checker's Playwright 1.61.0), so the
+design floor check (`platform-ci-workflows` `design-floor.yml`, G3) runs on these runners with
+`install-browser-deps: false`. The job still downloads the browser build its Playwright expects.
+Checked as root in a throwaway container: Chromium 149 rendered a Thai page and took a screenshot;
+the previous image failed with `libnspr4.so: cannot open shared object file`. The image grew from
+4.5 to 5.0 GB. When the checker moves to another Playwright version, raise `PLAYWRIGHT_VERSION`.
+
 Org-scoped
 registration tokens need `admin:org`: the local `gh` token lacks it, the Infisical `/github` PAT has it.
 Other organizations with private repositories (`bookchaowalit-freelance` client work, the `*-hub`

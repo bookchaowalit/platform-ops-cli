@@ -23,6 +23,18 @@ RUN sed -i "s/^#\?listen_addresses.*/listen_addresses = '127.0.0.1'/" /etc/postg
  && printf 'local all all trust\nhost all all 127.0.0.1/32 trust\nhost all all ::1/128 trust\n' \
       > /etc/postgresql/17/main/pg_hba.conf
 
+# Chromium's system libraries and fonts for the design floor check (platform-ci-workflows
+# design-floor.yml with install-browser-deps: false; G3), baked in so no job installs them with
+# apt: Playwright's own list for this OS, pinned to the checker's Playwright
+# (platform-ops-cli architecture/design-floor/package-lock.json). npm is only needed for this step.
+# The browser itself is not baked in: the job downloads the build its Playwright expects.
+ARG PLAYWRIGHT_VERSION=1.61.0
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends npm \
+ && cd /tmp && npx -y "playwright@${PLAYWRIGHT_VERSION}" install-deps chromium \
+ && apt-get purge -y npm && apt-get autoremove -y --purge \
+ && rm -rf /var/lib/apt/lists/* /root/.npm /tmp/*
+
 COPY start-postgres.sh /usr/local/bin/start-postgres
 RUN chmod +x /usr/local/bin/start-postgres
 
