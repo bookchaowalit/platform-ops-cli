@@ -13,3 +13,4 @@ org-mobile=https://github.com/bookchaowalit-mobile
 org-backend=https://github.com/bookchaowalit-backend
 org-agency=https://github.com/bookchaowalit-agency
 org-website=https://github.com/bookchaowalit-website
+content-photo-api=https://github.com/bookchaowalit/content-photo-api

@@ -193,6 +193,14 @@ with a fresh `RUNNER_TOKEN` and remove its entry from `RUNNERS`. Only `sales-crm
 `start-postgres`; the shared PostgreSQL would need one database per repository before a second
 repository starts using it.
 
+On 2026-12-07 `bookchaowalit/content-photo-api` (private; its CI had stayed queued since
+2026-11-29 because no runner served it) joined `local/runners.txt` and `local/runners-docker.txt`
+(owner approval 2026-12-07): runners `local-content-photo-api`, `local2-content-photo-api` and
+`docker-content-photo-api` (its `image-scan.yml` job). The owner is its only collaborator, so it fits
+the trust model above. Thirty of the thirty-two slots are now used. It is **not** in Railway
+`RUNNERS`: runner-multi is stopped, and a registration token expires in an hour, so the fallback can
+only take it on its next redeploy. Until then this repository has no fallback if Fedora is down.
+
 Org-scoped
 registration tokens need `admin:org`: the local `gh` token lacks it, the Infisical `/github` PAT has it.
 Other organizations with private repositories (`bookchaowalit-freelance` client work, the `*-hub`

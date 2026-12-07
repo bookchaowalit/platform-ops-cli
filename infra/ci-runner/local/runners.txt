@@ -32,3 +32,4 @@ bookchaowalit-empire=https://github.com/bookchaowalit/bookchaowalit-empire
 ai-stack=https://github.com/bookchaowalit/ai-stack
 finance-suite-web=https://github.com/bookchaowalit/finance-suite-web
 game-live-race=https://github.com/bookchaowalit/game-live-race
+content-photo-api=https://github.com/bookchaowalit/content-photo-api
