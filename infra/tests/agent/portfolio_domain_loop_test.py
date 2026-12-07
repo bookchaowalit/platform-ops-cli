@@ -24,9 +24,46 @@ from portfolio_domain_loop import (  # noqa: E402
     recommend_tools,
     task_matches_profile,
 )
+from workspace_paths import REGISTRY_PATH as WORKSPACE_REGISTRY_PATH  # noqa: E402
+
+
+def registry_independent_checks() -> None:
+    """Checks that need only the workflow registry, not knowledge-base workspaces."""
+    registry = load_workflow_registry()
+    assert registry["capability_packs"]
+    assert registry["group_defaults"]
+    assert list_domains(registry) == []
+
+    profile = {"task_projects": ["book-ai"], "task_project_prefixes": [], "title_prefixes": ["[Book AI]"]}
+    assert task_matches_profile({"title": "unrelated", "project": "book-ai"}, profile)
+    assert task_matches_profile({"title": "[Book AI] experiment", "project": None}, profile)
+    assert not task_matches_profile({"title": "unrelated", "project": "book-sales"}, profile)
+
+    packs = ["research", "analytics", "knowledge"]
+    portfolio = build_all_report(
+        [
+            {
+                "domain": {"slug": "book-ai", "name": "AI/ML", "group": "rnd", "workspace": "projects/product/rnd/book-ai", "capability_packs": packs, "workflow_id": "w"},
+                "workspace": {"state": "clean"},
+                "summary": {"candidate_count": 1, "tool_recommendation_count": 3, "blocked_task_count": 0},
+            }
+        ]
+    )
+    assert portfolio["contract"] == "solo-empire.book-dev-domain-loop.v2-all"
+    assert portfolio["summary"]["domain_count"] == 1
+    assert portfolio["domains"][0]["capability_packs"] == packs
+    assert portfolio["policy"]["external_saas_provisioning"] is False
 
 
 def main() -> int:
+    if not WORKSPACE_REGISTRY_PATH.is_file():
+        registry_independent_checks()
+        print(
+            "SKIP: registry-dependent portfolio domain checks skipped; knowledge-base workspace "
+            f"registry not found at {WORKSPACE_REGISTRY_PATH} (registry-independent checks passed)"
+        )
+        return 0
+
     registry = load_workflow_registry()
     domains = list_domains(registry)
     assert len(domains) >= 40
