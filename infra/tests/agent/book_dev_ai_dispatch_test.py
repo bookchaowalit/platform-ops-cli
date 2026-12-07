@@ -764,6 +764,71 @@ def build_review_tests(tmp: Path) -> None:
     assert not Path(report["flow"]["worktree"]).exists()
 
 
+def goal_tests(tmp: Path) -> None:
+    """Goal mode: the Claude builder gets `/goal` on stdin, the brief as system prompt and a dollar cap."""
+    from book_dev_ai_dispatch import GOAL_CONDITION_LIMIT, goal_condition
+
+    ticket_path = sample_ticket(tmp)
+    common = dict(ticket_path=ticket_path, providers=["claude"], mode="implement", write_ticket=False, reviewer="codex")
+    for bad in (dict(reviewer=None), dict(providers=["codex"], builder_model="a", reviewer_model="b"),
+                dict(goal_budget_usd=0), dict(goal_budget_usd=1000)):
+        try:
+            dispatch(**{**common, **bad}, goal=True)
+            raise AssertionError(f"expected rejection: {bad}")
+        except ValueError:
+            pass
+
+    line = goal_condition("ai/2135-x")
+    assert line.startswith("/goal ") and "ai/2135-x" in line and len(line) <= GOAL_CONDITION_LIMIT + len("/goal ")
+
+    with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+        "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+    ), mock.patch("book_dev_ai_dispatch._now_stamp", return_value="20261208T000000Z"):
+        report = dispatch(**common, dry_run=True, goal=True, goal_budget_usd=7.5)
+    assert report["status"] == "dry_run", report
+    assert report["flow"]["goal"] == {"budget_usd": 7.5}
+    build_cmd, review_cmd = (item["command"] for item in report["results"])
+    prompt_file = Path(build_cmd[build_cmd.index("--append-system-prompt-file") + 1])
+    assert prompt_file.name == "prompt.md" and "Hard stop rules" in prompt_file.read_text(encoding="utf-8")
+    assert build_cmd[build_cmd.index("--max-budget-usd") + 1] == "7.5"
+    assert "--append-system-prompt-file" not in review_cmd and "--max-budget-usd" not in review_cmd
+    dry_log = Path(report["outputs"]["dir"]) / "claude-build.log" if "dir" in report["outputs"] else None
+    if dry_log is not None and dry_log.exists():
+        assert "STDIN: /goal " in dry_log.read_text(encoding="utf-8")
+
+    # Without --goal nothing changes.
+    with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+        "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+    ), mock.patch("book_dev_ai_dispatch._now_stamp", return_value="20261208T000001Z"):
+        plain = dispatch(**common, dry_run=True)
+    assert plain["flow"]["goal"] is None
+    assert "--append-system-prompt-file" not in plain["results"][0]["command"]
+
+    # A real run sends the /goal line, not the brief, on stdin; codex refuses goal mode.
+    dispatch_dir = tmp / "goal-run"
+    dispatch_dir.mkdir()
+    brief = tmp / "brief.md"
+    brief.write_text("the brief", encoding="utf-8")
+    seen: dict[str, object] = {}
+
+    def fake_run(command, *, input=None, **_kwargs):
+        seen["command"], seen["input"] = command, input
+        return subprocess.CompletedProcess(command, 0, "done", "")
+
+    with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+        "book_dev_ai_dispatch._run_process", side_effect=fake_run
+    ):
+        result = run_provider("claude", prompt="the brief", prompt_file=brief, mode="implement", max_turns=80,
+                              timeout_sec=60, dry_run=False, dispatch_dir=dispatch_dir, cwd=tmp, guard="branch",
+                              goal=line, budget_usd=3.0)
+    assert result["status"] == "dispatched", result
+    assert seen["input"] == line
+    assert seen["command"][seen["command"].index("--append-system-prompt-file") + 1] == str(brief)
+    refused = run_provider("codex", prompt="x", prompt_file=brief, mode="implement", max_turns=3, timeout_sec=60,
+                           dry_run=False, dispatch_dir=dispatch_dir, cwd=tmp, goal=line)
+    assert refused["status"] == "unavailable" and "goal mode" in refused["error"], refused
+
+
 def planner_tests(tmp: Path) -> None:
     from book_dev_ai_dispatch import integrate, parse_plan, subtask_ticket, validate_plan
 
@@ -1483,6 +1548,8 @@ def main() -> int:
         build_review_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         description_tests(Path(temp_dir))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        goal_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         planner_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
