@@ -1694,6 +1694,10 @@ def relative_ticket_tests(tmp: Path) -> None:
                         assert Path(value).is_absolute(), (flow, item["provider"], value)
                     if add_dirs:  # the ticket and skill folders themselves, not same-named folders in the worktree
                         assert {tmp.resolve(), skill_dir.resolve()} <= {Path(v).resolve() for v in add_dirs}, add_dirs
+                    for prompt_file in (tmp / "dispatch").rglob("*prompt.md"):  # the skill path Claude is told to read
+                        text = prompt_file.read_text(encoding="utf-8")
+                        if "SKILL.md" in text:
+                            assert f"Read {skill_dir.resolve() / 'SKILL.md'} first." in text, prompt_file
                     for flag in ("--append-system-prompt-file", "--output-last-message", "-o", "--output-schema"):
                         if flag in command:
                             assert Path(command[command.index(flag) + 1]).is_absolute(), (flag, command)

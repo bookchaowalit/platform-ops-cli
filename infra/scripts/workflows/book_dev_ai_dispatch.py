@@ -367,7 +367,7 @@ def build_prompt(
 
 Hard stop rules (non-negotiable):
 - Work on exactly one candidate from the execution ticket.
-- Read {SKILL_FILE} first.
+- Read {SKILL_FILE.absolute()} first.
 - Read {markdown}.
 - Stay inside the selected nested repository only.
 - Preserve unrelated dirty work. Never git reset/clean.
@@ -769,7 +769,7 @@ def run_provider(
             max_turns=max_turns,
             cwd=cwd,
             last_message_path=last_message_path,
-            read_dirs=(dispatch_dir.parent.parent, SKILL_FILE.parent),
+            read_dirs=(dispatch_dir.parent.parent, SKILL_FILE.absolute().parent),
             isolated_review=isolated_review,
             guard=guard,
             model=model,
