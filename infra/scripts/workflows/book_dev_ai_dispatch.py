@@ -527,7 +527,7 @@ def build_provider_command(
             "--max-turns",
             str(max_turns),
             # Goal mode: the brief rides in the system prompt and the run has a dollar ceiling.
-            *(["--append-system-prompt-file", str(system_prompt_file)] if system_prompt_file else []),
+            *(["--append-system-prompt-file", str(Path(system_prompt_file).resolve())] if system_prompt_file else []),
             *(["--max-budget-usd", f"{budget_usd:g}"] if budget_usd else []),
             # With a schema, print mode returns JSON whose .structured_output follows it (claude -p --json-schema).
             *(["--output-format", "json", "--json-schema", output_schema.read_text(encoding="utf-8")]
