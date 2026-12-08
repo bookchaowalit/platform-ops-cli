@@ -640,6 +640,258 @@ def build_review_tests(tmp: Path) -> None:
     with mock.patch("book_dev_ai_dispatch._git_bytes",
                     return_value=subprocess.CompletedProcess([], 124, b"", b"timed out")):
         assert secret_findings(scan, start, sha()) == [SECRET_SCAN_FAILED], "a failed scan blocks"
+    # Only matches a commit adds count: a file that already held one (the scanner's own patterns,
+    # a fixture) can be edited, but a new or changed credential-shaped string in it still blocks.
+    commit("patterns.py", b"PATTERN = '" + token + b"'\n")
+    commit("fixture.ini", b"SERVICE_TOKEN=" + b"abcdefghijklm" + b"nopqrstuvwxyz0123\n")
+    start = sha()
+    commit("patterns.py", b"PATTERN = '" + token + b"'\nOTHER = 1\n")
+    commit("fixture.ini", b"SERVICE_TOKEN=" + b"abcdefghijklm" + b"nopqrstuvwxyz0123\nMODE=dev\n")
+    assert secret_findings(scan, start, sha()) == [], "a match already in the base blob is not new"
+    start = sha()
+    other_token = b"gh" + b"p_" + b"C" * 36
+    commit("patterns.py", b"PATTERN = '" + token + b"'\nNEW = '" + other_token + b"'\n")
+    assert secret_findings(scan, start, sha()) == ["patterns.py"], "a second, new token in an old file blocks"
+    start = sha()
+    commit("fixture.ini", b"SERVICE_TOKEN=" + b"zyxwvutsrqpon" + b"mlkjihgfedcba9876\nMODE=dev\n")
+    assert secret_findings(scan, start, sha()) == ["fixture.ini"], "a changed credential value blocks"
+    start = sha()
+    subprocess.run(["git", "-C", str(scan), "rm", "-q", "patterns.py"], check=True)
+    subprocess.run(["git", "-C", str(scan), "commit", "-q", "-m", "rm"], check=True)
+    commit("patterns.py", b"PATTERN = '" + token + b"'\n")
+    assert secret_findings(scan, start, sha()) == ["patterns.py"], "a file added again is new content"
+    # A new private key under the same header is a new match: the whole block counts.
+    header = b"-----BEGIN RSA " + b"PRIVATE KEY-----\n"  # split so this file holds no key header
+    footer = b"\n-----END RSA " + b"PRIVATE KEY-----\n"
+    commit("key.txt", header + b"A" * 64 + footer)
+    start = sha()
+    commit("key.txt", header + b"A" * 64 + footer + b"# note\n")
+    assert secret_findings(scan, start, sha()) == [], "the same key block is not new"
+    start = sha()
+    commit("key.txt", header + b"B" * 64 + footer + b"# note\n")
+    assert secret_findings(scan, start, sha()) == ["key.txt"], "a replaced key body blocks"
+    from book_dev_ai_dispatch import _credential_matches
+    # A new header overlapping the END line of an old block is a block of its own.
+    end_line = b"-----END RSA " + b"PRIVATE KEY-----"
+    overlap_old = header + b"A" * 64 + b"\n" + end_line + b"\n"
+    # The new header reuses the old END line's closing dashes: "...KEY-----BEGIN RSA ...".
+    overlap_new = (header + b"A" * 64 + b"\n" + b"-----END RSA " + b"PRIVATE KEY" + b"-----BEGIN RSA "
+                   + b"PRIVATE KEY-----" + b"Z" * 64 + b"\n" + end_line + b"\n")
+    assert _credential_matches(overlap_new, "k.txt") - _credential_matches(overlap_old, "k.txt"), \
+        "a second key starting inside an inherited block is new"
+    # Detectors are applied at every start position: a token inside a URL is its own match.
+    from book_dev_ai_dispatch import _credential_matches
+    url = b"https://u:" + other_token + b"@db.internal"
+    assert {url, other_token} <= _credential_matches(url + b"\n", "notes.md")
+    # Two detectors matching at the same offset are compared separately: an unchanged Slack-shaped
+    # prefix must not hide a changed URL password that starts at the same byte.
+    shared = b"xo" + b"xb-abcdefghij:" + b"//u:"  # split so this file holds no match itself
+    commit("same-offset.txt", shared + b"oldpassw0rd@h\n")
+    start = sha()
+    commit("same-offset.txt", shared + b"newpassw0rd@h\n")
+    assert secret_findings(scan, start, sha()) == ["same-offset.txt"], "a changed URL at a shared offset blocks"
+    # Failing to size or to read the replaced blob blocks the branch (fail closed), each on its own.
+    start = sha()
+    commit("patterns.py", b"PATTERN = '" + token + b"'\nMORE = 2\n")
+    real_git_bytes = __import__("book_dev_ai_dispatch")._git_bytes
+    for failing in (("cat-file", "-s"), ("cat-file", "blob")):
+        def failing_old_blob(cwd, *args, failing=failing):
+            if args[:2] == failing and ":" not in args[-1]:
+                return subprocess.CompletedProcess([], 128, b"", b"bad object")
+            return real_git_bytes(cwd, *args)
+        with mock.patch("book_dev_ai_dispatch._git_bytes", side_effect=failing_old_blob):
+            assert secret_findings(scan, start, sha()) == [SECRET_SCAN_FAILED], failing
+    # Overlapping matches that would grow past the limit fail closed instead of running on.
+    with mock.patch("book_dev_ai_dispatch.SECRET_MATCH_BYTES_LIMIT", 100):
+        assert _credential_matches(b"sk-" * 40, "x.txt") is None
+    assert _credential_matches(b"sk-" * 40, "x.txt"), "within the limit the run is reported"
+    key_blob = header + b"C" * 200 + footer
+    with mock.patch("book_dev_ai_dispatch.SECRET_MATCH_BYTES_LIMIT", 100):
+        assert _credential_matches(key_blob, "x.txt") is None, "a whole key block counts toward the limit"
+    # The scan runs in a child under a deadline: a hang or a crash in it blocks the branch.
+    import time as _time
+    with mock.patch("book_dev_ai_dispatch.SECRET_SCAN_TIMEOUT_SEC", 1), mock.patch(
+            "book_dev_ai_dispatch._scan_secret_history", side_effect=lambda *a: _time.sleep(30)):
+        began = _time.monotonic()
+        assert secret_findings(scan, start, sha()) == [SECRET_SCAN_FAILED], "a slow scan blocks"
+        assert _time.monotonic() - began < 15, "the child is killed at the deadline"
+    with mock.patch("book_dev_ai_dispatch._scan_secret_history", side_effect=RuntimeError("boom")):
+        assert secret_findings(scan, start, sha()) == [SECRET_SCAN_FAILED], "a crashed scan blocks"
+    with mock.patch("book_dev_ai_dispatch._scan_secret_history", side_effect=lambda *a: os._exit(3)):
+        assert secret_findings(scan, start, sha()) == [SECRET_SCAN_FAILED], "a child that dies blocks"
+    # A git command still running at the deadline is killed with the child, not left behind.
+    pid_file = tmp / "slow-git.pid"
+    def slow_git(*a):
+        proc = subprocess.Popen(["sleep", "300"])
+        pid_file.write_text(str(proc.pid))
+        proc.wait()
+        return []
+    with mock.patch("book_dev_ai_dispatch.SECRET_SCAN_TIMEOUT_SEC", 2), mock.patch(
+            "book_dev_ai_dispatch._scan_secret_history", side_effect=slow_git):
+        assert secret_findings(scan, start, sha()) == [SECRET_SCAN_FAILED]
+    assert pid_file.is_file(), "the slow command started before the deadline"
+    slow_pid = int(pid_file.read_text())
+    def left_behind(pid: int) -> bool:
+        """Still running, or a zombie this process should have reaped (an init that never reaps
+        its adopted zombies, as in some containers, is not the scan's fault)."""
+        try:
+            stat = Path(f"/proc/{pid}/stat").read_text()
+        except OSError:
+            return False
+        fields = stat[stat.rfind(")") + 2:].split()
+        return fields[0] != "Z" or int(fields[1]) == os.getpid()
+    for _ in range(50):
+        if not left_behind(slow_pid):
+            break
+        _time.sleep(0.1)
+    assert not left_behind(slow_pid), f"the scan left process {slow_pid} behind"
+    # Cleanup that raises still kills the frozen child; the error surfaces instead of a clean result.
+    from book_dev_ai_dispatch import ContainmentError
+    real_fork, forked = os.fork, []
+    def recording_fork():
+        child_pid = real_fork()
+        if child_pid:
+            forked.append(child_pid)
+        return child_pid
+    with mock.patch("book_dev_ai_dispatch.SECRET_SCAN_TIMEOUT_SEC", 1), mock.patch(
+            "book_dev_ai_dispatch._scan_secret_history", side_effect=lambda *a: _time.sleep(30)), mock.patch(
+            "book_dev_ai_dispatch._kill_descendants", side_effect=ContainmentError("stuck")), mock.patch(
+            "book_dev_ai_dispatch.os.fork", side_effect=recording_fork):
+        try:
+            secret_findings(scan, start, sha())
+            raise AssertionError("a containment failure must surface")
+        except ContainmentError:
+            pass
+    assert forked and not Path(f"/proc/{forked[0]}").exists(), "the frozen child is killed and reaped"
+    # An interrupt while waiting (Ctrl-C) kills the scan child before it propagates.
+    forked.clear()
+    real_sleep = _time.sleep
+    interrupted = []
+    def interrupt_parent(seconds):
+        if os.getpid() == parent_pid and forked and not interrupted:
+            interrupted.append(True)  # once: cleanup sleeps afterwards run normally
+            raise KeyboardInterrupt
+        return real_sleep(seconds)
+    parent_pid = os.getpid()
+    with mock.patch("book_dev_ai_dispatch._scan_secret_history", side_effect=lambda *a: real_sleep(30)), mock.patch(
+            "book_dev_ai_dispatch.os.fork", side_effect=recording_fork), mock.patch(
+            "book_dev_ai_dispatch.time.sleep", side_effect=interrupt_parent):
+        try:
+            secret_findings(scan, start, sha())
+            raise AssertionError("the interrupt must propagate")
+        except KeyboardInterrupt:
+            pass
+    assert forked and not Path(f"/proc/{forked[0]}").exists(), "an interrupted scan leaves no child"
+    # Ctrl-C arriving right after the fork, before the wait loop, is held and still cleaned up.
+    import signal as _signal
+    forked.clear()
+    def fork_then_interrupt():
+        child_pid = real_fork()
+        if child_pid:
+            forked.append(child_pid)
+            os.kill(os.getpid(), _signal.SIGINT)  # pending until the parent lifts its mask
+        return child_pid
+    with mock.patch("book_dev_ai_dispatch._scan_secret_history", side_effect=lambda *a: real_sleep(30)), mock.patch(
+            "book_dev_ai_dispatch.os.fork", side_effect=fork_then_interrupt):
+        try:
+            secret_findings(scan, start, sha())
+            raise AssertionError("the interrupt must propagate")
+        except KeyboardInterrupt:
+            pass
+    assert forked and not Path(f"/proc/{forked[0]}").exists(), "an interrupt at fork time leaves no child"
+    # A parent killed outright (no Python cleanup) takes the scan child with it. The probe is a
+    # child subreaper, so an orphaned scan child comes back to it alive unless the kernel killed it.
+    probe = subprocess.run([sys.executable, "-c", (
+        "import ctypes, os, sys, time\n"
+        f"sys.path.insert(0, {str(Path(__file__).resolve().parents[2] / 'scripts' / 'workflows')!r})\n"
+        "import book_dev_ai_dispatch as m\n"
+        "ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)\n"
+        "m._scan_secret_history = lambda *a: time.sleep(30) or []\n"
+        "r, w = os.pipe()\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    real = os.fork\n"
+        "    def rec():\n"
+        "        c = real()\n"
+        "        if c: os.write(w, str(c).encode())\n"
+        "        return c\n"
+        "    os.fork = rec\n"
+        "    m.secret_findings('.', 'HEAD', 'HEAD')\n"
+        "    os._exit(0)\n"
+        "scan = int(os.read(r, 32))\n"
+        "time.sleep(0.5)\n"
+        "os.kill(pid, 9)\n"
+        "os.waitpid(pid, 0)\n"
+        "for _ in range(50):\n"
+        "    done, _ = os.waitpid(scan, os.WNOHANG)\n"
+        "    if done:\n"
+        "        print('killed'); break\n"
+        "    time.sleep(0.1)\n"
+        "else:\n"
+        "    os.kill(scan, 9); os.waitpid(scan, 0); print('survived')\n"
+    )], capture_output=True, text=True, timeout=60)
+    assert probe.stdout.strip() == "killed", (probe.stdout, probe.stderr[-500:])
+    # A git command the scan child started dies with it if the child crashes (PDEATHSIG via preexec).
+    git_probe = subprocess.run([sys.executable, "-c", (
+        "import ctypes, os, sys, time, subprocess\n"
+        f"sys.path.insert(0, {str(Path(__file__).resolve().parents[2] / 'scripts' / 'workflows')!r})\n"
+        "import book_dev_ai_dispatch as m\n"
+        "ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)\n"
+        "m._SCAN_CHILD = True\n"
+        "r, w = os.pipe()\n"
+        "pid = os.fork()\n"
+        "if pid == 0:\n"
+        "    real = subprocess.Popen\n"
+        "    class P(real):\n"
+        "        def __init__(self, *a, **k):\n"
+        "            super().__init__(['sleep', '60'], **{x: y for x, y in k.items() if x != 'args'})\n"
+        "            os.write(w, str(self.pid).encode())\n"
+        "    subprocess.Popen = P\n"
+        "    m._git_bytes('.', 'status')\n"
+        "    os._exit(0)\n"
+        "g = int(os.read(r, 32))\n"
+        "time.sleep(0.5)\n"
+        "os.kill(pid, 9)\n"
+        "os.waitpid(pid, 0)\n"
+        "for _ in range(50):\n"
+        "    done, _ = os.waitpid(g, os.WNOHANG)\n"
+        "    if done:\n"
+        "        print('killed'); break\n"
+        "    time.sleep(0.1)\n"
+        "else:\n"
+        "    os.kill(g, 9); os.waitpid(g, 0); print('survived')\n"
+    )], capture_output=True, text=True, timeout=60)
+    assert git_probe.stdout.strip() == "killed", (git_probe.stdout, git_probe.stderr[-500:])
+    # A file that replaces a submodule gitlink inherits nothing from the gitlink's commit id.
+    start = sha()
+    subprocess.run(["git", "-C", str(scan), "rm", "-q", "--cached", "vendor/lib"], check=True)
+    (scan / "vendor").mkdir(exist_ok=True)
+    blob_id = subprocess.run(["git", "-C", str(scan), "hash-object", "-w", "--stdin"],
+                             input=b"PATTERN = '" + token + b"'\n", capture_output=True, check=True).stdout.decode().strip()
+    subprocess.run(["git", "-C", str(scan), "update-index", "--add", "--cacheinfo", f"160000,{blob_id},vendor/lib"], check=True)
+    subprocess.run(["git", "-C", str(scan), "commit", "-q", "-m", "gitlink to a blob id"], check=True)
+    start = sha()
+    subprocess.run(["git", "-C", str(scan), "rm", "-q", "--cached", "vendor/lib"], check=True)
+    if (scan / "vendor" / "lib").is_dir():  # the empty submodule directory a checkout leaves
+        shutil.rmtree(scan / "vendor" / "lib")
+    (scan / "vendor" / "lib").write_bytes(b"PATTERN = '" + token + b"'\n")
+    subprocess.run(["git", "-C", str(scan), "add", "vendor/lib"], check=True)
+    subprocess.run(["git", "-C", str(scan), "commit", "-q", "-m", "file replaces gitlink"], check=True)
+    assert secret_findings(scan, start, sha()) == ["vendor/lib"], "a gitlink does not lend old content"
+    # Any replacement ref blocks: other git commands would show objects the scan did not read.
+    clean_blob = subprocess.run(["git", "-C", str(scan), "hash-object", "-w", "--stdin"], input=b"clean\n",
+                                capture_output=True, check=True).stdout.decode().strip()
+    other_blob = subprocess.run(["git", "-C", str(scan), "hash-object", "-w", "--stdin"], input=b"other\n",
+                                capture_output=True, check=True).stdout.decode().strip()
+    subprocess.run(["git", "-C", str(scan), "replace", clean_blob, other_blob], check=True)
+    assert secret_findings(scan, start, sha()) == [SECRET_SCAN_FAILED], "a replacement ref blocks"
+    subprocess.run(["git", "-C", str(scan), "replace", "-d", clean_blob], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(scan), "update-ref", "refs/alt-replace/" + clean_blob, other_blob], check=True)
+    for base_value in ("refs/alt-replace/", "", "refs/alt-rep"):
+        with mock.patch.dict(os.environ, {"GIT_REPLACE_REF_BASE": base_value}):
+            assert secret_findings(scan, start, sha()) == [SECRET_SCAN_FAILED], base_value
+    subprocess.run(["git", "-C", str(scan), "update-ref", "-d", "refs/alt-replace/" + clean_blob], check=True)
+    assert secret_findings(scan, start, sha()) == ["vendor/lib"], "without replacement refs the scan runs"
 
     # Every configured filter driver (git-lfs included) becomes a no-op for dispatcher git commands.
     from book_dev_ai_dispatch import filter_overrides
