@@ -2564,6 +2564,8 @@ def dispatch(
         ):
             # Same family is allowed only as two different models, each in its own context.
             raise ValueError("builder and reviewer on the same provider need two different models")
+    # Providers run with the worktree as cwd, so every path derived from the ticket must be absolute.
+    ticket_path = Path(ticket_path).absolute()
     ticket = load_ticket(ticket_path)
     if not ticket.get("selected"):
         raise ValueError("execution ticket has no selected candidate to dispatch")
