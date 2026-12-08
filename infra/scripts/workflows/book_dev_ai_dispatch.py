@@ -367,7 +367,7 @@ def build_prompt(
 
 Hard stop rules (non-negotiable):
 - Work on exactly one candidate from the execution ticket.
-- Read {SKILL_FILE} first.
+- Read {SKILL_FILE.absolute()} first.
 - Read {markdown}.
 - Stay inside the selected nested repository only.
 - Preserve unrelated dirty work. Never git reset/clean.
@@ -513,7 +513,9 @@ def build_provider_command(
         tools = CLAUDE_PLAN_TOOLS if mode == "plan" else CLAUDE_IMPLEMENT_TOOLS
         extra_dirs: list[str] = []
         for directory in read_dirs:
-            extra_dirs += ["--add-dir", str(directory)]
+            # Claude runs with the worktree as cwd, so a relative dir (e.g. a relative
+            # SOLO_SKILLS_ROOT) would resolve against the wrong folder; anchor it here.
+            extra_dirs += ["--add-dir", str(Path(directory).absolute())]
         return [
             *cmd,
             "-p",
@@ -767,7 +769,7 @@ def run_provider(
             max_turns=max_turns,
             cwd=cwd,
             last_message_path=last_message_path,
-            read_dirs=(dispatch_dir.parent.parent, SKILL_FILE.parent),
+            read_dirs=(dispatch_dir.parent.parent, SKILL_FILE.absolute().parent),
             isolated_review=isolated_review,
             guard=guard,
             model=model,
@@ -2564,6 +2566,8 @@ def dispatch(
         ):
             # Same family is allowed only as two different models, each in its own context.
             raise ValueError("builder and reviewer on the same provider need two different models")
+    # Providers run with the worktree as cwd, so every path derived from the ticket must be absolute.
+    ticket_path = Path(ticket_path).absolute()
     ticket = load_ticket(ticket_path)
     if not ticket.get("selected"):
         raise ValueError("execution ticket has no selected candidate to dispatch")
