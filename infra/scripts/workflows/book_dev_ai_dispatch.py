@@ -80,17 +80,19 @@ PROVIDER_AUTH_ENV = {
 }
 # Credentials a builder must never commit: it can read files outside its write sandbox.
 CREDENTIAL_KEY = r"[A-Z0-9_]{0,64}(?:TOKEN|SECRET|API_?KEY|PASSWORD|PRIVATE_?KEY)[A-Z0-9_]{0,64}"
-SECRET_CONTENT_RE = re.compile(
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\bgh[pousr]_[A-Za-z0-9]{30,}|\bgithub_pat_\w{20,}|\bsk-ant-[\w-]{20,}"
-    r"|\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}|\bxox[abprs]-[\w-]{10,}|\bAKIA[0-9A-Z]{16}\b|\bglpat-[\w-]{20,}"
-    r"|\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}|\blin_api_[A-Za-z0-9]{20,}|\bnpm_[A-Za-z0-9]{30,}"
-    r"|\b[rs]k_live_[A-Za-z0-9]{20,}|\bAIza[0-9A-Za-z_-]{35}|\b\d{8,10}:AA[A-Za-z0-9_-]{30,}|\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}"
+SECRET_DETECTORS = (
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----", r"\bgh[pousr]_[A-Za-z0-9]{30,}", r"\bgithub_pat_\w{20,}",
+    r"\bsk-ant-[\w-]{20,}", r"\bsk-(?:proj-)?[A-Za-z0-9_-]{32,}", r"\bxox[abprs]-[\w-]{10,}",
+    r"\bAKIA[0-9A-Z]{16}\b", r"\bglpat-[\w-]{20,}", r"\beyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}",
+    r"\blin_api_[A-Za-z0-9]{20,}", r"\bnpm_[A-Za-z0-9]{30,}", r"\b[rs]k_live_[A-Za-z0-9]{20,}",
+    r"\bAIza[0-9A-Za-z_-]{35}", r"\b\d{8,10}:AA[A-Za-z0-9_-]{30,}", r"\bre_[A-Za-z0-9]{8}_[A-Za-z0-9]{20,}",
     # URLs with an embedded password (scheme://user:password@host), e.g. a dotenv DATABASE_URL
-    r"|\b[a-z][a-z0-9+.-]{1,20}://[^/\s:@]{1,64}:[^/\s@]{6,128}@[\w.-]+"
+    r"\b[a-z][a-z0-9+.-]{1,20}://[^/\s:@]{1,64}:[^/\s@]{6,128}@[\w.-]+",
     # A quoted literal assigned to a credential-named key at line start (any file: dotenv, shell,
     # source code). An expression such as secrets.token_hex(32) or settings.API_KEY is not quoted.
-    r"|(?m:^[ \t]*(?:export[ \t]+)?" + CREDENTIAL_KEY + r"[ \t]*=[ \t]*['\"](?![$`])[^'\"\s]{16,}['\"])"
+    r"(?m:^[ \t]*(?:export[ \t]+)?" + CREDENTIAL_KEY + r"[ \t]*=[ \t]*['\"](?![$`])[^'\"\s]{16,}['\"])",
 )
+SECRET_CONTENT_RE = re.compile("|".join(SECRET_DETECTORS))
 # An unquoted KEY=value line is a credential only outside source code, where `API_KEY = settings.X`
 # is an expression: in dotenv, ini, shell and config files any 16+ non-space value counts (base64
 # padding, "=", "@" included), except a shell expansion such as $(cat f), ${VAR} or a backtick.
@@ -140,18 +142,24 @@ RUN_MARGIN_SEC = 600  # git, push, PR creation and the Linear calls around a run
 # escalated one); each install has its own timeout.
 NPM_CI_TIMEOUT = 600
 INSTALL_RUNS = MAX_FIX_ROUNDS + 3
+# The secret scan runs before every review round and the escalated one, each under its own deadline.
+SECRET_SCAN_RUNS = MAX_FIX_ROUNDS + 2
 
 
 def child_timeout_sec(timeout_sec: int) -> int:
-    """A parallel subtask's dispatcher: one whole flow, its CLI runs and its installs."""
-    return timeout_sec * FLOW_RUNS + NPM_CI_TIMEOUT * INSTALL_RUNS + RUN_MARGIN_SEC
+    """A parallel subtask's dispatcher: one whole flow, its CLI runs, its installs and its scans."""
+    return (timeout_sec * FLOW_RUNS + NPM_CI_TIMEOUT * INSTALL_RUNS + SECRET_SCAN_TIMEOUT_SEC * SECRET_SCAN_RUNS
+            + RUN_MARGIN_SEC)
 
 
 def worst_case_seconds(timeout_sec: int) -> int:
     """The longest a planned job can take when every CLI run uses its full timeout: the plan and its
-    retry, the parallel children, then the combined change's flow (it starts at a review)."""
-    return (timeout_sec * PLAN_ATTEMPTS + child_timeout_sec(timeout_sec) + timeout_sec * (FLOW_RUNS - 1)
-            + NPM_CI_TIMEOUT * INSTALL_RUNS + RUN_MARGIN_SEC)
+    retry, every parallel child one after another (the dispatcher may run with BOOK_DEV_PARALLEL=1,
+    set where the timer installer cannot see it), then the combined change's flow (it starts at a
+    review). This is a ceiling for the service timeout, not an estimate."""
+    return (timeout_sec * PLAN_ATTEMPTS + child_timeout_sec(timeout_sec) * MAX_SUBTASKS
+            + timeout_sec * (FLOW_RUNS - 1)
+            + NPM_CI_TIMEOUT * INSTALL_RUNS + SECRET_SCAN_TIMEOUT_SEC * SECRET_SCAN_RUNS + RUN_MARGIN_SEC)
 # Files an agent CLI may load as instructions. The reviewer runs with project
 # docs disabled; a branch touching any of these still goes to the owner unreviewed.
 AGENT_INSTRUCTION_RE = re.compile(
@@ -1042,25 +1050,209 @@ def dependency_note(install: dict[str, Any] | None) -> str:
 
 
 SECRET_CONTENT_BYTES_RE = re.compile(SECRET_CONTENT_RE.pattern.encode())
+# Each detector on its own, inside a lookahead: a match at every start position, so neither an
+# overlapping match nor another detector at the same offset can hide one.
+SECRET_OVERLAP_BYTES_RES = tuple(
+    re.compile(b"(?=(" + pattern.encode() + b"))")
+    for pattern in SECRET_DETECTORS
+)
+DOTENV_OVERLAP_BYTES_RE = re.compile(b"(?=(" + DOTENV_LITERAL_BYTES_RE.pattern + b"))")
+# Overlapping matches can each run to the end of a long run (e.g. "sk-sk-sk-..."): past this many
+# matched bytes in one blob the scan stops and fails closed instead of growing quadratically.
+SECRET_MATCH_BYTES_LIMIT = 64 * 1024 * 1024
+# Python regexes cannot be interrupted, and a crafted blob can make them slow even without a match:
+# the scan runs in a forked child that is killed past this deadline, which fails the scan closed.
+SECRET_SCAN_TIMEOUT_SEC = 600
+BLOB_MODES = {b"100644", b"100755", b"120000"}
+PRIVATE_KEY_HEADER_AT_RE = re.compile(rb"(?=-----BEGIN [A-Z ]*PRIVATE KEY-----)")
+PRIVATE_KEY_BLOCK_BYTES_RE = re.compile(
+    rb"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)")
 SECRET_SCAN_MAX_BLOB = 20 * 1024 * 1024
 SECRET_SCAN_MAX_COMMITS = 200
 SECRET_SCAN_FAILED = "<secret scan failed>"
 
 
+_SCAN_CHILD = False  # set in the forked secret-scan child: its git commands must die with it
+
+
 def _git_bytes(cwd: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
     try:
-        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, check=False, timeout=120)
+        # --no-replace-objects: inspect the objects a push sends, not local refs/replace substitutes.
+        return subprocess.run(["git", "--no-replace-objects", "-C", str(cwd), *args],
+                              capture_output=True, check=False, timeout=120,
+                              preexec_fn=_pdeathsig_preexec(os.getpid()) if _SCAN_CHILD else None)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(["git", *args], 124, b"", b"timed out")
 
 
 def secret_findings(worktree: Path, base: str, head: str) -> list[str]:
-    """Paths in any commit of base..head that are credential files or hold credential-shaped bytes.
+    """Run _scan_secret_history under SECRET_SCAN_TIMEOUT_SEC; a timeout or crash blocks the branch.
+
+    A forked child (left in the dispatcher's process group, so its git commands still receive any
+    signal sent to that group, as they did before) writes its result to a file and exits; the parent polls
+    waitpid against the deadline, so neither a stalled write nor interpreter shutdown can hang it.
+    Whatever ends the wait (deadline, Ctrl-C, an error), a child not yet reaped is frozen with its
+    tree, killed and reaped in one finally. If the parent dies without running Python cleanup
+    (SIGTERM from a caller that installed no handler, SIGKILL), the kernel kills the child
+    (PR_SET_PDEATHSIG)."""
+    if not hasattr(os, "fork"):  # no fork on this platform: scan in-process, without the deadline
+        return _scan_secret_history(worktree, base, head)
+    with tempfile.TemporaryDirectory(prefix="book-dev-secret-scan-") as scratch:
+        result_path = Path(scratch) / "result.json"
+        status = None
+        deadline = time.monotonic() + SECRET_SCAN_TIMEOUT_SEC
+        parent = os.getpid()
+        # Hold SIGINT/SIGTERM across the fork: one that arrives before the parent's try below is
+        # delivered when the mask is lifted inside it, so cleanup always runs.
+        held = {signal.SIGINT, signal.SIGTERM}
+        previous = signal.pthread_sigmask(signal.SIG_BLOCK, held)
+        pid = os.fork()
+        if pid == 0:  # child: never returns into the caller's code
+            code = 1
+            try:
+                try:
+                    global _SCAN_CHILD
+                    _SCAN_CHILD = True
+                    _die_with_parent(parent)
+                    signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+                    result = _scan_secret_history(worktree, base, head)
+                except BaseException:  # noqa: BLE001 - any failure in the child blocks the branch
+                    result = [SECRET_SCAN_FAILED]
+                partial = result_path.with_suffix(".part")
+                partial.write_text(json.dumps(result), encoding="utf-8")
+                partial.replace(result_path)
+                code = 0
+            finally:
+                os._exit(code)
+        reaped = False
+        late = False
+        try:  # first statement after the fork; signals held since before it are delivered in here
+            signal.pthread_sigmask(signal.SIG_SETMASK, previous)
+            while not reaped and time.monotonic() < deadline:
+                done, raw = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    reaped = True
+                    status = raw
+                    # Reaped, but a result seen only after the deadline still counts as late.
+                    late = time.monotonic() > deadline
+                else:
+                    time.sleep(0.05)
+        finally:
+            if not reaped:  # deadline passed, or an interrupt or error ended the wait
+                _stop_and_kill_scan(pid)
+        if not reaped or late:
+            return [SECRET_SCAN_FAILED]
+        if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0 or not result_path.is_file():
+            return [SECRET_SCAN_FAILED]
+        try:
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return [SECRET_SCAN_FAILED]
+    if not isinstance(result, list) or not all(isinstance(item, str) for item in result):
+        return [SECRET_SCAN_FAILED]
+    return result
+
+
+def _pdeathsig_preexec(parent: int):
+    """preexec_fn for the scan child's git commands: killed if the scan child dies first, and exits
+    at once if it died between the fork and the prctl (the parent no longer matches)."""
+    def arm() -> None:
+        try:
+            import ctypes
+
+            ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG
+        except (AttributeError, OSError):
+            pass
+        if os.getppid() != parent:
+            os._exit(1)
+    return arm
+
+
+def _die_with_parent(parent: int) -> None:
+    """Linux: have the kernel SIGKILL this process when its parent dies. Elsewhere a no-op."""
+    try:
+        import ctypes
+
+        libc = ctypes.CDLL(None, use_errno=True)
+        libc.prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG
+    except (AttributeError, OSError):
+        return
+    if os.getppid() != parent:  # the parent died before the request took effect
+        os._exit(1)
+
+
+def _stop_and_kill_scan(pid: int) -> None:
+    """Freeze the scan child and its tree until two scans in a row find nothing new (SIGSTOP is
+    asynchronous), kill it all, then reap every PID seen. The child is killed even if cleanup raises."""
+    victims: set[int] = set()
+    try:
+        try:
+            os.kill(pid, signal.SIGSTOP)
+        except ProcessLookupError:
+            pass
+        quiet = 0
+        while quiet < 2:
+            time.sleep(0.05)
+            fresh = _descendants(pid) - victims
+            if not fresh:
+                quiet += 1
+                continue
+            quiet = 0
+            for child in fresh:
+                try:
+                    os.kill(child, signal.SIGSTOP)
+                except (ProcessLookupError, PermissionError):
+                    pass
+            victims |= fresh
+        _kill_descendants(pid)
+    finally:
+        for target in victims | {pid}:  # every stopped PID, even one that left the tree
+            try:
+                os.kill(target, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+        _reap(victims | {pid})
+
+
+def _reap(pids: set[int], timeout: float = 5.0) -> None:
+    """Collect these exact processes if they became this process's children; leave all others."""
+    deadline = time.monotonic() + timeout
+    waiting = set(pids)
+    while waiting and time.monotonic() < deadline:
+        for pid in list(waiting):
+            try:
+                done, _ = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                if not Path(f"/proc/{pid}").exists():
+                    waiting.discard(pid)
+                continue
+            if done:
+                waiting.discard(pid)
+        if waiting:
+            time.sleep(0.05)
+
+
+def _scan_secret_history(worktree: Path, base: str, head: str) -> list[str]:
+    """Paths in any commit of base..head that are credential files or add credential-shaped bytes.
 
     Every commit is scanned, not only the final diff: the push publishes the whole history, so a
-    token added and later removed still leaks. Paths come from NUL-separated git output and blobs
-    are read as bytes, so neither quoted names, diff-looking content nor binary files steer the scan.
+    token added and later removed still leaks. A content match counts only when that exact match is
+    new in the commit: it is absent from the blob the commit replaced (per parent, so merges count
+    too). A file whose committed text already held a match (the scanner's own patterns, a test
+    fixture) can then be edited; a new or changed credential-shaped string in it still blocks.
+    Paths come from NUL-separated git output and blobs are read as bytes, so neither quoted names,
+    diff-looking content nor binary files steer the scan.
     A failed or oversized scan returns SECRET_SCAN_FAILED, which blocks the branch. Values are never returned."""
+    # Replacement refs make other git commands (the reviewer's checkout) see objects this scan
+    # does not read: with any present, the scan cannot vouch for what they show, so it blocks.
+    # Git matches the replace namespace as a raw prefix of every ref name, and GIT_REPLACE_REF_BASE
+    # can move it anywhere (even to ""): with that variable set at all, or any ref under the default
+    # prefix, the scan blocks.
+    if "GIT_REPLACE_REF_BASE" in os.environ:
+        return [SECRET_SCAN_FAILED]
+    refs = _git_bytes(worktree, "for-each-ref", "--format=%(refname)")
+    if refs.returncode != 0 or any(name.startswith(b"refs/replace/") for name in refs.stdout.splitlines()):
+        return [SECRET_SCAN_FAILED]
     commits = _git_bytes(worktree, "rev-list", "--reverse", f"{base}..{head}")
     if commits.returncode != 0:
         return [SECRET_SCAN_FAILED]
@@ -1099,10 +1291,64 @@ def secret_findings(worktree: Path, base: str, head: str) -> list[str]:
             blob = _git_bytes(worktree, "cat-file", "blob", f"{sha}:{path}")
             if blob.returncode != 0:
                 return [SECRET_SCAN_FAILED]
-            if SECRET_CONTENT_BYTES_RE.search(blob.stdout) or (
-                    not SOURCE_CODE_RE.search(path) and DOTENV_LITERAL_BYTES_RE.search(blob.stdout)):
+            added = _credential_matches(blob.stdout, path)
+            if added is None:
+                return [SECRET_SCAN_FAILED]
+            if not added:
+                continue
+            old_sha = parts[2].decode()
+            # Only a file the parent stored as a blob (regular, executable or symlink) can pass on
+            # matches; a gitlink's commit id must not lend a replacement file its "old" content.
+            if old_sha.strip("0") and parts[0][1:] in BLOB_MODES:
+                # Modified: compare with the blob this commit replaced, by its object id.
+                old_size = _git_bytes(worktree, "cat-file", "-s", old_sha)
+                if old_size.returncode != 0:
+                    return [SECRET_SCAN_FAILED]
+                if int(old_size.stdout.strip() or 0) > SECRET_SCAN_MAX_BLOB:
+                    return [SECRET_SCAN_FAILED]
+                old_blob = _git_bytes(worktree, "cat-file", "blob", old_sha)
+                if old_blob.returncode != 0:
+                    return [SECRET_SCAN_FAILED]
+                inherited = _credential_matches(old_blob.stdout, path)
+                if inherited is None:
+                    return [SECRET_SCAN_FAILED]
+                added -= inherited
+            if added:
                 hits.append(path)
     return hits
+
+
+def _credential_matches(data: bytes, path: str) -> set[bytes] | None:
+    """Every credential-shaped match in one blob; held in memory only, never returned to callers.
+
+    Each detector runs on its own at every start position (a lookahead), so a match the base
+    already held cannot hide a new one that overlaps it or starts at the same offset. A private key
+    counts as its whole block, header to END line (or end of blob), so a new key under the same
+    header is a new match. None means the matches grew past SECRET_MATCH_BYTES_LIMIT: fail closed."""
+    patterns = list(SECRET_OVERLAP_BYTES_RES)
+    if not SOURCE_CODE_RE.search(path):
+        patterns.append(DOTENV_OVERLAP_BYTES_RE)
+    found: set[bytes] = set()
+    total = 0
+    for pattern in patterns:
+        for match in pattern.finditer(data):
+            start, end = match.span(1)
+            total += end - start
+            if total > SECRET_MATCH_BYTES_LIMIT:
+                return None
+            found.add(data[start:end])
+    headers = {item for item in found if item.startswith(b"-----BEGIN")}
+    if headers:
+        found -= headers
+        for header in PRIVATE_KEY_HEADER_AT_RE.finditer(data):  # every header, overlapping or not
+            block = PRIVATE_KEY_BLOCK_BYTES_RE.match(data, header.start())
+            if block is None:
+                continue
+            total += block.end() - block.start()
+            if total > SECRET_MATCH_BYTES_LIMIT:
+                return None
+            found.add(block.group(0))
+    return found
 
 
 # Dispatcher-run index commands on the builder's tree run no hooks and no fsmonitor program.
