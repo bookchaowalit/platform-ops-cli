@@ -513,7 +513,9 @@ def build_provider_command(
         tools = CLAUDE_PLAN_TOOLS if mode == "plan" else CLAUDE_IMPLEMENT_TOOLS
         extra_dirs: list[str] = []
         for directory in read_dirs:
-            extra_dirs += ["--add-dir", str(directory)]
+            # Claude runs with the worktree as cwd, so a relative dir (e.g. a relative
+            # SOLO_SKILLS_ROOT) would resolve against the wrong folder; anchor it here.
+            extra_dirs += ["--add-dir", str(Path(directory).absolute())]
         return [
             *cmd,
             "-p",

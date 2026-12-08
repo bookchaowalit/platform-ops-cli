@@ -1662,6 +1662,10 @@ def dependency_tests(tmp: Path) -> None:
 def relative_ticket_tests(tmp: Path) -> None:
     """A relative --ticket must reach every provider subprocess as absolute paths: providers run in another cwd."""
     ticket_path = sample_ticket(tmp)
+    skill_dir = tmp / "skills" / "book-dev-engineering-loop"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    rel_skill_file = Path("skills") / "book-dev-engineering-loop" / "SKILL.md"  # like SOLO_SKILLS_ROOT=skills
     previous = Path.cwd()
     os.chdir(tmp)
     try:
@@ -1675,7 +1679,9 @@ def relative_ticket_tests(tmp: Path) -> None:
         stamps = [f"20261208T1200{i:02d}Z" for i in range(len(flows))]
         with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
             "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
-        ), mock.patch("book_dev_ai_dispatch._now_stamp", side_effect=stamps):
+        ), mock.patch("book_dev_ai_dispatch._now_stamp", side_effect=stamps), mock.patch(
+            "book_dev_ai_dispatch.SKILL_FILE", rel_skill_file
+        ):
             for flow in flows:
                 report = dispatch(ticket_path=rel_ticket, mode="implement", write_ticket=False, dry_run=True, **flow)
                 assert report["status"] == "dry_run", report
@@ -1686,8 +1692,8 @@ def relative_ticket_tests(tmp: Path) -> None:
                         assert add_dirs, command
                     for value in add_dirs:
                         assert Path(value).is_absolute(), (flow, item["provider"], value)
-                    if add_dirs:  # the ticket folder itself, not a same-named folder inside the worktree
-                        assert tmp.resolve() in {Path(v).resolve() for v in add_dirs}, add_dirs
+                    if add_dirs:  # the ticket and skill folders themselves, not same-named folders in the worktree
+                        assert {tmp.resolve(), skill_dir.resolve()} <= {Path(v).resolve() for v in add_dirs}, add_dirs
                     for flag in ("--append-system-prompt-file", "--output-last-message", "-o", "--output-schema"):
                         if flag in command:
                             assert Path(command[command.index(flag) + 1]).is_absolute(), (flag, command)
