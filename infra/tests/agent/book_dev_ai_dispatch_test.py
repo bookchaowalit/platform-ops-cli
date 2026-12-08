@@ -823,7 +823,18 @@ def goal_tests(tmp: Path) -> None:
                               goal=line, budget_usd=3.0)
     assert result["status"] == "dispatched", result
     assert seen["input"] == line
-    assert seen["command"][seen["command"].index("--append-system-prompt-file") + 1] == str(brief)
+    assert seen["command"][seen["command"].index("--append-system-prompt-file") + 1] == str(brief.resolve())
+    # The builder runs inside the worktree, so a relative brief path must reach Claude as an absolute one.
+    rel_brief = Path(os.path.relpath(brief))
+    assert not rel_brief.is_absolute()
+    with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+        "book_dev_ai_dispatch._run_process", side_effect=fake_run
+    ):
+        run_provider("claude", prompt="the brief", prompt_file=rel_brief, mode="implement", max_turns=80,
+                     timeout_sec=60, dry_run=False, dispatch_dir=dispatch_dir, cwd=dispatch_dir, guard="branch",
+                     goal=line, budget_usd=3.0)
+    sent = Path(seen["command"][seen["command"].index("--append-system-prompt-file") + 1])
+    assert sent.is_absolute() and sent == brief.resolve(), sent
     refused = run_provider("codex", prompt="x", prompt_file=brief, mode="implement", max_turns=3, timeout_sec=60,
                            dry_run=False, dispatch_dir=dispatch_dir, cwd=tmp, goal=line)
     assert refused["status"] == "unavailable" and "goal mode" in refused["error"], refused
