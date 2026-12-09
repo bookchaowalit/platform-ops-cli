@@ -1713,7 +1713,6 @@ def relative_ticket_tests(tmp: Path) -> None:
 
 def skill_line_fixture(tmp: Path) -> tuple[Path, Path, str]:
     """A live build-review fixture whose skill file sits at a relative path (like SOLO_SKILLS_ROOT=skills)."""
-    os.environ["BOOK_DEV_PLANNER"] = "none"
     ticket_path = sample_ticket(tmp)
     repo = tmp / "repo"
     (repo / ".git").rmdir()
@@ -1746,7 +1745,7 @@ def skill_line_build_review_tests(tmp: Path) -> None:
             "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
         ), mock.patch("book_dev_ai_dispatch._now_stamp", side_effect=stamps), mock.patch(
             "book_dev_ai_dispatch.SKILL_FILE", rel_skill_file
-        ):
+        ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none"}):
             for goal in (False, True):
                 run, _calls = fake_provider(["BLOCKING", "PASS"])
                 seen: list[dict] = []
@@ -1807,7 +1806,9 @@ def skill_line_run_provider_tests(tmp: Path) -> None:
     try:
         with mock.patch("book_dev_ai_dispatch.SKILL_FILE", rel_skill_file), mock.patch(
             "book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]
-        ), mock.patch("book_dev_ai_dispatch._run_process", side_effect=fake_run):
+        ), mock.patch("book_dev_ai_dispatch._run_process", side_effect=fake_run), mock.patch.dict(
+            os.environ, {"BOOK_DEV_PLANNER": "none"}
+        ):
             prompt = build_prompt(ticket, mode="implement", branch="ai/2135-x", worktree=worktree)
             d.write_prompt_file(prompt, Path("layer2"))
             assert not rel_brief.is_absolute() and Path.cwd() != worktree
@@ -1822,7 +1823,8 @@ def skill_line_run_provider_tests(tmp: Path) -> None:
                               write_ticket=False)
             assert single["status"] == "dispatched", single
         plain, goal_call, single_call = captured
-        assert single_call["cwd"] == str(tmp / "repo") and single_call["cwd"] != str(Path.cwd())
+        # resolve_repo_dir() resolves the repo, so a symlinked TMPDIR is spelled resolved here.
+        assert single_call["cwd"] == str((tmp / "repo").resolve()) and single_call["cwd"] != str(Path.cwd())
         assert skill_line in single_call["input"], single_call["input"]
         assert plain["cwd"] == goal_call["cwd"] == str(worktree)
         assert "--append-system-prompt-file" not in plain["command"]
