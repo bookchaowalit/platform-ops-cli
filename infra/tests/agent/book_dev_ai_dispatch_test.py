@@ -1816,7 +1816,14 @@ def skill_line_run_provider_tests(tmp: Path) -> None:
                                       max_turns=10, timeout_sec=60, dry_run=False, dispatch_dir=dispatch_dir,
                                       cwd=worktree, guard="branch", goal=goal, budget_usd=3.0 if goal else None)
                 assert result["status"] == "dispatched", result
-        plain, goal_call = captured
+            # The single-provider flow (no reviewer) builds its own prompt in dispatch(), outside
+            # build_review: a live run from a relative ticket must still hand Claude the absolute line.
+            single = dispatch(ticket_path=Path(ticket_path.name), providers=["claude"], mode="implement",
+                              write_ticket=False)
+            assert single["status"] == "dispatched", single
+        plain, goal_call, single_call = captured
+        assert single_call["cwd"] == str(tmp / "repo") and single_call["cwd"] != str(Path.cwd())
+        assert skill_line in single_call["input"], single_call["input"]
         assert plain["cwd"] == goal_call["cwd"] == str(worktree)
         assert "--append-system-prompt-file" not in plain["command"]
         assert skill_line in plain["input"], plain["input"]
