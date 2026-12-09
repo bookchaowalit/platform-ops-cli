@@ -3,8 +3,10 @@
 
 Reads registries/docpack-coverage.yaml from the registry folder (SOLO_REGISTRY_DIR), resolves every
 required doc type for each system's tier (front matter `doc_type:` or the
-registry `doc_type_map` for legacy packs), validates front matter, and reports
-whether built PDFs are present and newer than their Markdown sources.
+registry `doc_type_map` for legacy packs), validates front matter, reports
+whether built PDFs are present and newer than their Markdown sources, and lists
+the required sections each document lacks (rules in docpack_sections.py).
+Section gaps are reported only; `--require-sections` makes them fail the system.
 """
 
 from __future__ import annotations
@@ -21,6 +23,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _env import PROJECT_ROOT, REGISTRY_DIR, display_path, registry_path, repo_file, repo_rel  # noqa: E402
+from docpack_sections import missing_sections  # noqa: E402
 REGISTRY_PATH = Path("repository-catalog/registries/docpack-coverage.yaml")
 REQUIRED_FIELDS = ("title", "doc_id", "version", "status")
 VERDICTS = ("invest", "showcase", "template", "merge", "archive")
@@ -155,6 +158,7 @@ def check_system(system: dict[str, Any], registry: dict[str, Any], root: Path) -
         "errors": [],
         "missing": [],
         "found": {},
+        "sections": {},
     }
     if not required:
         result["errors"].append(f"unknown tier {tier!r}")
@@ -202,6 +206,10 @@ def check_system(system: dict[str, Any], registry: dict[str, Any], root: Path) -
 
     result["found"] = {t: by_type[t] for t in required if t in by_type}
     result["missing"] = [t for t in required if t not in by_type]
+    for doc_type, rel in result["found"].items():
+        gaps = missing_sections(doc_type, (pack / rel).read_text(encoding="utf-8"), tier)
+        if gaps:
+            result["sections"][rel] = gaps
     if system.get("pdf_builder") != "legacy" and pack.is_dir() and not (pack / "docpack.yaml").is_file():
         result["errors"].append("docpack.yaml is missing")
     # Required mapped sources (including nested runbooks/README.md) need their
@@ -276,6 +284,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--json", action="store_true", help="print the full JSON report")
     parser.add_argument("--system", help="check one system id")
     parser.add_argument("--require-pdf", action="store_true", help="fail when PDFs are missing or stale")
+    parser.add_argument("--require-sections", action="store_true", help="fail when a document lacks a required section")
     parser.add_argument("--scope", choices=("all", "systems", "repos"), default="all", help="registry systems, discovered personal repos, or both")
     parser.add_argument("--write-cards-index", action="store_true", help=f"write {CARDS_INDEX_PATH}")
     parser.add_argument("--summary", action="store_true", help="print only failing systems and totals")
@@ -293,6 +302,11 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             if not r["pdf"]["built"] or r["pdf"]["missing"] or r["pdf"]["stale"]:
                 r["complete"] = False
+    if args.require_sections:
+        for r in report["systems"]:
+            if r.get("sections"):
+                r["complete"] = False
+    if args.require_pdf or args.require_sections:
         report["complete"] = sum(1 for r in report["systems"] if r["complete"])
         report["ok"] = not report["errors"] and report["complete"] == report["total"]
 
@@ -307,6 +321,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.summary and r["complete"]:
                 continue
             mark = "OK " if r["complete"] else "GAP"
+            sections = r.get("sections") or {}
             pdf = r["pdf"]
             pdf_note = f"pdf {pdf['count']}" + (f" stale {len(pdf['stale'])}" if pdf["stale"] else "") if pdf["built"] else "pdf -"
             if pdf["missing"]:
@@ -314,7 +329,8 @@ def main(argv: list[str] | None = None) -> int:
             found = len(r["found"])
             need = found + len(r["missing"])
             verdict = f"  verdict {r['verdict']}" if r.get("verdict") else ""
-            print(f"{mark} {r['id']:<32} {r['tier']}  docs {found}/{need}  {pdf_note}{verdict}")
+            section_note = f"  sections -{sum(len(v) for v in sections.values())}" if sections else ""
+            print(f"{mark} {r['id']:<32} {r['tier']}  docs {found}/{need}  {pdf_note}{section_note}{verdict}")
             if r["missing"] and not args.summary:
                 print(f"      missing: {', '.join(r['missing'])}")
             for err in r["errors"]:
@@ -325,7 +341,14 @@ def main(argv: list[str] | None = None) -> int:
                         print(f"      pdf {key}: {', '.join(pdf[key])}")
                 for source, reason in pdf["skipped"].items():
                     print(f"      pdf skipped: {source}: {reason}")
+                for source, gaps in sections.items():
+                    print(f"      sections missing in {source}: {', '.join(gaps)}")
         print(f"\n{report['complete']}/{report['total']} systems complete")
+        thin = [r for r in report["systems"] if r.get("sections")]
+        if thin:
+            docs = sum(len(r["sections"]) for r in thin)
+            note = "" if args.require_sections else " (report only; add --require-sections to fail on them)"
+            print(f"section gaps: {docs} documents in {len(thin)} systems{note}")
     if args.write_cards_index:
         return 0
     return 0 if report["ok"] else 1

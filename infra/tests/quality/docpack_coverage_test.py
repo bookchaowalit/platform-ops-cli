@@ -316,6 +316,34 @@ class DocpackCoverageTest(unittest.TestCase):
         (card / "00-product-card.md").write_text(doc("product-card").replace("status: draft", "status: draft\nverdict: maybe"), encoding="utf-8")
         self.assertFalse(docpack_coverage.run(self.root, scope="repos", only="org/apps/carded")["systems"][0]["complete"])
 
+    def test_section_gaps_report_only_unless_required(self) -> None:
+        good = self.by_id()["good"]
+        self.assertTrue(good["complete"])
+        self.assertIn("ปัญหาและเป้าหมาย", good["sections"]["01-prd.md"])
+        status, output = self.cli("--system", "good", "--json")
+        self.assertEqual(status, 0)
+        self.assertTrue(json.loads(output)["ok"])
+        status, output = self.cli("--system", "good", "--require-sections", "--json")
+        report = json.loads(output)
+        self.assertEqual(status, 1)
+        self.assertFalse(report["systems"][0]["complete"])
+        self.assertFalse(report["ok"])
+        status, output = self.cli("--system", "good")
+        self.assertIn("sections missing in 01-prd.md:", output)
+        self.assertIn("section gaps: 2 documents in 1 systems", output)
+
+    def test_full_sections_pass_require_sections(self) -> None:
+        pack = self.root / "packs/good"
+        ending = "\n## การอนุมัติ\n\nรอ\n\n## แหล่งข้อมูล\n\n-\n"
+        (pack / "00-overview.md").write_text(doc("overview") + "สรุประบบหนึ่งย่อหน้า\n"
+            + "".join(f"\n## {h}\n" for h in ("สถานะปัจจุบัน", "ผู้ใช้หลัก", "สารบัญ", "วิธีอ่าน")) + ending, encoding="utf-8")
+        (pack / "01-prd.md").write_text(doc("prd", "X-DOC-01") + "".join(f"\n## {h}\n" for h in (
+            "ปัญหาและเป้าหมาย", "ผู้ใช้ / persona", "ขอบเขต", "ฟีเจอร์หลัก", "ตัวชี้วัดความสำเร็จ", "Roadmap / phase",
+            "ข้อสมมติฐานและความเสี่ยง")) + ending, encoding="utf-8")
+        self.assertEqual(self.by_id()["good"]["sections"], {})
+        status, _ = self.cli("--system", "good", "--require-sections")
+        self.assertEqual(status, 0)
+
     def test_unknown_system_rejected(self) -> None:
         with self.assertRaises(ValueError):
             docpack_coverage.run(self.root, only="nope")
