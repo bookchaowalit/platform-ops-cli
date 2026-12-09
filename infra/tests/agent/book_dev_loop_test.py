@@ -11,6 +11,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "workflows"))
 from book_dev_loop import (  # noqa: E402
     DESCRIPTION_LIMIT,
+    PROJECT_ROOT,
     TRUNCATED_MARK,
     build_candidate,
     build_report,
@@ -106,7 +107,8 @@ def main() -> int:
     with tempfile.TemporaryDirectory() as temp_dir:
         output_dir = Path(temp_dir)
         outputs = write_outputs(report, output_dir)
-        assert Path(outputs["json"]).is_absolute() is True
+        # The label is repo-relative when TMPDIR sits inside the repository, absolute otherwise.
+        assert PROJECT_ROOT / outputs["json"] == output_dir / "latest.json", outputs
         assert (output_dir / "latest.json").is_file()
         loaded = json.loads((output_dir / "latest.json").read_text(encoding="utf-8"))
         assert loaded["summary"] == report["summary"]
