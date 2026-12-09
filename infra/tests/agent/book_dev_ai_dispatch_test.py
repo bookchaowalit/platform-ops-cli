@@ -1726,7 +1726,8 @@ def skill_line_fixture(tmp: Path) -> tuple[Path, Path, str]:
     skill_dir.mkdir(parents=True)
     (skill_dir / "SKILL.md").write_text("# skill\n", encoding="utf-8")
     rel_skill_file = Path("skills") / "book-dev-engineering-loop" / "SKILL.md"
-    return ticket_path, rel_skill_file, f"Read {skill_dir.absolute() / 'SKILL.md'} first."
+    # Resolved: the tests chdir into tmp, and getcwd() (hence SKILL_FILE.absolute()) follows a symlinked TMPDIR.
+    return ticket_path, rel_skill_file, f"Read {skill_dir.resolve() / 'SKILL.md'} first."
 
 
 def skill_line_build_review_tests(tmp: Path) -> None:
