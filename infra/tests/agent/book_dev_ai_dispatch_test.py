@@ -1711,6 +1711,82 @@ def relative_ticket_tests(tmp: Path) -> None:
     assert command[command.index("--add-dir") + 1] == str(ticket_path.parent), command
 
 
+def guard_root(command: list[str]) -> Path:
+    """The --root the Claude command's --settings hook pins for the dispatch guard."""
+    import shlex
+
+    hook = json.loads(command[command.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]["command"]
+    argv = shlex.split(hook)
+    assert "book_dev_dispatch_guard.py" in argv[1] and argv.count("--root") == 1, argv
+    return Path(argv[argv.index("--root") + 1])
+
+
+def guard_root_tests(tmp: Path) -> None:
+    """Every Claude run pins the guard root to the absolute dir the provider starts in.
+
+    The hook payload's cwd follows each `cd`; without --root a `cd sub` shrank the guard's root."""
+    # guard_settings has one caller, build_provider_command, so every Claude run carries it:
+    # the builder (implement/branch), escalation and split planners (plan/branch), legacy runs (release).
+    start = tmp / "start"
+    start.mkdir()
+    previous = Path.cwd()
+    os.chdir(tmp)
+    try:
+        with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]):
+            for cwd in (start, Path("start")):
+                for mode, guard in (("implement", "branch"), ("plan", "branch"), ("implement", "release"),
+                                    ("plan", "release")):
+                    command = build_provider_command("claude", prompt_file=tmp / "p", mode=mode, max_turns=3, cwd=cwd,
+                                                     last_message_path=tmp / "m", guard=guard)
+                    root = guard_root(command)
+                    assert root.is_absolute() and root == start.resolve(), (cwd, mode, guard, root)
+    finally:
+        os.chdir(previous)
+
+    # The live build-review flow: the builder (and its fix round) run in the worktree, pinned there.
+    ticket_path, rel_skill_file, _ = skill_line_fixture(tmp)
+    opened = {"status": "opened", "url": "https://github.com/o/r/pull/9"}
+    import book_dev_ai_dispatch as d
+
+    real_run_provider = d.run_provider
+    for goal in (False, True):
+        run, _calls = fake_provider(["BLOCKING", "PASS"])
+        seen: list[dict] = []
+
+        def recording(provider, *, _run=run, _seen=seen, **kwargs):
+            if provider == "claude":
+                probe = real_run_provider(provider, **{**kwargs, "dry_run": True, "label": f"{kwargs['label']}-probe"})
+                _seen.append({"label": kwargs["label"], "cwd": Path(kwargs["cwd"]), "command": probe["command"]})
+            return _run(provider, **kwargs)
+
+        with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+            "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+        ), mock.patch("book_dev_ai_dispatch._now_stamp", return_value=f"20261209T18000{int(goal)}Z"), mock.patch(
+            "book_dev_ai_dispatch.SKILL_FILE", tmp / rel_skill_file
+        ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none"}), mock.patch(
+            "book_dev_ai_dispatch.run_provider", side_effect=recording
+        ), mock.patch("book_dev_ai_dispatch.open_pull_request", return_value=opened):
+            report = dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex",
+                              mode="implement", write_ticket=False, goal=goal)
+        assert report["status"] == "dispatched", (goal, report)
+        assert [c["label"] for c in seen] == ["claude-build", "claude-fix-1"], seen
+        for call in seen:
+            assert call["cwd"].resolve() != (tmp / "repo").resolve(), "the builder runs in a worktree"
+            assert guard_root(call["command"]) == call["cwd"].resolve(), (goal, call["label"])
+
+    # Dry-run flows (legacy single provider, build-review with and without goal) pin it too.
+    for index, flow in enumerate((dict(reviewer="codex", goal=True), dict(reviewer="codex"), {})):
+        with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+            "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+        ), mock.patch("book_dev_ai_dispatch._now_stamp", return_value=f"20261209T18010{index}Z"):
+            report = dispatch(ticket_path=ticket_path, providers=["claude"], mode="implement", write_ticket=False,
+                              dry_run=True, **flow)
+        claude = [item for item in report["results"] if item["provider"] == "claude"]
+        assert claude, report
+        for item in claude:
+            assert guard_root(item["command"]) == (tmp / "repo").resolve(), (flow, item["command"])
+
+
 def skill_line_fixture(tmp: Path) -> tuple[Path, Path, str]:
     """A live build-review fixture whose skill file sits at a relative path (like SOLO_SKILLS_ROOT=skills)."""
     ticket_path = sample_ticket(tmp)
@@ -1998,6 +2074,8 @@ def main() -> int:
         skill_line_build_review_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         skill_line_run_provider_tests(Path(temp_dir))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        guard_root_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         planner_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:

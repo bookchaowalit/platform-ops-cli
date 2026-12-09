@@ -410,6 +410,76 @@ def main() -> int:
         broken = run("not json")
         assert broken.returncode == 2 and "could not check" in broken.stderr
 
+        # A `cd` persists in Claude Code and the payload cwd follows it: the root pinned with
+        # --root stays the permitted root; the payload cwd is only where relative paths start.
+        root = cwd
+        sub = root / "sub" / "dir"
+        sub.mkdir(parents=True)
+
+        def pinned(name: str, here: Path, policy: str = "branch", **tool_input: str) -> str | None:
+            return decide({"tool_name": name, "tool_input": tool_input, "cwd": str(here)}, policy, root)
+
+        for policy in ("branch", "release"):
+            assert pinned("Edit", sub, policy, file_path=str(root / "other" / "file.py")) is None
+            assert pinned("Write", sub, policy, file_path="../../other/file.py") is None
+            assert pinned("Write", sub, policy, file_path=str(root.parent / "escape.py"))
+            assert pinned("Write", sub, policy, file_path="../../../escape.py")
+            assert pinned("Bash", sub, policy, command=f"cd {root}") is None
+            assert pinned("Bash", sub, policy, command="cd ../..") is None
+            assert pinned("Bash", sub, policy, command="cd ../.. && echo x > other/f.txt") is None
+            assert pinned("Bash", sub, policy, command="cd /tmp")
+            assert pinned("Bash", sub, policy, command=f"cd {root}/..")
+            assert pinned("Bash", sub, policy, command="cd ../../..")
+            assert pinned("Bash", sub, policy, command="echo x > f.txt") is None  # lands in sub/dir
+            assert pinned("Bash", sub, policy, command=f"echo x > {root / 'other' / 'f.txt'}") is None
+            assert pinned("Bash", sub, policy, command="echo x > ../../../f.txt")
+            assert pinned("Bash", sub, policy, command="rm -rf ../../../other-repo")
+            # Every other rule still holds from the pinned root.
+            assert pinned("Bash", sub, policy, command="cat ../../.env")
+            assert pinned("Bash", sub, policy, command="git reset --hard")
+            assert pinned("Write", sub, policy, file_path="../../.git/config")
+        assert pinned("Bash", sub, command="git push origin HEAD")
+        assert pinned("Write", sub, file_path="../../AGENTS.md")
+        assert pinned("Write", sub, file_path=str(root / ".claude" / "settings.json"))
+        assert pinned("Bash", sub, command="ln -s /etc ../../etc-link")
+        # A payload cwd outside the pinned root denies every tool call, fail closed.
+        outside = root.parent
+        for name, tool_input in (
+            ("Bash", {"command": "git status"}),
+            ("Read", {"file_path": str(root / "src" / "app.py")}),
+            ("Write", {"file_path": str(root / "src" / "app.py")}),
+            ("Grep", {"pattern": "x", "path": str(root)}),
+            ("Glob", {"pattern": "*.py"}),
+        ):
+            for policy in ("branch", "release"):
+                assert pinned(name, outside, policy, **tool_input), (name, policy)
+        assert pinned("Bash", Path("/tmp"), command="ls")
+        # Without --root the payload cwd stays the root (older callers).
+        assert tool("Write", sub, file_path=str(root / "other" / "file.py"))
+        assert bash("cd ../..", sub)
+
+        # End to end: main() reads stdin and honours --root.
+        def run_pinned(payload: dict) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                [sys.executable, str(GUARD), "--root", str(root), "--policy", "branch"],
+                input=json.dumps(payload), capture_output=True, text=True, check=False,
+            )
+
+        for payload in (
+            {"tool_name": "Bash", "tool_input": {"command": "cd ../.."}, "cwd": str(sub)},
+            {"tool_name": "Write", "tool_input": {"file_path": str(root / "other" / "file.py")}, "cwd": str(sub)},
+        ):
+            ok = run_pinned(payload)
+            assert ok.returncode == 0 and ok.stdout == "", (payload, ok.stdout, ok.stderr)
+        for payload in (
+            {"tool_name": "Bash", "tool_input": {"command": "cd /tmp"}, "cwd": str(sub)},
+            {"tool_name": "Write", "tool_input": {"file_path": str(outside / "x.py")}, "cwd": str(sub)},
+            {"tool_name": "Bash", "tool_input": {"command": "git status"}, "cwd": str(outside)},
+        ):
+            no = run_pinned(payload)
+            assert no.returncode == 0, no.stderr
+            assert json.loads(no.stdout)["hookSpecificOutput"]["permissionDecision"] == "deny", payload
+
     print("Book Dev dispatch guard tests passed")
     return 0
 

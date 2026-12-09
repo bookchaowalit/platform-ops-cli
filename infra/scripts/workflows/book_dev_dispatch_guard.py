@@ -10,7 +10,9 @@ hook with ``--settings``. It reads the hook payload on stdin and denies:
       and credential-named environment variables, in any tool
     - writes outside the run's working directory (edit tools, shell
       redirections, ``tee``/``cp``/``mv``/``dd``), and links that point
-      outside it; /dev is fine
+      outside it; /dev is fine. With ``--root`` the working directory is
+      pinned at launch and the payload ``cwd`` (which follows every ``cd``) is
+      only where relative paths start; a ``cwd`` outside the root is denied
     - sudo, ``git reset --hard``, ``git clean``, force pushes, recursive ``rm``
       outside the working directory, environment dumps
   ``branch`` (build-review worktree)
@@ -130,9 +132,9 @@ class _Ctx:
     A `cd` inside `( ... )`, `$( ... )`, backticks or `bash -c` does not move the outer
     shell, so those scopes save and restore ``here``."""
 
-    def __init__(self, root: Path, policy: str) -> None:
+    def __init__(self, root: Path, policy: str, here: Path | None = None) -> None:
         self.root = root
-        self.here = root
+        self.here = here or root
         self.policy = policy
 
 
@@ -868,16 +870,23 @@ def _glob_selects_secret(selector: str, root: Path, cwd: Path | None = None, abs
     return False
 
 
-def decide(payload: dict, policy: str) -> str | None:
-    """Return a deny reason, or None to let Claude Code's normal permissions decide."""
+def decide(payload: dict, policy: str, root: Path | str | None = None) -> str | None:
+    """Return a deny reason, or None to let Claude Code's normal permissions decide.
+
+    ``root`` is the permitted root pinned at launch (``--root``). The payload ``cwd`` follows
+    every ``cd`` the agent makes, so it is only where relative paths start; without a pinned
+    root it is the root too (the older behaviour)."""
 
     tool = payload.get("tool_name") or ""
     tool_input = payload.get("tool_input") or {}
     cwd = Path(payload.get("cwd") or os.getcwd()).resolve()
+    pinned = Path(root).resolve() if root else cwd
+    if not _within(cwd, pinned):  # fail closed: the session has left the pinned root
+        return _deny("the session is outside the working directory")
     if tool == "PowerShell" and policy == "branch":
         return _deny("PowerShell commands cannot be checked; use Bash")
     if tool in SHELL_TOOLS:
-        reason = _command_reason(str(tool_input.get("command") or ""), _Ctx(cwd, policy))
+        reason = _command_reason(str(tool_input.get("command") or ""), _Ctx(pinned, policy, cwd))
         return _deny(reason) if reason else None
     # Grep/Glob select files by pattern too: `glob="**/.env"` reads what Read(.env) may not.
     if tool in {"Grep", "Glob"}:
@@ -902,7 +911,7 @@ def decide(payload: dict, policy: str) -> str | None:
         if SECRET_PATH_RE.search(" " + value + " ") or _secret_resolved(value, cwd):
             return _deny("secret and credential paths are off limits")
         if tool in WRITE_TOOLS:
-            reason = _write_reason(value, _Ctx(cwd, policy))
+            reason = _write_reason(value, _Ctx(pinned, policy, cwd))
             if reason:
                 return _deny(reason)
     return None
@@ -911,12 +920,13 @@ def decide(payload: dict, policy: str) -> str | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="PreToolUse guard for Book Dev dispatcher Claude runs.")
     parser.add_argument("--policy", choices=POLICIES, default="branch")
+    parser.add_argument("--root", help="permitted root, pinned at launch; the payload cwd only sets the starting directory")
     args = parser.parse_args(argv)
     try:
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
             raise ValueError("payload is not an object")
-        reason = decide(payload, args.policy)
+        reason = decide(payload, args.policy, args.root)
     except Exception as exc:  # fail closed: an unreadable call is not allowed through
         print(_deny(f"could not check this tool call ({type(exc).__name__})"), file=sys.stderr)
         return 2
