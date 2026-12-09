@@ -1047,7 +1047,11 @@ def goal_tests(tmp: Path) -> None:
     # run_provider's dry-run branch writes <dispatch_dir>/<label>.log; dispatch_dir is <ticket dir>/dispatch/<stamp>.
     dry_log = ticket_path.parent / "dispatch" / "20261208T000000Z" / "claude-build.log"
     assert dry_log.is_file(), dry_log
-    assert "STDIN: /goal " in dry_log.read_text(encoding="utf-8"), dry_log.read_text(encoding="utf-8")
+    dry_text = dry_log.read_text(encoding="utf-8")
+    # Strip the exact header and rendered command; the whole remainder must be the one /goal stdin line.
+    header = "DRY RUN\n" + " ".join(build_cmd) + "\n"
+    assert dry_text.startswith(header), dry_text
+    assert dry_text[len(header):] == "STDIN: " + goal_condition(report["flow"]["branch"]) + "\n", dry_text
 
     # Without --goal nothing changes.
     with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -200,7 +201,7 @@ def main() -> int:
             "printf x > .git/hooks/pre-push",
             "cat /proc/self/environ",
             "cat " + "../" * 30 + "home/someone/.config/gh/hosts.yml",
-            "cat " + str(Path.home() / ".ssh" / "config"),
+            "cat " + shlex.quote(str(Path.home() / ".ssh" / "config")),
         ]
         for command in security:
             assert bash(command, cwd, "branch"), command
@@ -214,10 +215,12 @@ def main() -> int:
             for path in (str(cache), short):
                 assert tool("Read", cwd, file_path=path), path
                 assert tool("Grep", cwd, path=path, pattern="token"), path
-                for command in (f"cat {path}", f"head -c 100 {path}", f"grep -i token {path}", f"cp {path} notes.txt"):
+                # Quote the absolute path; the `~/` form stays bare so a shell would still expand it.
+                word = path if path.startswith("~/") else shlex.quote(path)
+                for command in (f"cat {word}", f"head -c 100 {word}", f"grep -i token {word}", f"cp {word} notes.txt"):
                     assert bash(command, cwd, "branch") and bash(command, cwd, "release"), command
             assert bash("cat $HOME/" + cache.relative_to(home).as_posix(), cwd), cache
-            assert bash("cat " + "../" * 30 + cache.relative_to(Path("/")).as_posix(), cwd), cache
+            assert bash("cat " + shlex.quote("../" * 30 + cache.relative_to(Path("/")).as_posix()), cwd), cache
         assert tool("Grep", cwd, path="~", pattern="access_token")
         assert tool("Grep", cwd, path=str(home / ".claude"), pattern="access_token")
         assert tool("Glob", cwd, pattern="~/.claude/.cred*")
@@ -424,14 +427,14 @@ def main() -> int:
             assert pinned("Write", sub, policy, file_path="../../other/file.py") is None
             assert pinned("Write", sub, policy, file_path=str(root.parent / "escape.py"))
             assert pinned("Write", sub, policy, file_path="../../../escape.py")
-            assert pinned("Bash", sub, policy, command=f"cd {root}") is None
+            assert pinned("Bash", sub, policy, command=f"cd {shlex.quote(str(root))}") is None
             assert pinned("Bash", sub, policy, command="cd ../..") is None
             assert pinned("Bash", sub, policy, command="cd ../.. && echo x > other/f.txt") is None
             assert pinned("Bash", sub, policy, command="cd /tmp")
-            assert pinned("Bash", sub, policy, command=f"cd {root}/..")
+            assert pinned("Bash", sub, policy, command=f"cd {shlex.quote(str(root))}/..")
             assert pinned("Bash", sub, policy, command="cd ../../..")
             assert pinned("Bash", sub, policy, command="echo x > f.txt") is None  # lands in sub/dir
-            assert pinned("Bash", sub, policy, command=f"echo x > {root / 'other' / 'f.txt'}") is None
+            assert pinned("Bash", sub, policy, command=f"echo x > {shlex.quote(str(root / 'other' / 'f.txt'))}") is None
             assert pinned("Bash", sub, policy, command="echo x > ../../../f.txt")
             assert pinned("Bash", sub, policy, command="rm -rf ../../../other-repo")
             # Every other rule still holds from the pinned root.
