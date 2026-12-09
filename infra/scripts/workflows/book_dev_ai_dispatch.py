@@ -416,9 +416,14 @@ def write_prompt_file(prompt: str, dispatch_dir: Path, name: str = "prompt.md") 
     return path
 
 
-def guard_settings(policy: str) -> str:
-    """Claude Code --settings JSON that runs the dispatch guard before every tool call."""
-    command = shlex.join([sys.executable, str(GUARD_SCRIPT), "--policy", policy])
+def guard_settings(policy: str, root: Path) -> str:
+    """Claude Code --settings JSON that runs the dispatch guard before every tool call.
+
+    ``root`` is the run's working directory, pinned here: the hook payload's cwd follows
+    every `cd`, so after `cd sub` it would otherwise shrink the permitted root to `sub`."""
+    command = shlex.join([
+        sys.executable, str(GUARD_SCRIPT), "--root", str(Path(root).resolve()), "--policy", policy,
+    ])
     return json.dumps({"hooks": {"PreToolUse": [
         {"matcher": "*", "hooks": [{"type": "command", "command": command, "timeout": 30}]},
     ]}})
@@ -533,7 +538,7 @@ def build_provider_command(
             "--mcp-config",
             '{"mcpServers":{}}',
             "--settings",
-            guard_settings(guard),
+            guard_settings(guard, cwd),  # cwd is where the provider is started (the worktree for a build)
             "--max-turns",
             str(max_turns),
             # Goal mode: the brief rides in the system prompt and the run has a dollar ceiling.
