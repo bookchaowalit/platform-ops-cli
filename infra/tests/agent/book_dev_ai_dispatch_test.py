@@ -1694,10 +1694,7 @@ def relative_ticket_tests(tmp: Path) -> None:
                         assert Path(value).is_absolute(), (flow, item["provider"], value)
                     if add_dirs:  # the ticket and skill folders themselves, not same-named folders in the worktree
                         assert {tmp.resolve(), skill_dir.resolve()} <= {Path(v).resolve() for v in add_dirs}, add_dirs
-                    for prompt_file in (tmp / "dispatch").rglob("*prompt.md"):  # the skill path Claude is told to read
-                        text = prompt_file.read_text(encoding="utf-8")
-                        if "SKILL.md" in text:
-                            assert f"Read {skill_dir.resolve() / 'SKILL.md'} first." in text, prompt_file
+                    # The skill line Claude reads is checked on the live path in skill_line_tests.
                     for flag in ("--append-system-prompt-file", "--output-last-message", "-o", "--output-schema"):
                         if flag in command:
                             assert Path(command[command.index(flag) + 1]).is_absolute(), (flag, command)
@@ -1712,6 +1709,123 @@ def relative_ticket_tests(tmp: Path) -> None:
                           dry_run=True)
     command = report["results"][0]["command"]
     assert command[command.index("--add-dir") + 1] == str(ticket_path.parent), command
+
+
+def skill_line_fixture(tmp: Path) -> tuple[Path, Path, str]:
+    """A live build-review fixture whose skill file sits at a relative path (like SOLO_SKILLS_ROOT=skills)."""
+    os.environ["BOOK_DEV_PLANNER"] = "none"
+    ticket_path = sample_ticket(tmp)
+    repo = tmp / "repo"
+    (repo / ".git").rmdir()
+    git_repo(repo)
+    origin = tmp / "origin.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "-C", str(repo), "remote", "add", "origin", str(origin)], check=True)
+    subprocess.run(["git", "-C", str(repo), "push", "-q", "origin", "main"], check=True)
+    skill_dir = tmp / "skills" / "book-dev-engineering-loop"
+    skill_dir.mkdir(parents=True)
+    (skill_dir / "SKILL.md").write_text("# skill\n", encoding="utf-8")
+    rel_skill_file = Path("skills") / "book-dev-engineering-loop" / "SKILL.md"
+    return ticket_path, rel_skill_file, f"Read {skill_dir.absolute() / 'SKILL.md'} first."
+
+
+def skill_line_build_review_tests(tmp: Path) -> None:
+    """Layer 1, build_review -> run_provider on the live (not dry-run) path, run_provider faked.
+
+    Every Claude builder call (initial build and fix round, with and without goal mode) carries the
+    absolute SKILL.md line in what Claude reads: the stdin prompt, or in goal mode the system-prompt file."""
+    ticket_path, rel_skill_file, skill_line = skill_line_fixture(tmp)
+    opened = {"status": "opened", "url": "https://github.com/o/r/pull/9"}
+    previous = Path.cwd()
+    os.chdir(tmp)  # a relative ticket and skill file: a relative path leaking through would show
+    try:
+        rel_ticket = Path(ticket_path.name)
+        stamps = ["20261209T170000Z", "20261209T170001Z"]
+        with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+            "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+        ), mock.patch("book_dev_ai_dispatch._now_stamp", side_effect=stamps), mock.patch(
+            "book_dev_ai_dispatch.SKILL_FILE", rel_skill_file
+        ):
+            for goal in (False, True):
+                run, _calls = fake_provider(["BLOCKING", "PASS"])
+                seen: list[dict] = []
+
+                def recording(provider, *, _run=run, _seen=seen, **kwargs):
+                    prompt_file = kwargs.get("prompt_file")
+                    _seen.append({
+                        "provider": provider, "mode": kwargs["mode"], "label": kwargs["label"],
+                        "prompt": kwargs["prompt"], "goal": kwargs.get("goal"), "prompt_file": prompt_file,
+                        "prompt_file_text": Path(prompt_file).read_text(encoding="utf-8") if prompt_file else None,
+                    })
+                    return _run(provider, **kwargs)
+
+                with mock.patch("book_dev_ai_dispatch.run_provider", side_effect=recording), mock.patch(
+                    "book_dev_ai_dispatch.open_pull_request", return_value=opened
+                ):
+                    report = dispatch(ticket_path=rel_ticket, providers=["claude"], reviewer="codex",
+                                      mode="implement", write_ticket=False, goal=goal)
+                assert report["status"] == "dispatched", (goal, report)
+                builds = [c for c in seen if c["provider"] == "claude" and c["mode"] == "implement"]
+                assert [c["label"] for c in builds] == ["claude-build", "claude-fix-1"], (goal, seen)
+                assert "Fix round 1" in builds[1]["prompt"], "the second call is the fix round"
+                for call in builds:
+                    if goal:
+                        # Claude reads only the /goal line on stdin; the brief is the system-prompt file.
+                        assert call["goal"] and call["goal"].startswith("/goal "), call["label"]
+                        assert Path(call["prompt_file"]).is_absolute(), (call["label"], call["prompt_file"])
+                        assert skill_line in call["prompt_file_text"], (call["label"], call["prompt_file"])
+                    else:
+                        assert call["goal"] is None, call["label"]
+                        assert skill_line in call["prompt"], call["label"]
+    finally:
+        os.chdir(previous)
+
+
+def skill_line_run_provider_tests(tmp: Path) -> None:
+    """Layer 2, run_provider -> process with _run_process faked: what reaches the Claude process.
+
+    A relative brief and a cwd other than the test's: non-goal, stdin carries the SKILL.md line; goal,
+    --append-system-prompt-file names the resolved brief, which carries it."""
+    import book_dev_ai_dispatch as d
+
+    ticket_path, rel_skill_file, skill_line = skill_line_fixture(tmp)
+    ticket = json.loads(ticket_path.read_text(encoding="utf-8"))
+    worktree = tmp / "elsewhere"
+    worktree.mkdir()
+    dispatch_dir = tmp / "layer2"
+    rel_brief = Path("layer2") / "prompt.md"
+    captured: list[dict] = []
+
+    def fake_run(command, *, input=None, cwd=None, **_kwargs):
+        captured.append({"command": command, "input": input, "cwd": cwd})
+        return subprocess.CompletedProcess(command, 0, "done", "")
+
+    line = d.goal_condition("ai/2135-x")
+    previous = Path.cwd()
+    os.chdir(tmp)
+    try:
+        with mock.patch("book_dev_ai_dispatch.SKILL_FILE", rel_skill_file), mock.patch(
+            "book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]
+        ), mock.patch("book_dev_ai_dispatch._run_process", side_effect=fake_run):
+            prompt = build_prompt(ticket, mode="implement", branch="ai/2135-x", worktree=worktree)
+            d.write_prompt_file(prompt, Path("layer2"))
+            assert not rel_brief.is_absolute() and Path.cwd() != worktree
+            for goal in (None, line):
+                result = run_provider("claude", prompt=prompt, prompt_file=rel_brief, mode="implement",
+                                      max_turns=10, timeout_sec=60, dry_run=False, dispatch_dir=dispatch_dir,
+                                      cwd=worktree, guard="branch", goal=goal, budget_usd=3.0 if goal else None)
+                assert result["status"] == "dispatched", result
+        plain, goal_call = captured
+        assert plain["cwd"] == goal_call["cwd"] == str(worktree)
+        assert "--append-system-prompt-file" not in plain["command"]
+        assert skill_line in plain["input"], plain["input"]
+        assert goal_call["input"] == line
+        sent = goal_call["command"][goal_call["command"].index("--append-system-prompt-file") + 1]
+        assert Path(sent).is_absolute(), sent
+        assert Path(sent) == rel_brief.resolve() == (dispatch_dir / "prompt.md").resolve(), sent
+        assert skill_line in Path(sent).read_text(encoding="utf-8"), sent
+    finally:
+        os.chdir(previous)
 
 
 def main() -> int:
@@ -1870,6 +1984,10 @@ def main() -> int:
         goal_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         relative_ticket_tests(Path(temp_dir))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        skill_line_build_review_tests(Path(temp_dir))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        skill_line_run_provider_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         planner_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
