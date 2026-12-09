@@ -1048,8 +1048,10 @@ def goal_tests(tmp: Path) -> None:
     dry_log = ticket_path.parent / "dispatch" / "20261208T000000Z" / "claude-build.log"
     assert dry_log.is_file(), dry_log
     dry_text = dry_log.read_text(encoding="utf-8")
-    stdin_lines = [line for line in dry_text.splitlines() if line.startswith("STDIN:")]
-    assert stdin_lines == ["STDIN: " + goal_condition(report["flow"]["branch"])], dry_text
+    # Exactly one STDIN marker, and everything from it to the end of the log is the /goal line.
+    assert dry_text.count("STDIN:") == 1, dry_text
+    stdin_section = dry_text[dry_text.index("STDIN:"):]
+    assert stdin_section == "STDIN: " + goal_condition(report["flow"]["branch"]) + "\n", dry_text
 
     # Without --goal nothing changes.
     with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(

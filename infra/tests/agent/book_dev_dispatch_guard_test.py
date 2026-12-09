@@ -220,7 +220,7 @@ def main() -> int:
                 for command in (f"cat {word}", f"head -c 100 {word}", f"grep -i token {word}", f"cp {word} notes.txt"):
                     assert bash(command, cwd, "branch") and bash(command, cwd, "release"), command
             assert bash("cat $HOME/" + cache.relative_to(home).as_posix(), cwd), cache
-            assert bash("cat " + "../" * 30 + cache.relative_to(Path("/")).as_posix(), cwd), cache
+            assert bash("cat " + shlex.quote("../" * 30 + cache.relative_to(Path("/")).as_posix()), cwd), cache
         assert tool("Grep", cwd, path="~", pattern="access_token")
         assert tool("Grep", cwd, path=str(home / ".claude"), pattern="access_token")
         assert tool("Glob", cwd, pattern="~/.claude/.cred*")
