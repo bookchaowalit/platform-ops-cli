@@ -47,6 +47,16 @@ own only after the owner sets `RAILWAY_TOKEN`.
 and 7 CPU each. The architecture-docs CI went from 12 min (all jobs one after another) to 7 min (two at a
 time). Adding a runner means running `run.sh up` for both instances.
 
+**Instance 2 moved to asus-pve (2026-12-10, owner decision):** Fedora (Ryzen 7 4700U, 8 threads) ran both
+containers at load 8 and 70 °C while asus-pve (Ryzen 5 7535HS, 12 threads) averaged 0.8 % CPU. `ci-runner-local-2`
+now runs in VM 210 `vivobook-s14-ci-runner` on asus-pve (SSH alias `ci-s14`, user `ci`, Docker from apt,
+5 GB / 6 CPU, VM 6 GiB with balloon floor 5 GiB, firewall group `client-dev`: internet only, no home LAN). The
+registrations were copied from Fedora unchanged (same `local2-*` names, no new tokens). On Fedora the old
+container is stopped with restart policy `no` and kept for rollback: to go back, stop the one on `ci-s14`
+first, then `docker update --restart unless-stopped ci-runner-local-2 && docker start ci-runner-local-2` on
+Fedora. Never run both: they share registrations. The image on `ci-s14` is built there from this folder
+(`~/ci-runner`).
+
 **Docker-capable runners (2026-11-10):** `local/run-docker.sh` runs `docker-<name>` runners (labels
 `self-hosted,linux,x64,docker`, list `local/runners-docker.txt`: the orgs plus private repos with a Dockerfile)
 on Fedora under the unprivileged user `ci-docker` with rootless podman, as a podman Quadlet user service
