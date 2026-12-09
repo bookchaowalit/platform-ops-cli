@@ -1044,9 +1044,10 @@ def goal_tests(tmp: Path) -> None:
     assert prompt_file.name == "prompt.md" and "Hard stop rules" in prompt_file.read_text(encoding="utf-8")
     assert build_cmd[build_cmd.index("--max-budget-usd") + 1] == "7.5"
     assert "--append-system-prompt-file" not in review_cmd and "--max-budget-usd" not in review_cmd
-    dry_log = Path(report["outputs"]["dir"]) / "claude-build.log" if "dir" in report["outputs"] else None
-    if dry_log is not None and dry_log.exists():
-        assert "STDIN: /goal " in dry_log.read_text(encoding="utf-8")
+    # run_provider's dry-run branch writes <dispatch_dir>/<label>.log; dispatch_dir is <ticket dir>/dispatch/<stamp>.
+    dry_log = ticket_path.parent / "dispatch" / "20261208T000000Z" / "claude-build.log"
+    assert dry_log.is_file(), dry_log
+    assert "STDIN: /goal " in dry_log.read_text(encoding="utf-8"), dry_log.read_text(encoding="utf-8")
 
     # Without --goal nothing changes.
     with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
@@ -1055,6 +1056,9 @@ def goal_tests(tmp: Path) -> None:
         plain = dispatch(**common, dry_run=True)
     assert plain["flow"]["goal"] is None
     assert "--append-system-prompt-file" not in plain["results"][0]["command"]
+    plain_log = ticket_path.parent / "dispatch" / "20261208T000001Z" / "claude-build.log"
+    assert plain_log.is_file(), plain_log
+    assert "STDIN:" not in plain_log.read_text(encoding="utf-8"), plain_log.read_text(encoding="utf-8")
 
     # A real run sends the /goal line, not the brief, on stdin; codex refuses goal mode.
     dispatch_dir = tmp / "goal-run"
@@ -1843,7 +1847,16 @@ def skill_line_build_review_tests(tmp: Path) -> None:
                 assert report["status"] == "dispatched", (goal, report)
                 builds = [c for c in seen if c["provider"] == "claude" and c["mode"] == "implement"]
                 assert [c["label"] for c in builds] == ["claude-build", "claude-fix-1"], (goal, seen)
-                assert "Fix round 1" in builds[1]["prompt"], "the second call is the fix round"
+                if goal:
+                    # Claude reads the system-prompt file, not `prompt`: the fix round's own file must carry
+                    # the fix-round marker and the reviewer's finding, not reuse the initial build's brief.
+                    fix_text = builds[1]["prompt_file_text"]
+                    assert "Fix round 1" in fix_text, builds[1]["prompt_file"]
+                    assert "a.py:1" in fix_text and "fix it" in fix_text, builds[1]["prompt_file"]
+                    assert Path(builds[1]["prompt_file"]).resolve() != Path(builds[0]["prompt_file"]).resolve(), (
+                        builds[0]["prompt_file"], builds[1]["prompt_file"])
+                else:
+                    assert "Fix round 1" in builds[1]["prompt"], "the second call is the fix round"
                 for call in builds:
                     if goal:
                         # Claude reads only the /goal line on stdin; the brief is the system-prompt file.
