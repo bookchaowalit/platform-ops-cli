@@ -1408,6 +1408,37 @@ def description_tests(tmp: Path) -> None:
     assert f"\n{d.TRUNCATED_MARK}\n" in review and "ก" * (d.DESCRIPTION_LIMIT + 1) not in review, review[-200:]
 
 
+def acceptance_fallback_tests(tmp: Path) -> None:
+    """Without a task description the reviewer reads the ticket markdown; out-of-scope findings don't block."""
+    import book_dev_ai_dispatch as d
+
+    ticket = json.loads(sample_ticket(tmp).read_text())
+    ticket["selected"]["task"].pop("description", None)
+    (tmp / "current.md").write_text(
+        "# Ticket\n\nScope: dedup one line.\n\nNon-goals:   no idempotency keys\n", encoding="utf-8")
+
+    def acceptance(prompt: str) -> str:
+        return prompt.split("Acceptance:\n", 1)[1].split("\nReview commit", 1)[0]
+
+    review = d.build_review_prompt(ticket, base="abc", head="def", branch="ai/x")
+    assert "Non-goals: no idempotency keys" in acceptance(review).splitlines(), review[:600]
+    assert "out of scope or a non-goal is non-blocking" in review, review
+    assert "possible follow-up" in review and "worse than before" in review, review
+    escalation = d.build_escalation_prompt(ticket, base="abc", head="def", branch="ai/x", reviews=["r"])
+    assert "Non-goals: no idempotency keys" in escalation.splitlines(), escalation[:600]
+
+    ticket["selected"]["task"]["description"] = "Use the task description."
+    review = d.build_review_prompt(ticket, base="abc", head="def", branch="ai/x")
+    assert acceptance(review) == "Use the task description.", acceptance(review)
+    assert "idempotency" not in review, review
+
+    ticket["selected"]["task"]["description"] = ""
+    ticket["outputs"]["markdown"] = str(tmp / "missing.md")
+    review = d.build_review_prompt(ticket, base="abc", head="def", branch="ai/x")
+    assert acceptance(review) == "", acceptance(review)
+    assert "out of scope or a non-goal is non-blocking" in review, review
+
+
 def dependency_tests(tmp: Path) -> None:
     """The dispatcher runs `npm ci --ignore-scripts` before the builder and in each review checkout."""
     import book_dev_ai_dispatch as d
@@ -2350,6 +2381,8 @@ def main() -> int:
         build_review_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         description_tests(Path(temp_dir))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        acceptance_fallback_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         goal_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
