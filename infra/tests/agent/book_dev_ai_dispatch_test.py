@@ -2160,6 +2160,38 @@ def base_branch_tests(tmp: Path) -> None:
     field = {"selected": {"repository": {"base_branch": "release"}}}
     assert d._origin_base(single, field) == ("release", release_sha)
 
+    # The clone's own remote.origin.fetch mappings never apply: one that maps origin's main onto a local
+    # branch neither moves that branch nor (with the branch checked out in another worktree) blocks the fetch.
+    kept_sha = git(repo, "rev-parse", "refs/remotes/origin/main")
+    git(repo, "branch", "owner-main", kept_sha)
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/heads/owner-main")
+    owner_tree = tmp / "owner-tree"
+    git(repo, "worktree", "add", "-q", str(owner_tree), "owner-main")
+    git(seed, "checkout", "-q", "main")
+    git(seed, "commit", "-q", "--allow-empty", "-m", "main moves")
+    git(seed, "push", "-q", "origin", "main")
+    moved_main = git(origin, "rev-parse", "main")
+    checkout_before = (git(repo, "symbolic-ref", "-q", "HEAD"), git(repo, "rev-parse", "HEAD"))
+    assert d._origin_base(repo, base_ticket) == ("main", moved_main)
+    assert git(repo, "rev-parse", "refs/heads/owner-main") == kept_sha, "the owner's branch did not move"
+    assert (git(repo, "symbolic-ref", "-q", "HEAD"), git(repo, "rev-parse", "HEAD")) == checkout_before
+    git(repo, "worktree", "remove", str(owner_tree))
+    git(repo, "branch", "-D", "owner-main")
+    git(repo, "config", "--unset", "remote.origin.fetch", r"refs/heads/owner-main$")
+
+    # A cached origin/HEAD naming a non-UTF-8 branch: the dry run still reports, with the base unset.
+    raw_head = b"refs/remotes/origin/y\xff"
+    subprocess.run([b"git", b"-C", bytes(repo), b"symbolic-ref", b"refs/remotes/origin/HEAD", raw_head], check=True)
+    assert d._pr_base_branch(repo, base_ticket, remote=False) is None
+    ticket_path.write_text(json.dumps(base_ticket))
+    with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+        "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+    ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none"}):
+        report = dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
+                          write_ticket=False, dry_run=True)
+    assert report["status"] in {"dry_run", "unavailable"}, report
+    assert report["flow"]["base_branch"] is None and report["flow"]["base"] is None, report["flow"]
+
     # No cached origin/HEAD and no ticket field: a dry run says main.
     git(repo, "remote", "set-head", "origin", "-d")
     assert d._pr_base_branch(repo, base_ticket, remote=False) == "main"

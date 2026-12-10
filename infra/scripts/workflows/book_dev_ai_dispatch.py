@@ -2350,10 +2350,19 @@ def _pr_base_branch(repo_dir: Path, ticket: dict[str, Any], *, remote: bool = Tr
                     return None  # a default branch the ticket/JSON flow cannot carry: fail, never guess main
         return "main"
     # The full ref: --short can abbreviate to remotes/origin/<x> when a local branch is named origin/<x>.
-    head = _git(repo_dir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.rstrip("\n")
-    prefix = "refs/remotes/origin/"
-    if head.startswith(prefix) and head != prefix + "HEAD":
-        return head[len(prefix):]
+    # Bytes: git allows a non-UTF-8 ref name, which text decoding would raise on before the report is written.
+    try:
+        cached = subprocess.run(["git", "-C", str(repo_dir), "symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
+                                capture_output=True, check=False, timeout=120)
+    except subprocess.TimeoutExpired:
+        return None
+    head = cached.stdout.rstrip(b"\n") if cached.returncode == 0 else b""
+    prefix_bytes = b"refs/remotes/origin/"
+    if head.startswith(prefix_bytes) and head != prefix_bytes + b"HEAD":
+        try:
+            return head[len(prefix_bytes):].decode("utf-8")
+        except UnicodeDecodeError:
+            return None  # the cached default cannot be carried as a name: base unset, never a guess at main
     return "main"
 
 
@@ -2361,11 +2370,13 @@ def _fetch_origin_branch(repo_dir: Path, base_branch: str) -> bool:
     """Fetch origin's <base_branch> into refs/remotes/origin/<base_branch>.
 
     The name comes from a ticket: it must be a plain branch name, never an option or a refspec.
-    The explicit refspec updates the tracking ref even in a single-branch clone."""
+    The explicit refspec updates the tracking ref even in a single-branch clone. --refmap= drops the
+    clone's remote.origin.fetch mappings, which git would otherwise also apply: one mapping origin's
+    branch onto a local branch would move the owner's branch, or fail the fetch when it is checked out."""
     if not _plain_branch_name(repo_dir, base_branch):
         return False
     refspec = f"+refs/heads/{base_branch}:refs/remotes/origin/{base_branch}"
-    return _git(repo_dir, "fetch", "-q", "origin", refspec).returncode == 0
+    return _git(repo_dir, "fetch", "-q", "--refmap=", "origin", refspec).returncode == 0
 
 
 def _plain_branch_name(repo_dir: Path, name: str) -> bool:
