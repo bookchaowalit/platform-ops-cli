@@ -130,5 +130,44 @@ class ReconcileOverdueLocalDateTest(unittest.TestCase):
         self.assertEqual(store.updates, [('t1', {'due_date': '2026-01-02'})])
 
 
+class MainTokenCheckTest(unittest.TestCase):
+    """Without a token, main() stops before any run that calls Todoist."""
+
+    def _run_main(self, argv):
+        phases = {name: patch.object(rot, name, return_value=(0, 0) if name == 'reconcile_overdue' else 0)
+                  for name in ('reconcile_overdue', 'pull_completed', 'push_new_tasks', 'auto_cleanup')}
+        mocks = {name: p.start() for name, p in phases.items()}
+        self.addCleanup(patch.stopall)
+        out = io.StringIO()
+        with patch.object(rot, 'TOKEN', None), \
+                patch.object(sys, 'argv', ['reconcile_overdue_tasks.py', *argv]), \
+                patch('sys.stdout', out):
+            try:
+                rot.main()
+                code = None
+            except SystemExit as e:
+                code = e.code
+        return code, mocks, out.getvalue()
+
+    def test_dry_run_without_token_exits_before_calling_todoist(self):
+        code, mocks, out = self._run_main([])
+        self.assertEqual(code, 1)
+        self.assertIn('TODOIST_API_TOKEN not set', out)
+        for name in ('reconcile_overdue', 'pull_completed', 'push_new_tasks'):
+            mocks[name].assert_not_called()
+
+    def test_archive_only_without_token_runs_cleanup(self):
+        code, mocks, _ = self._run_main(['--archive-only'])
+        self.assertIsNone(code)
+        mocks['auto_cleanup'].assert_called_once()
+
+    def test_local_only_without_token_runs_reconcile(self):
+        code, mocks, _ = self._run_main(['--local-only'])
+        self.assertIsNone(code)
+        mocks['reconcile_overdue'].assert_called_once()
+        mocks['pull_completed'].assert_not_called()
+        mocks['push_new_tasks'].assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()
