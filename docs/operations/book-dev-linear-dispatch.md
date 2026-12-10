@@ -25,7 +25,7 @@
 | 5. CI | GitHub Actions ของ repo | PR | CI ต้องผ่าน |
 | 6. Merge/Deploy | เจ้าของ | – | dispatcher ไม่ merge และไม่ deploy เอง |
 
-Base branch (ทั้ง flow นี้และ flow planner) มาจากฟิลด์ optional `selected.repository.base_branch` ใน ticket ถ้าไม่ได้ตั้ง ใช้ default branch ของ remote (`refs/remotes/origin/HEAD`) ถ้าไม่มีใช้ `main` — ไม่ใช้ branch ที่ checkout ของเจ้าของเปิดอยู่ (หรือ detached HEAD) และไม่แตะ checkout นั้น
+Base branch (ทั้ง flow นี้และ flow planner) มาจากฟิลด์ optional `selected.repository.base_branch` ใน ticket ถ้าไม่ได้ตั้ง ถาม remote ตรง ๆ ว่า default branch คืออะไร (`git ls-remote --symref origin HEAD`; ไม่เชื่อ `refs/remotes/origin/HEAD` ที่ cache ไว้ซึ่งอาจเก่า) ใช้ `main` เฉพาะเมื่อ remote ตอบว่าไม่มี default branch ถ้าติดต่อ remote ไม่ได้ flow จะ fail ด้วย `could not fetch` — ไม่ใช้ branch หรือ commit ที่ checkout ของเจ้าของเปิดอยู่ (หรือ detached HEAD / orphan ที่ยังไม่มี commit) และไม่แตะ checkout นั้น; dry run อ่านแค่ ref ที่ cache ไว้ ไม่ต่อ network
 
 ผลลัพธ์ต่อ issue (`status` ใน report): `dispatched` = เปิด PR แล้ว, `review_blocked` = แก้ 2 รอบแล้ว Codex ยังไม่ผ่าน หรือ branch แก้ไฟล์คำสั่ง agent (`AGENTS.md`, `CLAUDE.md`, `.codex/`, `.claude/`, …) ที่ Codex จะโหลดเป็นคำสั่งตัวเอง จึงไม่ส่งรีวิว (เก็บ worktree ไว้ให้เจ้าของตัดสิน),
 `no_changes` = Claude ไม่ได้แก้อะไร (ลบ worktree), `uncommitted_changes` = แก้แล้วแต่ไม่ commit,

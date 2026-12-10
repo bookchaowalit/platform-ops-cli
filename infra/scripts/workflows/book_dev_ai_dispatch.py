@@ -1982,8 +1982,10 @@ def build_review(
     builder_commits = builder not in DISPATCHER_COMMITS
 
     branch = _branch_name(ticket, stamp)
-    base_branch = _pr_base_branch(repo_dir, ticket)
-    base = _git(repo_dir, "rev-parse", "--verify", "-q", "HEAD").stdout.strip()
+    # Live runs ask the remote for its default branch; a dry run only reads the cached tracking refs.
+    base_branch = _pr_base_branch(repo_dir, ticket, remote=not dry_run)
+    # The owner's checkout is never the base. A dry run shows the cached origin/<base> commit when there is one.
+    base = _cached_origin_sha(repo_dir, base_branch) if dry_run and base_branch else None
     # Absolute: git -C <repo> and the builder's cwd must name the same directory.
     worktree = (dispatch_dir.parent.parent / "worktrees" / f"{repo_dir.name}-{stamp}").resolve()
     flow: dict[str, Any] = {
@@ -2035,8 +2037,6 @@ def build_review(
         statuses = {item["status"] for item in results}
         return ("dry_run" if statuses == {"dry_run"} else "unavailable"), results, flow
 
-    if not base:
-        return "failed", results, {**flow, "error": "repository has no HEAD commit"}
     availability = provider_availability()
     missing = [name for name in (builder, reviewer) if not _trusted_cli(availability[name]["command"])]
     if missing:
@@ -2044,6 +2044,8 @@ def build_review(
         return "unavailable", results, {**flow, "error": f"CLI not found: {', '.join(missing)}"}
     # Branch from the PR target as the remote has it, so local unpushed commits
     # cannot ride into the PR outside the reviewed range.
+    if base_branch is None:
+        return "failed", results, {**flow, "error": "could not fetch origin's default branch"}
     if not _fetch_origin_branch(repo_dir, base_branch):
         return "failed", results, {**flow, "error": f"could not fetch origin/{base_branch}"}
     base = _git(repo_dir, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{base_branch}").stdout.strip()
@@ -2312,13 +2314,26 @@ def build_review(
     return "dispatched", results, flow
 
 
-def _pr_base_branch(repo_dir: Path, ticket: dict[str, Any]) -> str:
+def _pr_base_branch(repo_dir: Path, ticket: dict[str, Any], *, remote: bool = True) -> str | None:
     """The PR target: the ticket's selected.repository.base_branch, else origin's default branch,
-    else main. Never the checkout's current branch: the owner may have anything open, or a detached HEAD."""
+    else main. Never the checkout's current branch: the owner may have anything open, or a detached HEAD.
+
+    remote=True asks origin itself (a clone's cached origin/HEAD goes stale when the default changes):
+    None when origin cannot be asked, main only when origin answers without a default branch.
+    remote=False (dry runs) reads the cached refs/remotes/origin/HEAD and never touches the network."""
     repo = (ticket.get("selected") or {}).get("repository") or {}
     named = repo.get("base_branch") if isinstance(repo, dict) else None
     if isinstance(named, str) and named.strip():
         return named.strip()
+    if remote:
+        listed = _git(repo_dir, "ls-remote", "--symref", "origin", "HEAD")
+        if listed.returncode != 0:
+            return None
+        for line in listed.stdout.splitlines():
+            target, _, name = line.partition("\t")
+            if name == "HEAD" and target.startswith("ref: refs/heads/"):
+                return target[len("ref: refs/heads/"):]
+        return "main"
     # The full ref: --short can abbreviate to remotes/origin/<x> when a local branch is named origin/<x>.
     head = _git(repo_dir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.strip()
     prefix = "refs/remotes/origin/"
@@ -2332,17 +2347,30 @@ def _fetch_origin_branch(repo_dir: Path, base_branch: str) -> bool:
 
     The name comes from a ticket: it must be a plain branch name, never an option or a refspec.
     The explicit refspec updates the tracking ref even in a single-branch clone."""
-    if not base_branch or base_branch.startswith("-") or ":" in base_branch or "\0" in base_branch:
-        return False
-    if _git(repo_dir, "check-ref-format", f"refs/heads/{base_branch}").returncode != 0:
+    if not _plain_branch_name(repo_dir, base_branch):
         return False
     refspec = f"+refs/heads/{base_branch}:refs/remotes/origin/{base_branch}"
     return _git(repo_dir, "fetch", "-q", "origin", refspec).returncode == 0
 
 
+def _plain_branch_name(repo_dir: Path, name: str) -> bool:
+    """A plain branch name, never an option, a refspec or a NUL (the name can come from a ticket)."""
+    if not name or name.startswith("-") or ":" in name or "\0" in name:
+        return False
+    return _git(repo_dir, "check-ref-format", f"refs/heads/{name}").returncode == 0
+
+
+def _cached_origin_sha(repo_dir: Path, base_branch: str) -> str | None:
+    """The cached refs/remotes/origin/<base_branch> commit, without fetching; None when there is none."""
+    if not _plain_branch_name(repo_dir, base_branch):
+        return None
+    ref = f"refs/remotes/origin/{base_branch}^{{commit}}"
+    return _git(repo_dir, "rev-parse", "--verify", "-q", ref).stdout.strip() or None
+
+
 def _origin_base(repo_dir: Path, ticket: dict[str, Any]) -> tuple[str, str] | None:
     base_branch = _pr_base_branch(repo_dir, ticket)
-    if not _fetch_origin_branch(repo_dir, base_branch):
+    if base_branch is None or not _fetch_origin_branch(repo_dir, base_branch):
         return None
     base = _git(repo_dir, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{base_branch}").stdout.strip()
     return (base_branch, base) if base else None
