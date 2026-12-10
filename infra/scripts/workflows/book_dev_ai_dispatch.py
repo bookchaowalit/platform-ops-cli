@@ -2332,7 +2332,7 @@ def _fetch_origin_branch(repo_dir: Path, base_branch: str) -> bool:
 
     The name comes from a ticket: it must be a plain branch name, never an option or a refspec.
     The explicit refspec updates the tracking ref even in a single-branch clone."""
-    if not base_branch or base_branch.startswith("-") or ":" in base_branch:
+    if not base_branch or base_branch.startswith("-") or ":" in base_branch or "\0" in base_branch:
         return False
     if _git(repo_dir, "check-ref-format", f"refs/heads/{base_branch}").returncode != 0:
         return False
@@ -2446,6 +2446,12 @@ def planned_build(*, ticket: dict[str, Any], ticket_path: Path, dispatch_dir: Pa
     if not origin:
         return build_review(ticket=ticket, dispatch_dir=dispatch_dir, stamp=stamp, dry_run=False, open_pr=open_pr, **common)
     base_branch, base = origin
+    # Pin the name: the children, the final review and the PR use this branch even if origin/HEAD moves.
+    ticket = json.loads(json.dumps(ticket))
+    selected = ticket.setdefault("selected", {})
+    if not isinstance(selected.get("repository"), dict):
+        selected["repository"] = {}
+    selected["repository"]["base_branch"] = base_branch
     subtasks, planned = run_planner(ticket, repo_dir=repo_dir, base=base, dispatch_dir=dispatch_dir,
                                     model=planner_model, parallel=parallel, max_turns=max_turns, timeout_sec=timeout_sec)
     planner = {"model": planner_model, "status": planned["status"], "report": planned.get("last_message"),

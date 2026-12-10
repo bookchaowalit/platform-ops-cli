@@ -2008,7 +2008,7 @@ def base_branch_tests(tmp: Path) -> None:
         assert after == before, (name, before, after)
     # A ticket value that is an option or a refspec never reaches git fetch; the flow fails as before.
     refs_before = git(repo, "for-each-ref")
-    for bad in ("--upload-pack=touch pwned", "main:refs/heads/evil", "+main:refs/heads/evil", "a..b", "-x"):
+    for bad in ("--upload-pack=touch pwned", "main:refs/heads/evil", "+main:refs/heads/evil", "a..b", "-x", "ma\0in"):
         ticket = json.loads(json.dumps(base_ticket))
         ticket["selected"]["repository"]["base_branch"] = bad
         ticket_path.write_text(json.dumps(ticket))
@@ -2023,6 +2023,28 @@ def base_branch_tests(tmp: Path) -> None:
         assert d._origin_base(repo, ticket) is None, bad
     assert git(repo, "for-each-ref") == refs_before, "no local ref was created or moved"
     assert not (repo / "pwned").exists() and not (tmp / "pwned").exists()
+
+    # The planner path pins the name it resolved: origin/HEAD moving mid-plan does not change the PR base.
+    seen_tickets: list[dict] = []
+
+    def moving_planner(*_args, **_kwargs):
+        git(repo, "remote", "set-head", "origin", "release")
+        return None, {"status": "dispatched"}
+
+    def capture_build(**kwargs):
+        seen_tickets.append(kwargs["ticket"])
+        return "dispatched", [], {}
+
+    with mock.patch("book_dev_ai_dispatch.run_planner", side_effect=moving_planner), mock.patch(
+        "book_dev_ai_dispatch.build_review", side_effect=capture_build
+    ):
+        d.planned_build(ticket=base_ticket, ticket_path=ticket_path, dispatch_dir=tmp / "planned", stamp="p",
+                        builder="claude", reviewer="codex", repo_dir=repo, max_turns=1, timeout_sec=1,
+                        planner_model="opus", open_pr=True)
+    assert d._pr_base_branch(repo, base_ticket) == "release", "origin/HEAD did move"
+    assert [d._pr_base_branch(repo, t) for t in seen_tickets] == ["main"], seen_tickets
+    assert "base_branch" not in base_ticket["selected"]["repository"], "the caller's ticket is not modified"
+    git(repo, "remote", "set-head", "origin", "main")
 
     # A local branch named origin/<default> must not hide origin's default branch.
     git(repo, "remote", "set-head", "origin", "release")
