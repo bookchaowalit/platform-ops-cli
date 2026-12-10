@@ -2121,6 +2121,16 @@ def base_branch_tests(tmp: Path) -> None:
     git(repo, "update-ref", "-d", "refs/heads/refs/remotes/origin/ghost")
     assert d._cached_origin_sha(repo, "main") == main_sha
 
+    # A non-UTF-8 remote ref ending in /HEAD (also listed by ls-remote's pattern) does not break resolution.
+    raw_ref = b"refs/heads/x\xff/HEAD"
+    subprocess.run([b"git", b"-C", bytes(origin), b"update-ref", raw_ref, main_sha.encode()], check=True)
+    assert d._pr_base_branch(repo, base_ticket) == "main" and d._origin_base(repo, base_ticket) == ("main", main_sha)
+    # ...and a non-UTF-8 default branch is not replaced by a guess.
+    subprocess.run([b"git", b"-C", bytes(origin), b"symbolic-ref", b"HEAD", raw_ref], check=True)
+    assert d._pr_base_branch(repo, base_ticket) is None
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+    subprocess.run([b"git", b"-C", bytes(origin), b"update-ref", b"-d", raw_ref], check=True)
+
     # origin answers without a default branch (detached HEAD): main.
     git(origin, "update-ref", "--no-deref", "HEAD", release_now)
     assert d._pr_base_branch(repo, base_ticket) == "main"

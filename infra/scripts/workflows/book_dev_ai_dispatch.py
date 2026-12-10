@@ -2331,14 +2331,23 @@ def _pr_base_branch(repo_dir: Path, ticket: dict[str, Any], *, remote: bool = Tr
     if isinstance(named, str) and named.strip(ASCII_SPACE):
         return named.strip(ASCII_SPACE)
     if remote:
-        listed = _git(repo_dir, "ls-remote", "--symref", "origin", "HEAD")
+        # Bytes: the pattern also lists any remote ref ending in /HEAD, whose name may not be UTF-8.
+        try:
+            listed = subprocess.run(["git", "-C", str(repo_dir), "ls-remote", "--symref", "origin", "HEAD"],
+                                    capture_output=True, check=False, timeout=120)
+        except subprocess.TimeoutExpired:
+            return None
         if listed.returncode != 0:
             return None
         # Git separates lines with LF; splitlines() would also split a name on U+2028 and friends.
-        for line in listed.stdout.split("\n"):
-            target, _, name = line.partition("\t")
-            if name == "HEAD" and target.startswith("ref: refs/heads/"):
-                return target[len("ref: refs/heads/"):]
+        prefix_ref = b"ref: refs/heads/"
+        for line in listed.stdout.split(b"\n"):
+            target, _, name = line.partition(b"\t")
+            if name == b"HEAD" and target.startswith(prefix_ref):
+                try:
+                    return target[len(prefix_ref):].decode("utf-8")
+                except UnicodeDecodeError:
+                    return None  # a default branch the ticket/JSON flow cannot carry: fail, never guess main
         return "main"
     # The full ref: --short can abbreviate to remotes/origin/<x> when a local branch is named origin/<x>.
     head = _git(repo_dir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.rstrip("\n")
