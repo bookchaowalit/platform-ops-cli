@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Offline tests: gmail_to_todoist reads every Todoist v1 page before de-duplicating."""
+"""Offline tests: gmail_to_todoist reads every Todoist v1 page and de-duplicates within a run."""
+import contextlib
+import io
+import json
 import sys
 import unittest
 import urllib.parse
@@ -86,6 +89,36 @@ class GmailToTodoistPagingTest(unittest.TestCase):
                 g2t.get_existing_tasks(HEADERS, '9')
         self.assertEqual(len(calls), g2t.MAX_TODOIST_PAGES)
         self.assertEqual(g2t.MAX_TODOIST_PAGES, 50)
+
+
+class GmailToTodoistMainTest(unittest.TestCase):
+    def test_same_new_subject_twice_creates_one_task(self):
+        emails = [
+            {'id': 'm1', 'from': 'a@example.com', 'subject': 'Same new subject',
+             'date': '', 'snippet': 'first', 'labels': []},
+            {'id': 'm2', 'from': 'b@example.com', 'subject': 'Same new subject',
+             'date': '', 'snippet': 'second', 'labels': []},
+        ]
+        stdout = io.StringIO()
+        with patch.object(sys, 'argv', ['gmail_to_todoist.py', '--json']), \
+                patch.object(g2t, 'get_google_token', return_value='test-google-token'), \
+                patch.object(g2t, 'get_todoist_headers', return_value=HEADERS), \
+                patch.object(g2t, 'fetch_starred_emails', return_value=emails), \
+                patch.object(g2t, 'get_todoist_projects', return_value={'Inbox': '1'}), \
+                patch.object(g2t, 'get_existing_tasks', return_value={'Older task'}), \
+                patch.object(g2t, 'create_todoist_task', return_value={'id': 't1'}) as create, \
+                patch.object(g2t.time, 'sleep'), \
+                patch.object(g2t, 'open_cell_store') as cell_store, \
+                contextlib.redirect_stdout(stdout):
+            g2t.main()
+        self.assertEqual(create.call_count, 1)
+        self.assertEqual(create.call_args.args[1], 'Same new subject')
+        result = json.loads(stdout.getvalue().strip().splitlines()[-1])
+        self.assertEqual(result['status'], 'success')
+        self.assertEqual(result['created'], 1)
+        self.assertEqual(result['skipped'], 1)
+        self.assertEqual(result['total_starred'], 2)
+        cell_store.assert_called_once()
 
 
 if __name__ == '__main__':

@@ -198,6 +198,7 @@ def main():
 
             try:
                 create_todoist_task(todoist_headers, subject, inbox_id, description, priority)
+                existing.add(subject)
                 created += 1
                 if not json_mode:
                     print(f"   ✅ {subject[:50]}")
