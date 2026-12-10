@@ -1982,7 +1982,7 @@ def build_review(
     builder_commits = builder not in DISPATCHER_COMMITS
 
     branch = _branch_name(ticket, stamp)
-    base_branch = _git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
+    base_branch = _pr_base_branch(repo_dir, ticket)
     base = _git(repo_dir, "rev-parse", "--verify", "-q", "HEAD").stdout.strip()
     # Absolute: git -C <repo> and the builder's cwd must name the same directory.
     worktree = (dispatch_dir.parent.parent / "worktrees" / f"{repo_dir.name}-{stamp}").resolve()
@@ -2312,8 +2312,21 @@ def build_review(
     return "dispatched", results, flow
 
 
-def _origin_base(repo_dir: Path) -> tuple[str, str] | None:
-    base_branch = _git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
+def _pr_base_branch(repo_dir: Path, ticket: dict[str, Any]) -> str:
+    """The PR target: the ticket's selected.repository.base_branch, else origin's default branch,
+    else main. Never the checkout's current branch: the owner may have anything open, or a detached HEAD."""
+    repo = (ticket.get("selected") or {}).get("repository") or {}
+    named = repo.get("base_branch") if isinstance(repo, dict) else None
+    if isinstance(named, str) and named.strip():
+        return named.strip()
+    head = _git(repo_dir, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
+    if head.startswith("origin/") and head != "origin/HEAD":
+        return head[len("origin/"):]
+    return "main"
+
+
+def _origin_base(repo_dir: Path, ticket: dict[str, Any]) -> tuple[str, str] | None:
+    base_branch = _pr_base_branch(repo_dir, ticket)
     if _git(repo_dir, "fetch", "-q", "origin", base_branch).returncode != 0:
         return None
     base = _git(repo_dir, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{base_branch}").stdout.strip()
@@ -2414,7 +2427,7 @@ def planned_build(*, ticket: dict[str, Any], ticket_path: Path, dispatch_dir: Pa
     parallel = max(1, int(os.environ.get(PARALLEL_ENV) or DEFAULT_PARALLEL))
     common = dict(builder=builder, reviewer=reviewer, repo_dir=repo_dir, max_turns=max_turns, timeout_sec=timeout_sec,
                   **options)
-    origin = _origin_base(repo_dir)
+    origin = _origin_base(repo_dir, ticket)
     if not origin:
         return build_review(ticket=ticket, dispatch_dir=dispatch_dir, stamp=stamp, dry_run=False, open_pr=open_pr, **common)
     base_branch, base = origin

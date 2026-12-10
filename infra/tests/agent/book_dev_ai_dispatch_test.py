@@ -1931,6 +1931,87 @@ def skill_line_run_provider_tests(tmp: Path) -> None:
         os.chdir(previous)
 
 
+def base_branch_tests(tmp: Path) -> None:
+    """The PR base is the ticket's selected.repository.base_branch, else origin's default branch, else main:
+    never the branch the owner's clone has open (nor a detached HEAD). The clone is left as it was."""
+    import book_dev_ai_dispatch as d
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    ticket_path = sample_ticket(tmp)
+    repo = tmp / "repo"
+    (repo / ".git").rmdir()
+    repo.rmdir()
+    seed, origin = tmp / "seed", tmp / "origin.git"
+    git_repo(seed)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    git(seed, "remote", "add", "origin", str(origin))
+    git(seed, "push", "-q", "origin", "main")
+    git(seed, "checkout", "-q", "-b", "release")
+    git(seed, "commit", "-q", "--allow-empty", "-m", "release only")
+    git(seed, "push", "-q", "origin", "release")
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+    assert git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") == "origin/main"
+    main_sha, release_sha = git(origin, "rev-parse", "main"), git(origin, "rev-parse", "release")
+    # The owner has an unrelated branch open, with a commit origin does not have.
+    git(repo, "checkout", "-q", "-b", "ops/unrelated")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "unrelated")
+    unrelated = git(repo, "rev-parse", "HEAD")
+
+    bin_dir = tmp / "bin"
+    bin_dir.mkdir()
+    gh_log = tmp / "gh.log"
+    fake_gh = bin_dir / "gh"
+    fake_gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{gh_log}"\necho https://github.com/o/r/pull/9\n')
+    fake_gh.chmod(0o755)
+
+    base_ticket = json.loads(ticket_path.read_text())
+    stamps = iter(f"20261210T0400{i:02d}Z" for i in range(10))
+    cases = (("open branch, no ticket field", None, False, "main", main_sha),
+             ("ticket field", "release", False, "release", release_sha),
+             ("detached HEAD", None, True, "main", main_sha))
+    for name, field, detached, want, want_sha in cases:
+        if detached:
+            git(repo, "checkout", "-q", "--detach", unrelated)
+        ticket = json.loads(json.dumps(base_ticket))
+        if field:
+            ticket["selected"]["repository"]["base_branch"] = field
+        ticket_path.write_text(json.dumps(ticket))
+        before = (subprocess.run(["git", "-C", str(repo), "symbolic-ref", "-q", "HEAD"], capture_output=True,
+                                 text=True).stdout.strip(), git(repo, "rev-parse", "HEAD"))
+        gh_log.unlink(missing_ok=True)
+        run, _calls = fake_provider(["PASS"])
+        with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+            "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+        ), mock.patch("book_dev_ai_dispatch._now_stamp", return_value=next(stamps)), mock.patch(
+            "book_dev_ai_dispatch.run_provider", side_effect=run
+        ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none",
+                                        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            report = dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
+                              write_ticket=False)
+        flow = report["flow"]
+        assert report["status"] == "dispatched", (name, report)
+        assert flow["base_branch"] == want and flow["base"] == want_sha, (name, flow)
+        args = gh_log.read_text().splitlines()
+        assert args[args.index("--base") + 1] == want, (name, args)
+        # The pushed work branch is one builder commit on top of origin/<base>, nothing from the open branch.
+        assert git(origin, "rev-parse", f"{flow['branch']}~1") == want_sha, name
+        assert subprocess.run(["git", "-C", str(origin), "merge-base", "--is-ancestor", unrelated, flow["branch"]],
+                              capture_output=True).returncode != 0, name
+        # The planner path resolves the same name and commit.
+        assert d._origin_base(repo, ticket) == (want, want_sha), name
+        after = (subprocess.run(["git", "-C", str(repo), "symbolic-ref", "-q", "HEAD"], capture_output=True,
+                                text=True).stdout.strip(), git(repo, "rev-parse", "HEAD"))
+        assert after == before, (name, before, after)
+    # No origin/HEAD and no ticket field: main.
+    git(repo, "remote", "set-head", "origin", "-d")
+    assert d._pr_base_branch(repo, base_ticket) == "main"
+    assert d._pr_base_branch(repo, {"selected": {"repository": {"base_branch": "  "}}}) == "main"
+
+
 def main() -> int:
     assert parse_providers("grok,codex") == ["grok", "codex"]
     assert parse_providers("codex,codex,grok") == ["codex", "grok"]
@@ -2097,6 +2178,8 @@ def main() -> int:
         planner_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         dependency_tests(Path(temp_dir))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_branch_tests(Path(temp_dir))
 
     # Git and gh timeouts come back as results, so the flow still writes its report.
     from book_dev_ai_dispatch import _git
