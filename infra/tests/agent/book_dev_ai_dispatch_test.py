@@ -1931,6 +1931,273 @@ def skill_line_run_provider_tests(tmp: Path) -> None:
         os.chdir(previous)
 
 
+def base_branch_tests(tmp: Path) -> None:
+    """The PR base is the ticket's selected.repository.base_branch, else origin's default branch, else main:
+    never the branch the owner's clone has open (nor a detached HEAD). The clone is left as it was."""
+    import book_dev_ai_dispatch as d
+
+    def git(cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, check=True).stdout.strip()
+
+    ticket_path = sample_ticket(tmp)
+    repo = tmp / "repo"
+    (repo / ".git").rmdir()
+    repo.rmdir()
+    seed, origin = tmp / "seed", tmp / "origin.git"
+    git_repo(seed)
+    subprocess.run(["git", "init", "-q", "--bare", "-b", "main", str(origin)], check=True)
+    git(seed, "remote", "add", "origin", str(origin))
+    git(seed, "push", "-q", "origin", "main")
+    git(seed, "checkout", "-q", "-b", "release")
+    git(seed, "commit", "-q", "--allow-empty", "-m", "release only")
+    git(seed, "push", "-q", "origin", "release")
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True)
+    git(repo, "config", "user.email", "t@example.com")
+    git(repo, "config", "user.name", "t")
+    assert git(repo, "symbolic-ref", "--short", "refs/remotes/origin/HEAD") == "origin/main"
+    main_sha, release_sha = git(origin, "rev-parse", "main"), git(origin, "rev-parse", "release")
+    # The owner has an unrelated branch open, with a commit origin does not have.
+    git(repo, "checkout", "-q", "-b", "ops/unrelated")
+    git(repo, "commit", "-q", "--allow-empty", "-m", "unrelated")
+    unrelated = git(repo, "rev-parse", "HEAD")
+
+    bin_dir = tmp / "bin"
+    bin_dir.mkdir()
+    gh_log = tmp / "gh.log"
+    fake_gh = bin_dir / "gh"
+    fake_gh.write_text(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{gh_log}"\necho https://github.com/o/r/pull/9\n')
+    fake_gh.chmod(0o755)
+
+    base_ticket = json.loads(ticket_path.read_text())
+    stamps = iter(f"20261210T0400{i:02d}Z" for i in range(10))
+    cases = (("open branch, no ticket field", None, False, "main", main_sha),
+             ("ticket field", "release", False, "release", release_sha),
+             ("detached HEAD", None, True, "main", main_sha))
+    for name, field, detached, want, want_sha in cases:
+        if detached:
+            git(repo, "checkout", "-q", "--detach", unrelated)
+        ticket = json.loads(json.dumps(base_ticket))
+        if field:
+            ticket["selected"]["repository"]["base_branch"] = field
+        ticket_path.write_text(json.dumps(ticket))
+        before = (subprocess.run(["git", "-C", str(repo), "symbolic-ref", "-q", "HEAD"], capture_output=True,
+                                 text=True).stdout.strip(), git(repo, "rev-parse", "HEAD"))
+        gh_log.unlink(missing_ok=True)
+        run, _calls = fake_provider(["PASS"])
+        with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+            "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+        ), mock.patch("book_dev_ai_dispatch._now_stamp", return_value=next(stamps)), mock.patch(
+            "book_dev_ai_dispatch.run_provider", side_effect=run
+        ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none",
+                                        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            report = dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
+                              write_ticket=False)
+        flow = report["flow"]
+        assert report["status"] == "dispatched", (name, report)
+        assert flow["base_branch"] == want and flow["base"] == want_sha, (name, flow)
+        args = gh_log.read_text().splitlines()
+        assert args[args.index("--base") + 1] == want, (name, args)
+        # The pushed work branch is one builder commit on top of origin/<base>, nothing from the open branch.
+        assert git(origin, "rev-parse", f"{flow['branch']}~1") == want_sha, name
+        assert subprocess.run(["git", "-C", str(origin), "merge-base", "--is-ancestor", unrelated, flow["branch"]],
+                              capture_output=True).returncode != 0, name
+        # The planner path resolves the same name and commit.
+        assert d._origin_base(repo, ticket) == (want, want_sha), name
+        after = (subprocess.run(["git", "-C", str(repo), "symbolic-ref", "-q", "HEAD"], capture_output=True,
+                                text=True).stdout.strip(), git(repo, "rev-parse", "HEAD"))
+        assert after == before, (name, before, after)
+    # A ticket value that is an option or a refspec never reaches git fetch; the flow fails as before.
+    refs_before = git(repo, "for-each-ref")
+    for bad in ("--upload-pack=touch pwned", "main:refs/heads/evil", "+main:refs/heads/evil", "a..b", "-x", "ma\0in"):
+        ticket = json.loads(json.dumps(base_ticket))
+        ticket["selected"]["repository"]["base_branch"] = bad
+        ticket_path.write_text(json.dumps(ticket))
+        with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+            "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+        ), mock.patch("book_dev_ai_dispatch._now_stamp", return_value=next(stamps, "20261210T050000Z")), mock.patch(
+            "book_dev_ai_dispatch.run_provider", side_effect=fake_provider(["PASS"])[0]
+        ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none"}):
+            report = dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
+                              write_ticket=False)
+        assert report["status"] == "failed" and "could not fetch" in report["flow"]["error"], (bad, report["flow"])
+        assert d._origin_base(repo, ticket) is None, bad
+    assert git(repo, "for-each-ref") == refs_before, "no local ref was created or moved"
+    assert not (repo / "pwned").exists() and not (tmp / "pwned").exists()
+
+    # The planner path pins the name it resolved: origin/HEAD moving mid-plan does not change the PR base.
+    seen_tickets: list[dict] = []
+
+    def moving_planner(*_args, **_kwargs):
+        git(origin, "symbolic-ref", "HEAD", "refs/heads/release")
+        return None, {"status": "dispatched"}
+
+    def capture_build(**kwargs):
+        seen_tickets.append(kwargs["ticket"])
+        return "dispatched", [], {}
+
+    with mock.patch("book_dev_ai_dispatch.run_planner", side_effect=moving_planner), mock.patch(
+        "book_dev_ai_dispatch.build_review", side_effect=capture_build
+    ):
+        d.planned_build(ticket=base_ticket, ticket_path=ticket_path, dispatch_dir=tmp / "planned", stamp="p",
+                        builder="claude", reviewer="codex", repo_dir=repo, max_turns=1, timeout_sec=1,
+                        planner_model="opus", open_pr=True)
+    assert d._pr_base_branch(repo, base_ticket) == "release", "origin's HEAD did move"
+    assert [d._pr_base_branch(repo, t) for t in seen_tickets] == ["main"], seen_tickets
+    assert "base_branch" not in base_ticket["selected"]["repository"], "the caller's ticket is not modified"
+
+    def live(ticket: dict, stamp: str) -> dict:
+        ticket_path.write_text(json.dumps(ticket))
+        gh_log.unlink(missing_ok=True)
+        with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+            "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+        ), mock.patch("book_dev_ai_dispatch._now_stamp", return_value=stamp), mock.patch(
+            "book_dev_ai_dispatch.run_provider", side_effect=fake_provider(["PASS"])[0]
+        ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none",
+                                        "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}):
+            return dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
+                            write_ticket=False)
+
+    # origin's default moved to release but the clone's cached origin/HEAD still says main (git does not
+    # update it on fetch): the live flow asks origin and branches from release.
+    assert git(repo, "symbolic-ref", "refs/remotes/origin/HEAD") == "refs/remotes/origin/main", "cache is stale"
+    release_now = git(origin, "rev-parse", "release")
+    report = live(base_ticket, "20261210T060000Z")
+    assert report["status"] == "dispatched", report
+    assert report["flow"]["base_branch"] == "release" and report["flow"]["base"] == release_now, report["flow"]
+    args = gh_log.read_text().splitlines()
+    assert args[args.index("--base") + 1] == "release", args
+    assert git(origin, "rev-parse", f"{report['flow']['branch']}~1") == release_now
+    assert d._origin_base(repo, base_ticket) == ("release", release_now)
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+
+    # The owner's checkout on an unborn orphan branch (no HEAD commit) does not stop a live run.
+    git(repo, "checkout", "-q", "--orphan", "fresh")
+    report = live(base_ticket, "20261210T060100Z")
+    assert report["status"] == "dispatched", report
+    assert report["flow"]["base_branch"] == "main" and report["flow"]["base"] == main_sha, report["flow"]
+    assert git(repo, "symbolic-ref", "HEAD") == "refs/heads/fresh", "the orphan checkout is untouched"
+    assert subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", "HEAD"],
+                          capture_output=True).returncode != 0, "still unborn"
+
+    # A dry run pairs the base name with the cached origin/<base> commit, never the checkout's commit,
+    # and leaves the commit unset when there is no cached tracking ref.
+    git(repo, "checkout", "-q", "ops/unrelated")
+    for field, want, want_sha in ((None, "main", main_sha), ("not-cached", "not-cached", None)):
+        ticket = json.loads(json.dumps(base_ticket))
+        if field:
+            ticket["selected"]["repository"]["base_branch"] = field
+        ticket_path.write_text(json.dumps(ticket))
+        with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+            "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+        ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none"}):
+            report = dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
+                              write_ticket=False, dry_run=True)
+        assert report["flow"]["base_branch"] == want and report["flow"]["base"] == want_sha, (field, report["flow"])
+    # A dry run never asks the remote: a stale cache is reported as is.
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/release")
+    assert d._pr_base_branch(repo, base_ticket, remote=False) == "main"
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+
+    # A default branch whose name holds Unicode line separators / trailing Unicode whitespace is kept verbatim,
+    # live and through the planner's pin.
+    odd = "rel ease "
+    git(origin, "branch", odd, "release")
+    git(origin, "symbolic-ref", "HEAD", f"refs/heads/{odd}")
+    assert d._pr_base_branch(repo, base_ticket) == odd
+    assert d._pr_base_branch(repo, {"selected": {"repository": {"base_branch": f" {odd}\n"}}}) == odd
+    seen_tickets.clear()
+    with mock.patch("book_dev_ai_dispatch.run_planner", return_value=(None, {"status": "dispatched"})), mock.patch(
+        "book_dev_ai_dispatch.build_review", side_effect=capture_build
+    ):
+        d.planned_build(ticket=base_ticket, ticket_path=ticket_path, dispatch_dir=tmp / "planned-odd", stamp="q",
+                        builder="claude", reviewer="codex", repo_dir=repo, max_turns=1, timeout_sec=1,
+                        planner_model="opus", open_pr=True)
+    assert [d._pr_base_branch(repo, t) for t in seen_tickets] == [odd], seen_tickets
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+
+    # The dry-run SHA comes from the exact tracking ref: a local branch spelled like it does not count.
+    git(repo, "branch", "refs/remotes/origin/ghost", unrelated)
+    assert d._cached_origin_sha(repo, "ghost") is None
+    git(repo, "update-ref", "-d", "refs/heads/refs/remotes/origin/ghost")
+    assert d._cached_origin_sha(repo, "main") == main_sha
+
+    # A non-UTF-8 remote ref ending in /HEAD (also listed by ls-remote's pattern) does not break resolution.
+    raw_ref = b"refs/heads/x\xff/HEAD"
+    subprocess.run([b"git", b"-C", bytes(origin), b"update-ref", raw_ref, main_sha.encode()], check=True)
+    assert d._pr_base_branch(repo, base_ticket) == "main" and d._origin_base(repo, base_ticket) == ("main", main_sha)
+    # ...and a non-UTF-8 default branch is not replaced by a guess.
+    subprocess.run([b"git", b"-C", bytes(origin), b"symbolic-ref", b"HEAD", raw_ref], check=True)
+    assert d._pr_base_branch(repo, base_ticket) is None
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+    subprocess.run([b"git", b"-C", bytes(origin), b"update-ref", b"-d", raw_ref], check=True)
+
+    # origin answers without a default branch (detached HEAD): main.
+    git(origin, "update-ref", "--no-deref", "HEAD", release_now)
+    assert d._pr_base_branch(repo, base_ticket) == "main"
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+
+    # origin cannot be asked: no guess at main; the live flow fails with the fetch error.
+    git(repo, "remote", "set-url", "origin", str(tmp / "missing.git"))
+    assert d._pr_base_branch(repo, base_ticket) is None and d._origin_base(repo, base_ticket) is None
+    report = live(base_ticket, "20261210T060200Z")
+    assert report["status"] == "failed" and "could not fetch" in report["flow"]["error"], report["flow"]
+    git(repo, "remote", "set-url", "origin", str(origin))
+
+    # A local branch named origin/<default> must not hide the cached default branch.
+    git(repo, "remote", "set-head", "origin", "release")
+    git(repo, "branch", "origin/release", main_sha)
+    assert d._pr_base_branch(repo, base_ticket, remote=False) == "release"
+    git(repo, "branch", "-D", "origin/release")
+
+    # A single-branch clone still gets refs/remotes/origin/<ticket branch> at origin's commit.
+    single = tmp / "single"
+    subprocess.run(["git", "clone", "-q", "--single-branch", "-b", "main", str(origin), str(single)], check=True)
+    assert subprocess.run(["git", "-C", str(single), "rev-parse", "-q", "--verify", "refs/remotes/origin/release"],
+                          capture_output=True).returncode != 0
+    git(seed, "commit", "-q", "--allow-empty", "-m", "release moves")
+    git(seed, "push", "-q", "origin", "release")
+    release_sha = git(origin, "rev-parse", "release")
+    field = {"selected": {"repository": {"base_branch": "release"}}}
+    assert d._origin_base(single, field) == ("release", release_sha)
+
+    # The clone's own remote.origin.fetch mappings never apply: one that maps origin's main onto a local
+    # branch neither moves that branch nor (with the branch checked out in another worktree) blocks the fetch.
+    kept_sha = git(repo, "rev-parse", "refs/remotes/origin/main")
+    git(repo, "branch", "owner-main", kept_sha)
+    git(repo, "config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/heads/owner-main")
+    owner_tree = tmp / "owner-tree"
+    git(repo, "worktree", "add", "-q", str(owner_tree), "owner-main")
+    git(seed, "checkout", "-q", "main")
+    git(seed, "commit", "-q", "--allow-empty", "-m", "main moves")
+    git(seed, "push", "-q", "origin", "main")
+    moved_main = git(origin, "rev-parse", "main")
+    checkout_before = (git(repo, "symbolic-ref", "-q", "HEAD"), git(repo, "rev-parse", "HEAD"))
+    assert d._origin_base(repo, base_ticket) == ("main", moved_main)
+    assert git(repo, "rev-parse", "refs/heads/owner-main") == kept_sha, "the owner's branch did not move"
+    assert (git(repo, "symbolic-ref", "-q", "HEAD"), git(repo, "rev-parse", "HEAD")) == checkout_before
+    git(repo, "worktree", "remove", str(owner_tree))
+    git(repo, "branch", "-D", "owner-main")
+    git(repo, "config", "--unset", "remote.origin.fetch", r"refs/heads/owner-main$")
+
+    # A cached origin/HEAD naming a non-UTF-8 branch: the dry run still reports, with the base unset.
+    raw_head = b"refs/remotes/origin/y\xff"
+    subprocess.run([b"git", b"-C", bytes(repo), b"symbolic-ref", b"refs/remotes/origin/HEAD", raw_head], check=True)
+    assert d._pr_base_branch(repo, base_ticket, remote=False) is None
+    ticket_path.write_text(json.dumps(base_ticket))
+    with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+        "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+    ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none"}):
+        report = dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
+                          write_ticket=False, dry_run=True)
+    assert report["status"] in {"dry_run", "unavailable"}, report
+    assert report["flow"]["base_branch"] is None and report["flow"]["base"] is None, report["flow"]
+
+    # No cached origin/HEAD and no ticket field: a dry run says main.
+    git(repo, "remote", "set-head", "origin", "-d")
+    assert d._pr_base_branch(repo, base_ticket, remote=False) == "main"
+    assert d._pr_base_branch(repo, {"selected": {"repository": {"base_branch": "  "}}}, remote=False) == "main"
+
+
 def main() -> int:
     assert parse_providers("grok,codex") == ["grok", "codex"]
     assert parse_providers("codex,codex,grok") == ["codex", "grok"]
@@ -2097,6 +2364,8 @@ def main() -> int:
         planner_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         dependency_tests(Path(temp_dir))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        base_branch_tests(Path(temp_dir))
 
     # Git and gh timeouts come back as results, so the flow still writes its report.
     from book_dev_ai_dispatch import _git

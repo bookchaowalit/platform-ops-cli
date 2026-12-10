@@ -1982,8 +1982,10 @@ def build_review(
     builder_commits = builder not in DISPATCHER_COMMITS
 
     branch = _branch_name(ticket, stamp)
-    base_branch = _git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
-    base = _git(repo_dir, "rev-parse", "--verify", "-q", "HEAD").stdout.strip()
+    # Live runs ask the remote for its default branch; a dry run only reads the cached tracking refs.
+    base_branch = _pr_base_branch(repo_dir, ticket, remote=not dry_run)
+    # The owner's checkout is never the base. A dry run shows the cached origin/<base> commit when there is one.
+    base = _cached_origin_sha(repo_dir, base_branch) if dry_run and base_branch else None
     # Absolute: git -C <repo> and the builder's cwd must name the same directory.
     worktree = (dispatch_dir.parent.parent / "worktrees" / f"{repo_dir.name}-{stamp}").resolve()
     flow: dict[str, Any] = {
@@ -2035,8 +2037,6 @@ def build_review(
         statuses = {item["status"] for item in results}
         return ("dry_run" if statuses == {"dry_run"} else "unavailable"), results, flow
 
-    if not base:
-        return "failed", results, {**flow, "error": "repository has no HEAD commit"}
     availability = provider_availability()
     missing = [name for name in (builder, reviewer) if not _trusted_cli(availability[name]["command"])]
     if missing:
@@ -2044,7 +2044,9 @@ def build_review(
         return "unavailable", results, {**flow, "error": f"CLI not found: {', '.join(missing)}"}
     # Branch from the PR target as the remote has it, so local unpushed commits
     # cannot ride into the PR outside the reviewed range.
-    if _git(repo_dir, "fetch", "-q", "origin", base_branch).returncode != 0:
+    if base_branch is None:
+        return "failed", results, {**flow, "error": "could not fetch origin's default branch"}
+    if not _fetch_origin_branch(repo_dir, base_branch):
         return "failed", results, {**flow, "error": f"could not fetch origin/{base_branch}"}
     base = _git(repo_dir, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{base_branch}").stdout.strip()
     if not base:
@@ -2312,9 +2314,94 @@ def build_review(
     return "dispatched", results, flow
 
 
-def _origin_base(repo_dir: Path) -> tuple[str, str] | None:
-    base_branch = _git(repo_dir, "rev-parse", "--abbrev-ref", "HEAD").stdout.strip() or "main"
-    if _git(repo_dir, "fetch", "-q", "origin", base_branch).returncode != 0:
+ASCII_SPACE = " \t\n\r\f\v"
+
+
+def _pr_base_branch(repo_dir: Path, ticket: dict[str, Any], *, remote: bool = True) -> str | None:
+    """The PR target: the ticket's selected.repository.base_branch, else origin's default branch,
+    else main. Never the checkout's current branch: the owner may have anything open, or a detached HEAD.
+
+    remote=True asks origin itself (a clone's cached origin/HEAD goes stale when the default changes):
+    None when origin cannot be asked, main only when origin answers without a default branch.
+    remote=False (dry runs) reads the cached refs/remotes/origin/HEAD and never touches the network."""
+    repo = (ticket.get("selected") or {}).get("repository") or {}
+    named = repo.get("base_branch") if isinstance(repo, dict) else None
+    # Trim ASCII whitespace only (git branch names cannot contain it): str.strip() would also eat
+    # Unicode whitespace that is part of a valid name, e.g. one the planner pinned from origin.
+    if isinstance(named, str) and named.strip(ASCII_SPACE):
+        return named.strip(ASCII_SPACE)
+    if remote:
+        # Bytes: the pattern also lists any remote ref ending in /HEAD, whose name may not be UTF-8.
+        try:
+            listed = subprocess.run(["git", "-C", str(repo_dir), "ls-remote", "--symref", "origin", "HEAD"],
+                                    capture_output=True, check=False, timeout=120)
+        except subprocess.TimeoutExpired:
+            return None
+        if listed.returncode != 0:
+            return None
+        # Git separates lines with LF; splitlines() would also split a name on U+2028 and friends.
+        prefix_ref = b"ref: refs/heads/"
+        for line in listed.stdout.split(b"\n"):
+            target, _, name = line.partition(b"\t")
+            if name == b"HEAD" and target.startswith(prefix_ref):
+                try:
+                    return target[len(prefix_ref):].decode("utf-8")
+                except UnicodeDecodeError:
+                    return None  # a default branch the ticket/JSON flow cannot carry: fail, never guess main
+        return "main"
+    # The full ref: --short can abbreviate to remotes/origin/<x> when a local branch is named origin/<x>.
+    # Bytes: git allows a non-UTF-8 ref name, which text decoding would raise on before the report is written.
+    try:
+        cached = subprocess.run(["git", "-C", str(repo_dir), "symbolic-ref", "-q", "refs/remotes/origin/HEAD"],
+                                capture_output=True, check=False, timeout=120)
+    except subprocess.TimeoutExpired:
+        return None
+    head = cached.stdout.rstrip(b"\n") if cached.returncode == 0 else b""
+    prefix_bytes = b"refs/remotes/origin/"
+    if head.startswith(prefix_bytes) and head != prefix_bytes + b"HEAD":
+        try:
+            return head[len(prefix_bytes):].decode("utf-8")
+        except UnicodeDecodeError:
+            return None  # the cached default cannot be carried as a name: base unset, never a guess at main
+    return "main"
+
+
+def _fetch_origin_branch(repo_dir: Path, base_branch: str) -> bool:
+    """Fetch origin's <base_branch> into refs/remotes/origin/<base_branch>.
+
+    The name comes from a ticket: it must be a plain branch name, never an option or a refspec.
+    The explicit refspec updates the tracking ref even in a single-branch clone. --refmap= drops the
+    clone's remote.origin.fetch mappings, which git would otherwise also apply: one mapping origin's
+    branch onto a local branch would move the owner's branch, or fail the fetch when it is checked out."""
+    if not _plain_branch_name(repo_dir, base_branch):
+        return False
+    refspec = f"+refs/heads/{base_branch}:refs/remotes/origin/{base_branch}"
+    return _git(repo_dir, "fetch", "-q", "--refmap=", "origin", refspec).returncode == 0
+
+
+def _plain_branch_name(repo_dir: Path, name: str) -> bool:
+    """A plain branch name, never an option, a refspec or a NUL (the name can come from a ticket)."""
+    if not name or name.startswith("-") or ":" in name or "\0" in name:
+        return False
+    return _git(repo_dir, "check-ref-format", f"refs/heads/{name}").returncode == 0
+
+
+def _cached_origin_sha(repo_dir: Path, base_branch: str) -> str | None:
+    """The cached refs/remotes/origin/<base_branch> commit, without fetching; None when there is none."""
+    if not _plain_branch_name(repo_dir, base_branch):
+        return None
+    # show-ref --verify matches the exact ref; rev-parse alone would fall back to a local branch or
+    # tag spelled refs/remotes/origin/<x> when the tracking ref is missing.
+    ref = f"refs/remotes/origin/{base_branch}"
+    exact = _git(repo_dir, "show-ref", "--verify", "--hash", ref).stdout.strip()
+    if not exact:
+        return None
+    return _git(repo_dir, "rev-parse", "--verify", "-q", f"{exact}^{{commit}}").stdout.strip() or None
+
+
+def _origin_base(repo_dir: Path, ticket: dict[str, Any]) -> tuple[str, str] | None:
+    base_branch = _pr_base_branch(repo_dir, ticket)
+    if base_branch is None or not _fetch_origin_branch(repo_dir, base_branch):
         return None
     base = _git(repo_dir, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{base_branch}").stdout.strip()
     return (base_branch, base) if base else None
@@ -2414,10 +2501,16 @@ def planned_build(*, ticket: dict[str, Any], ticket_path: Path, dispatch_dir: Pa
     parallel = max(1, int(os.environ.get(PARALLEL_ENV) or DEFAULT_PARALLEL))
     common = dict(builder=builder, reviewer=reviewer, repo_dir=repo_dir, max_turns=max_turns, timeout_sec=timeout_sec,
                   **options)
-    origin = _origin_base(repo_dir)
+    origin = _origin_base(repo_dir, ticket)
     if not origin:
         return build_review(ticket=ticket, dispatch_dir=dispatch_dir, stamp=stamp, dry_run=False, open_pr=open_pr, **common)
     base_branch, base = origin
+    # Pin the name: the children, the final review and the PR use this branch even if origin/HEAD moves.
+    ticket = json.loads(json.dumps(ticket))
+    selected = ticket.setdefault("selected", {})
+    if not isinstance(selected.get("repository"), dict):
+        selected["repository"] = {}
+    selected["repository"]["base_branch"] = base_branch
     subtasks, planned = run_planner(ticket, repo_dir=repo_dir, base=base, dispatch_dir=dispatch_dir,
                                     model=planner_model, parallel=parallel, max_turns=max_turns, timeout_sec=timeout_sec)
     planner = {"model": planner_model, "status": planned["status"], "report": planned.get("last_message"),
