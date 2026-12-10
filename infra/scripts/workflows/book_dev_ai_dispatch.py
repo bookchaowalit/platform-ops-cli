@@ -2044,7 +2044,7 @@ def build_review(
         return "unavailable", results, {**flow, "error": f"CLI not found: {', '.join(missing)}"}
     # Branch from the PR target as the remote has it, so local unpushed commits
     # cannot ride into the PR outside the reviewed range.
-    if _git(repo_dir, "fetch", "-q", "origin", base_branch).returncode != 0:
+    if not _fetch_origin_branch(repo_dir, base_branch):
         return "failed", results, {**flow, "error": f"could not fetch origin/{base_branch}"}
     base = _git(repo_dir, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{base_branch}").stdout.strip()
     if not base:
@@ -2319,15 +2319,30 @@ def _pr_base_branch(repo_dir: Path, ticket: dict[str, Any]) -> str:
     named = repo.get("base_branch") if isinstance(repo, dict) else None
     if isinstance(named, str) and named.strip():
         return named.strip()
-    head = _git(repo_dir, "symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD").stdout.strip()
-    if head.startswith("origin/") and head != "origin/HEAD":
-        return head[len("origin/"):]
+    # The full ref: --short can abbreviate to remotes/origin/<x> when a local branch is named origin/<x>.
+    head = _git(repo_dir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.strip()
+    prefix = "refs/remotes/origin/"
+    if head.startswith(prefix) and head != prefix + "HEAD":
+        return head[len(prefix):]
     return "main"
+
+
+def _fetch_origin_branch(repo_dir: Path, base_branch: str) -> bool:
+    """Fetch origin's <base_branch> into refs/remotes/origin/<base_branch>.
+
+    The name comes from a ticket: it must be a plain branch name, never an option or a refspec.
+    The explicit refspec updates the tracking ref even in a single-branch clone."""
+    if not base_branch or base_branch.startswith("-") or ":" in base_branch:
+        return False
+    if _git(repo_dir, "check-ref-format", f"refs/heads/{base_branch}").returncode != 0:
+        return False
+    refspec = f"+refs/heads/{base_branch}:refs/remotes/origin/{base_branch}"
+    return _git(repo_dir, "fetch", "-q", "origin", refspec).returncode == 0
 
 
 def _origin_base(repo_dir: Path, ticket: dict[str, Any]) -> tuple[str, str] | None:
     base_branch = _pr_base_branch(repo_dir, ticket)
-    if _git(repo_dir, "fetch", "-q", "origin", base_branch).returncode != 0:
+    if not _fetch_origin_branch(repo_dir, base_branch):
         return None
     base = _git(repo_dir, "rev-parse", "--verify", "-q", f"refs/remotes/origin/{base_branch}").stdout.strip()
     return (base_branch, base) if base else None

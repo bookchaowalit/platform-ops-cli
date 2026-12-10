@@ -2006,6 +2006,41 @@ def base_branch_tests(tmp: Path) -> None:
         after = (subprocess.run(["git", "-C", str(repo), "symbolic-ref", "-q", "HEAD"], capture_output=True,
                                 text=True).stdout.strip(), git(repo, "rev-parse", "HEAD"))
         assert after == before, (name, before, after)
+    # A ticket value that is an option or a refspec never reaches git fetch; the flow fails as before.
+    refs_before = git(repo, "for-each-ref")
+    for bad in ("--upload-pack=touch pwned", "main:refs/heads/evil", "+main:refs/heads/evil", "a..b", "-x"):
+        ticket = json.loads(json.dumps(base_ticket))
+        ticket["selected"]["repository"]["base_branch"] = bad
+        ticket_path.write_text(json.dumps(ticket))
+        with mock.patch("book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]), mock.patch(
+            "book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]
+        ), mock.patch("book_dev_ai_dispatch._now_stamp", return_value=next(stamps, "20261210T050000Z")), mock.patch(
+            "book_dev_ai_dispatch.run_provider", side_effect=fake_provider(["PASS"])[0]
+        ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none"}):
+            report = dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
+                              write_ticket=False)
+        assert report["status"] == "failed" and "could not fetch" in report["flow"]["error"], (bad, report["flow"])
+        assert d._origin_base(repo, ticket) is None, bad
+    assert git(repo, "for-each-ref") == refs_before, "no local ref was created or moved"
+    assert not (repo / "pwned").exists() and not (tmp / "pwned").exists()
+
+    # A local branch named origin/<default> must not hide origin's default branch.
+    git(repo, "remote", "set-head", "origin", "release")
+    git(repo, "branch", "origin/release", main_sha)
+    assert d._pr_base_branch(repo, base_ticket) == "release"
+    git(repo, "branch", "-D", "origin/release")
+
+    # A single-branch clone still gets refs/remotes/origin/<ticket branch> at origin's commit.
+    single = tmp / "single"
+    subprocess.run(["git", "clone", "-q", "--single-branch", "-b", "main", str(origin), str(single)], check=True)
+    assert subprocess.run(["git", "-C", str(single), "rev-parse", "-q", "--verify", "refs/remotes/origin/release"],
+                          capture_output=True).returncode != 0
+    git(seed, "commit", "-q", "--allow-empty", "-m", "release moves")
+    git(seed, "push", "-q", "origin", "release")
+    release_sha = git(origin, "rev-parse", "release")
+    field = {"selected": {"repository": {"base_branch": "release"}}}
+    assert d._origin_base(single, field) == ("release", release_sha)
+
     # No origin/HEAD and no ticket field: main.
     git(repo, "remote", "set-head", "origin", "-d")
     assert d._pr_base_branch(repo, base_ticket) == "main"
