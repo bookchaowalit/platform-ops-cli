@@ -80,21 +80,45 @@ def fetch_starred_emails(token, days=1):
     return emails
 
 
+MAX_TODOIST_PAGES = 50
+
+
+def fetch_all_todoist_pages(path, headers, params=None):
+    """Return every item of a paged Todoist v1 list endpoint.
+
+    API v1 returns {"results": [...], "next_cursor": ...}; next_cursor is empty on the
+    last page. A plain list response is treated as a single page. Raises RuntimeError
+    when the page cap is reached with a cursor still pending, since a partial list
+    would make callers create duplicate tasks.
+    """
+    items = []
+    cursor = None
+    for _ in range(MAX_TODOIST_PAGES):
+        query = {**(params or {}), "limit": 200}
+        if cursor:
+            query["cursor"] = cursor
+        url = f"{TODOIST_BASE}/{path}?{urllib.parse.urlencode(query)}"
+        resp = api_request(url, headers=headers)
+        if not isinstance(resp, dict):
+            items.extend(resp or [])
+            return items
+        items.extend(resp.get("results", []))
+        cursor = resp.get("next_cursor")
+        if not cursor:
+            return items
+    raise RuntimeError(
+        f"Todoist {path} still has more pages after {MAX_TODOIST_PAGES} pages; refusing a partial list")
+
+
 def get_todoist_projects(headers):
     """Get all Todoist projects."""
-    url = f"{TODOIST_BASE}/projects"
-    resp = api_request(url, headers=headers)
-    # API v1 returns {"results": [...], "next_cursor": ...}
-    items = resp.get("results", resp) if isinstance(resp, dict) else resp
+    items = fetch_all_todoist_pages("projects", headers)
     return {p["name"]: p["id"] for p in items}
 
 
 def get_existing_tasks(headers, project_id):
     """Get existing task titles in a project."""
-    url = f"{TODOIST_BASE}/tasks?project_id={project_id}"
-    resp = api_request(url, headers=headers)
-    # API v1 returns {"results": [...], "next_cursor": ...}
-    items = resp.get("results", resp) if isinstance(resp, dict) else resp
+    items = fetch_all_todoist_pages("tasks", headers, {"project_id": project_id})
     return {t["content"] for t in items}
 
 
