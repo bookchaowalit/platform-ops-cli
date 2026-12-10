@@ -333,12 +333,12 @@ def main():
             total_changes['overdue_updated'] = updated
             total_changes['overdue_errors'] = errors
 
-        # Phase 2-4: Only if not local-only (needs Todoist API)
+        # Phase 2-3: Todoist API phases (skipped with --local-only)
         if not local_only and not archive_only:
             total_changes['completed_pulled'] = pull_completed(db, execute)
             total_changes['new_imported'] = push_new_tasks(db, execute)
 
-        # Phase 4: Auto-archive old completed (always runs)
+        # Phase 4: Auto-archive old completed (runs in every mode, but not if an earlier phase raised)
         total_changes['archived'] = auto_cleanup(db, execute)
 
 

@@ -136,8 +136,10 @@ class MainTokenCheckTest(unittest.TestCase):
     def _run_main(self, argv):
         phases = {name: patch.object(rot, name, return_value=(0, 0) if name == 'reconcile_overdue' else 0)
                   for name in ('reconcile_overdue', 'pull_completed', 'push_new_tasks', 'auto_cleanup')}
-        mocks = {name: p.start() for name, p in phases.items()}
-        self.addCleanup(patch.stopall)
+        mocks = {}
+        for name, p in phases.items():
+            mocks[name] = p.start()
+            self.addCleanup(p.stop)
         out = io.StringIO()
         with patch.object(rot, 'TOKEN', None), \
                 patch.object(sys, 'argv', ['reconcile_overdue_tasks.py', *argv]), \
