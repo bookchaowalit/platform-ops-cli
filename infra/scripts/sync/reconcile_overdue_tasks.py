@@ -305,7 +305,7 @@ def main():
     local_only = '--local-only' in args
     archive_only = '--archive-only' in args
 
-    if execute and not TOKEN:
+    if not archive_only and not local_only and not TOKEN:
         print('❌ TODOIST_API_TOKEN not set')
         sys.exit(1)
 
