@@ -6,6 +6,7 @@ import os
 import sys
 import unittest
 import urllib.parse
+from datetime import timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -85,6 +86,48 @@ class FetchAllTodoistTasksTest(unittest.TestCase):
             tasks = rot.fetch_all_todoist_tasks()
         self.assertEqual([t['id'] for t in tasks], [str(i) for i in range(20)])
         self.assertEqual(len(api.urls), 20)
+
+
+class FakeStore:
+    """In-memory store: list(due_before=...) keeps rows due strictly before that date."""
+
+    def __init__(self, rows):
+        self.rows = rows
+        self.list_calls = []
+        self.updates = []
+
+    def list(self, **kwargs):
+        self.list_calls.append(kwargs)
+        return [r for r in self.rows if r['due_date'] < kwargs['due_before']]
+
+    def update(self, task_id, fields, **_):
+        self.updates.append((task_id, fields))
+
+
+class FakeDatetime(rot.datetime):
+    """Local clock 2026-01-02 00:30 (UTC+7); the UTC date is still 2026-01-01."""
+
+    @classmethod
+    def now(cls, tz=None):
+        if tz is None:
+            return cls(2026, 1, 2, 0, 30)
+        return cls(2026, 1, 1, 17, 30, tzinfo=timezone.utc).astimezone(tz)
+
+
+class ReconcileOverdueLocalDateTest(unittest.TestCase):
+    def test_task_due_yesterday_local_is_overdue_while_utc_date_lags(self):
+        store = FakeStore([{'id': 't1', 'title': 'Local task', 'project': 'Home',
+                            'status': 'open', 'due_date': '2026-01-01',
+                            'external_source': None, 'external_id': None}])
+        with patch.object(rot, '_store', return_value=store), \
+                patch.object(rot, 'TODAY', '2026-01-02'), \
+                patch.object(rot, 'datetime', FakeDatetime), \
+                patch('sys.stdout', new_callable=io.StringIO):
+            updated, errors = rot.reconcile_overdue('dummy.db', execute=True,
+                                                    todoist_only=False, local_only=False)
+        self.assertEqual(store.list_calls[0]['due_before'], '2026-01-02')
+        self.assertEqual((updated, errors), (1, 0))
+        self.assertEqual(store.updates, [('t1', {'due_date': '2026-01-02'})])
 
 
 if __name__ == '__main__':

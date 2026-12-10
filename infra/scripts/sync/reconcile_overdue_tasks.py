@@ -24,7 +24,7 @@ import time
 import urllib.parse
 import urllib.request
 import urllib.error
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from pathlib import Path
 
 # Add utils to path before local imports (the working directory may be the repo root)
@@ -123,9 +123,8 @@ def fetch_all_todoist_tasks():
 def reconcile_overdue(db, execute, todoist_only, local_only):
     """Reschedule overdue tasks to today."""
     store = _store(db)
-    today_utc = datetime.now(timezone.utc).strftime('%Y-%m-%d')
     overdue = sorted(
-        (r for r in store.list(due_before=today_utc, include_archived=True)
+        (r for r in store.list(due_before=TODAY, include_archived=True)
          if r['status'] not in ('done', 'cancelled')),
         key=lambda r: (r['due_date'], r['external_source'] or ''))
 
