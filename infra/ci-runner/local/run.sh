@@ -11,8 +11,12 @@
 # Fedora's Docker over SSH:
 #   eval "$(ssh-agent -s)"; ssh-add ~/.ssh/homelab_ed25519
 #   DOCKER_HOST=ssh://bookchaowalit@192.168.152.12 CI_RUNNER_MEMORY=6g CI_RUNNER_CPUS=7 \
-#     CI_RUNNER_SELINUX=1 ./run.sh up        # then again with CI_RUNNER_INSTANCE=2
-# $HOME/STATE is resolved on the workstation; the user name and home path are the same on Fedora.
+#     CI_RUNNER_SELINUX=1 ./run.sh up
+# Since 2026-12-10 instance 2 runs on VM 210 on asus-pve (SSH alias ci-s14, user ci), not on Fedora:
+#   DOCKER_HOST=ssh://ci-s14 CI_RUNNER_INSTANCE=2 CI_RUNNER_MEMORY=5g CI_RUNNER_CPUS=6 \
+#     CI_RUNNER_STATE=/home/ci/.local/share/ci-runner-local-2 ./run.sh up
+# $HOME/STATE is resolved on the workstation; the user name and home path are the same on Fedora
+# (on ci-s14 they are not, hence CI_RUNNER_STATE). The workstation needs the docker CLI for this.
 # Never start it on two hosts at once: both would use the same registrations.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
