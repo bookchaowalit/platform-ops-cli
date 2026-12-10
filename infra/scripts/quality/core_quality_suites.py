@@ -68,6 +68,7 @@ def run_command(
 ) -> tuple[str, str, int | None]:
     """Return outcome and temporary stdout for structured evidence readers."""
     try:
+        # nosemgrep: python.lang.compatibility.python36.python36-compatibility-Popen1, python.lang.compatibility.python36.python36-compatibility-Popen2 -- runs on Python 3.12; the Python 3.6 encoding/errors compatibility check does not apply
         child = subprocess.Popen(
             command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace",
@@ -112,6 +113,7 @@ def case_property(case: ElementTree.Element, name: str, pattern: str) -> str | N
 
 
 def pytest_result(report: Path, stdout: str, *, fixture_evidence: bool = False) -> dict:
+    # nosemgrep: python.lang.security.use-defused-xml-parse.use-defused-xml-parse -- pytest's own --junitxml report in this run's private TemporaryDirectory, not external input
     tree = ElementTree.parse(report)
     passed = 0
     failed = []

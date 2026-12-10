@@ -59,6 +59,7 @@ load_runner_manifest() {
     printf 'Runner manifest exceeds the default image capacity, or the slot count is unavailable.\n' >&2
     return 1
   fi
+  # nosemgrep: bash.lang.security.ifs-tampering.ifs-tampering -- local scopes IFS to this function; it only joins the validated runner specs
   local IFS=' '
   RUNNERS="${specs[*]}"
 }
