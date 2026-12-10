@@ -2314,6 +2314,9 @@ def build_review(
     return "dispatched", results, flow
 
 
+ASCII_SPACE = " \t\n\r\f\v"
+
+
 def _pr_base_branch(repo_dir: Path, ticket: dict[str, Any], *, remote: bool = True) -> str | None:
     """The PR target: the ticket's selected.repository.base_branch, else origin's default branch,
     else main. Never the checkout's current branch: the owner may have anything open, or a detached HEAD.
@@ -2323,19 +2326,22 @@ def _pr_base_branch(repo_dir: Path, ticket: dict[str, Any], *, remote: bool = Tr
     remote=False (dry runs) reads the cached refs/remotes/origin/HEAD and never touches the network."""
     repo = (ticket.get("selected") or {}).get("repository") or {}
     named = repo.get("base_branch") if isinstance(repo, dict) else None
-    if isinstance(named, str) and named.strip():
-        return named.strip()
+    # Trim ASCII whitespace only (git branch names cannot contain it): str.strip() would also eat
+    # Unicode whitespace that is part of a valid name, e.g. one the planner pinned from origin.
+    if isinstance(named, str) and named.strip(ASCII_SPACE):
+        return named.strip(ASCII_SPACE)
     if remote:
         listed = _git(repo_dir, "ls-remote", "--symref", "origin", "HEAD")
         if listed.returncode != 0:
             return None
-        for line in listed.stdout.splitlines():
+        # Git separates lines with LF; splitlines() would also split a name on U+2028 and friends.
+        for line in listed.stdout.split("\n"):
             target, _, name = line.partition("\t")
             if name == "HEAD" and target.startswith("ref: refs/heads/"):
                 return target[len("ref: refs/heads/"):]
         return "main"
     # The full ref: --short can abbreviate to remotes/origin/<x> when a local branch is named origin/<x>.
-    head = _git(repo_dir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.strip()
+    head = _git(repo_dir, "symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.rstrip("\n")
     prefix = "refs/remotes/origin/"
     if head.startswith(prefix) and head != prefix + "HEAD":
         return head[len(prefix):]
@@ -2364,8 +2370,13 @@ def _cached_origin_sha(repo_dir: Path, base_branch: str) -> str | None:
     """The cached refs/remotes/origin/<base_branch> commit, without fetching; None when there is none."""
     if not _plain_branch_name(repo_dir, base_branch):
         return None
-    ref = f"refs/remotes/origin/{base_branch}^{{commit}}"
-    return _git(repo_dir, "rev-parse", "--verify", "-q", ref).stdout.strip() or None
+    # show-ref --verify matches the exact ref; rev-parse alone would fall back to a local branch or
+    # tag spelled refs/remotes/origin/<x> when the tracking ref is missing.
+    ref = f"refs/remotes/origin/{base_branch}"
+    exact = _git(repo_dir, "show-ref", "--verify", "--hash", ref).stdout.strip()
+    if not exact:
+        return None
+    return _git(repo_dir, "rev-parse", "--verify", "-q", f"{exact}^{{commit}}").stdout.strip() or None
 
 
 def _origin_base(repo_dir: Path, ticket: dict[str, Any]) -> tuple[str, str] | None:

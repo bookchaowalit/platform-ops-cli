@@ -2098,6 +2098,29 @@ def base_branch_tests(tmp: Path) -> None:
     assert d._pr_base_branch(repo, base_ticket, remote=False) == "main"
     git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
 
+    # A default branch whose name holds Unicode line separators / trailing Unicode whitespace is kept verbatim,
+    # live and through the planner's pin.
+    odd = "rel ease "
+    git(origin, "branch", odd, "release")
+    git(origin, "symbolic-ref", "HEAD", f"refs/heads/{odd}")
+    assert d._pr_base_branch(repo, base_ticket) == odd
+    assert d._pr_base_branch(repo, {"selected": {"repository": {"base_branch": f" {odd}\n"}}}) == odd
+    seen_tickets.clear()
+    with mock.patch("book_dev_ai_dispatch.run_planner", return_value=(None, {"status": "dispatched"})), mock.patch(
+        "book_dev_ai_dispatch.build_review", side_effect=capture_build
+    ):
+        d.planned_build(ticket=base_ticket, ticket_path=ticket_path, dispatch_dir=tmp / "planned-odd", stamp="q",
+                        builder="claude", reviewer="codex", repo_dir=repo, max_turns=1, timeout_sec=1,
+                        planner_model="opus", open_pr=True)
+    assert [d._pr_base_branch(repo, t) for t in seen_tickets] == [odd], seen_tickets
+    git(origin, "symbolic-ref", "HEAD", "refs/heads/main")
+
+    # The dry-run SHA comes from the exact tracking ref: a local branch spelled like it does not count.
+    git(repo, "branch", "refs/remotes/origin/ghost", unrelated)
+    assert d._cached_origin_sha(repo, "ghost") is None
+    git(repo, "update-ref", "-d", "refs/heads/refs/remotes/origin/ghost")
+    assert d._cached_origin_sha(repo, "main") == main_sha
+
     # origin answers without a default branch (detached HEAD): main.
     git(origin, "update-ref", "--no-deref", "HEAD", release_now)
     assert d._pr_base_branch(repo, base_ticket) == "main"
