@@ -21,6 +21,7 @@ import json
 import os
 import sys
 import time
+import urllib.parse
 import urllib.request
 import urllib.error
 from datetime import datetime, timedelta, timezone
@@ -96,9 +97,10 @@ def fetch_all_todoist_tasks():
     all_tasks = []
     cursor = None
     for _ in range(20):  # max 20 pages = 4000 tasks
-        url = f'{TODOIST_BASE}/tasks?limit=200'
+        params = {'limit': 200}
         if cursor:
-            url += f'&cursor={cursor}'
+            params['cursor'] = cursor
+        url = f'{TODOIST_BASE}/tasks?{urllib.parse.urlencode(params)}'
         req = urllib.request.Request(url, headers=HEADERS)
         resp = _api_request(req)
         data = json.loads(resp.read())
