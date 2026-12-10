@@ -111,9 +111,11 @@ def fetch_all_todoist_tasks():
         if isinstance(data, dict) and data.get('next_cursor'):
             cursor = data['next_cursor']
         else:
-            break
+            return all_tasks
         time.sleep(REQUEST_DELAY)
-    return all_tasks
+    # A partial list would make pull_completed() mark real open tasks as done.
+    raise RuntimeError(
+        'Todoist tasks still have more pages after 20 pages; refusing a partial list')
 
 
 # ─── Phase 1: Reschedule overdue tasks ───────────────────────────────────────

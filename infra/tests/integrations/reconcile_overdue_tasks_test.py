@@ -62,6 +62,30 @@ class FetchAllTodoistTasksTest(unittest.TestCase):
         self.assertEqual(query(api.urls[1])['cursor'], ['abc+/1=='])
         sleep.assert_called_once_with(rot.REQUEST_DELAY)
 
+    @staticmethod
+    def _pages(last_next_cursor):
+        """20 pages, one task each; page i points at cursor c{i+1}."""
+        pages = {}
+        for i in range(20):
+            key = None if i == 0 else f'c{i}'
+            nxt = f'c{i + 1}' if i < 19 else last_next_cursor
+            pages[key] = {'results': [{'id': str(i), 'content': f'Task {i}'}], 'next_cursor': nxt}
+        return pages
+
+    def test_raises_when_page_cap_reached_with_cursor_left(self):
+        api = FakeApi(self._pages(last_next_cursor='c20'))
+        with patch.object(rot, '_api_request', api), patch.object(rot.time, 'sleep'):
+            with self.assertRaises(RuntimeError):
+                rot.fetch_all_todoist_tasks()
+        self.assertEqual(len(api.urls), 20)
+
+    def test_returns_all_tasks_when_twentieth_page_is_last(self):
+        api = FakeApi(self._pages(last_next_cursor=None))
+        with patch.object(rot, '_api_request', api), patch.object(rot.time, 'sleep'):
+            tasks = rot.fetch_all_todoist_tasks()
+        self.assertEqual([t['id'] for t in tasks], [str(i) for i in range(20)])
+        self.assertEqual(len(api.urls), 20)
+
 
 if __name__ == '__main__':
     unittest.main()
