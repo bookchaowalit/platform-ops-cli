@@ -314,14 +314,32 @@ def secret_scan(directory: Path, paths: Sequence[str], *, run: Runner = _run) ->
     return hits
 
 
-def check(directory: Path, *, run: Runner = _run) -> int:
+def knowledge_root_for_check(environ=os.environ) -> str | None:
+    """The knowledge-base folder the check should read, when SOLO_KNOWLEDGE_ROOT is not set.
+
+    A working copy finds knowledge-base beside the clones, but since the store cutover that folder
+    holds only the daily diary's local entries (no roles/), so the role guards fail on every push.
+    The hub's read-only snapshot of the knowledge-base space is used instead when it is there."""
+    if (environ.get("SOLO_KNOWLEDGE_ROOT") or "").strip():
+        return None
+    home = (environ.get("HOME") or "").strip()
+    if not home:
+        return None
+    snapshot = Path(home) / ".cache" / "solo-empire" / "knowledge-base"
+    return str(snapshot) if (snapshot / "roles").is_dir() else None
+
+
+def check(directory: Path, *, run: Runner = _run, environ=os.environ) -> int:
     """`task check` of this tooling against the working copy (the old PR gate).
 
     The copy holds store content, never code to run: the check runs from the tooling folder (the
     folder ``python -m unittest`` puts on sys.path) without PYTHONPATH, so a ``yaml.py`` (or any
     module name) written to the store is never imported; the copy is reached only as the document
     root. (PYTHONSAFEPATH is not an option: the scripts import ``_env`` from their own folder.)"""
-    env = {**os.environ, "SOLO_ARCHITECTURE_ROOT": str(directory)}
+    env = {**environ, "SOLO_ARCHITECTURE_ROOT": str(directory)}
+    knowledge = knowledge_root_for_check(environ)
+    if knowledge:
+        env["SOLO_KNOWLEDGE_ROOT"] = knowledge
     env.pop("PYTHONPATH", None)
     return run(["task", "--taskfile", str(TOOLS_ROOT / "Taskfile.yml"), "check"], cwd=TOOLS_ROOT, env=env).returncode
 
@@ -368,7 +386,7 @@ def push(directory: Path, *, reviewed: bool = False, run: Runner = _run, environ
         verdict = review(directory, info["base"], run=run)
         if verdict:
             return verdict
-    if check(directory, run=run) != 0:
+    if check(directory, run=run, environ=environ) != 0:
         print("arch_store: `task check` failed against the working copy; nothing written", file=sys.stderr)
         return 1
     # What is written must be what was scanned, reviewed and checked: the tree is the same as

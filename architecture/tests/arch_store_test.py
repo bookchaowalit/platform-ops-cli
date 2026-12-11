@@ -108,6 +108,19 @@ class ArchStoreTest(unittest.TestCase):
         self.assertNotIn("PYTHONPATH", run.check_env)
         self.assertNotEqual(run.check_cwd, copy.resolve())
 
+    def test_the_check_reads_the_knowledge_snapshot_when_no_root_is_set(self) -> None:
+        home = self.base / "home"
+        (home / ".cache" / "solo-empire" / "knowledge-base" / "roles").mkdir(parents=True)
+        run = Recorder(check=1)
+        copy = self.working_copy(run)
+        (copy / "docs" / "a.md").write_text("# A\n\nChanged.\n")
+        arch_store.push(copy, run=run, environ={**self.env, "HOME": str(home)})
+        self.assertEqual(run.check_env["SOLO_KNOWLEDGE_ROOT"],
+                         str(home / ".cache" / "solo-empire" / "knowledge-base"))
+        # An explicit SOLO_KNOWLEDGE_ROOT is kept, and no snapshot means nothing is set.
+        self.assertIsNone(arch_store.knowledge_root_for_check({"HOME": str(home), "SOLO_KNOWLEDGE_ROOT": "/k"}))
+        self.assertIsNone(arch_store.knowledge_root_for_check({"HOME": str(self.base / "nohome")}))
+
     def test_a_clean_push_commits_and_moves_the_base(self) -> None:
         run = Recorder()
         copy = self.working_copy(run)
