@@ -182,16 +182,15 @@ def architecture_snapshot(environ=os.environ) -> Path:
 
 
 def architecture_root(environ=os.environ) -> Path:
-    if (environ.get("SOLO_ARCHITECTURE_ROOT") or "").strip():
-        return sibling_repo_root("architecture-docs")
-    # The store is the source since the SPEC-001 phase 3 cutover: the snapshot wins over a
-    # (frozen) checkout, which is only the fallback.
-    snapshot = architecture_snapshot(environ)
-    if not (snapshot / SNAPSHOT_STAMP).is_file():
-        return sibling_repo_root("architecture-docs")
-    warn_if_stale_snapshot(snapshot)
-    # Resolved: the snapshot folder is a symlink that refreshes swap atomically.
-    return snapshot.resolve()
+    override = (environ.get("SOLO_ARCHITECTURE_ROOT") or "").strip()
+    selected = Path(override).expanduser() if override else architecture_snapshot(environ)
+    # Resolve the alias before reading its stamp so a refresh cannot mix versions.
+    generation = selected.resolve()
+    if (generation / SNAPSHOT_STAMP).is_file():
+        warn_if_stale_snapshot(generation)
+        return generation
+    # Working-copy overrides keep their supplied path for boundary validation.
+    return selected if override else sibling_repo_root("architecture-docs")
 
 
 def warn_if_stale_snapshot(snapshot: Path, max_age_hours: float = 24, *, space: str = "architecture-docs") -> None:
@@ -216,11 +215,13 @@ def knowledge_docs_root() -> Path:
     if os.environ.get("SOLO_KNOWLEDGE_ROOT"):
         return KNOWLEDGE_ROOT
     override = os.environ.get("SOLO_KNOWLEDGE_SNAPSHOT", "").strip()
-    snapshot = Path(override).expanduser() if override else Path.home() / ".cache" / "solo-empire" / "knowledge-base"
+    alias = Path(override).expanduser() if override else Path.home() / ".cache" / "solo-empire" / "knowledge-base"
+    # Resolve the alias before reading its stamp so a refresh cannot mix versions.
+    snapshot = alias.resolve()
     if not (snapshot / SNAPSHOT_STAMP).is_file():
         return KNOWLEDGE_ROOT
     warn_if_stale_snapshot(snapshot, space="knowledge-base")
-    return snapshot.resolve()
+    return snapshot
 
 
 KNOWLEDGE_DOCS_ROOT = knowledge_docs_root()
