@@ -27,6 +27,12 @@ scripts match or a script provides no execution evidence. Add `-- --json` to get
 statuses, assertion and unittest counts, and skipped unittest case IDs on stdout.
 No CI workflow is configured (Actions quota); run the commands locally.
 
+Read-only Book Dev portfolio reports read the workspace catalog from the hosted knowledge
+snapshot unless `SOLO_KNOWLEDGE_ROOT` is set. If the Tasks API read fails or is cut off, they
+keep the workspace evidence, return `status: partial` and exit 1 so automation can stop before
+using incomplete task evidence. Handoff and ticket writes need a full Tasks read and an owner
+checkout.
+
 ## Quality gate (not just a green unit-test count)
 
 ```bash
