@@ -126,17 +126,16 @@ tasks:
 
   docs:check:
     desc: Run the documentation and contract guards owned by ops-toolkit (static; they need the sibling architecture/knowledge checkouts)
-    env:
-      # Static registry checks only: live cell/API activation checks need credentials (run the guards with --live).
-      SOLO_EMPIRE_CI: "1"
-      EMPIRE_CLIENT_CONFIG: /nonexistent/empire-platform/client.env
+    vars:
+      # Static registry checks only: live cell/API activation checks need credentials.
+      # Set on each child command, so a value in the caller's environment cannot override it.
+      STATIC_ENV: SOLO_EMPIRE_CI=1 EMPIRE_CLIENT_CONFIG=/nonexistent/empire-platform/client.env
     cmds:
-      # Run child commands with the offline environment defined above.
-      - task rnd:check
-      - task evidence:check
-      - task step:check
-      - task role-tasks:check
-      - task portfolio:contexts:check -- --static
-      - task evaluation:check
-      - task engagements:review:strict
-      - task contracts:check
+      - "{{.STATIC_ENV}} task rnd:check"
+      - "{{.STATIC_ENV}} task evidence:check"
+      - "{{.STATIC_ENV}} task step:check"
+      - "{{.STATIC_ENV}} task role-tasks:check"
+      - "{{.STATIC_ENV}} task portfolio:contexts:check -- --static"
+      - "{{.STATIC_ENV}} task evaluation:check"
+      - "{{.STATIC_ENV}} task engagements:review:strict"
+      - "{{.STATIC_ENV}} task contracts:check"
