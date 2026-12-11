@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / 'utils'))
 from cell_store import open_cell_store
 import sys
 import time
+import urllib.parse
 import urllib.request
 import urllib.error
 from datetime import datetime, timedelta
@@ -110,9 +111,23 @@ def get_projects():
 
 
 def get_existing_tasks(project_id):
-    """Get all active tasks in a project."""
-    tasks = api_get(f'/tasks?project_id={project_id}')
-    return {t['content']: t['id'] for t in tasks}
+    """Get all active tasks in a project, following next_cursor across pages."""
+    tasks = []
+    cursor = None
+    for _ in range(20):  # max 20 pages = 4000 tasks
+        params = {'project_id': project_id, 'limit': 200}
+        if cursor:
+            params['cursor'] = cursor
+        req = urllib.request.Request(f'{BASE_URL}/tasks?{urllib.parse.urlencode(params)}', headers=HEADERS)
+        data = json.loads(_api_request(req).read())
+        # A response object without 'results' must abort (KeyError), not count as an empty page.
+        tasks.extend(data if isinstance(data, list) else data['results'])
+        cursor = data.get('next_cursor') if isinstance(data, dict) else None
+        if not cursor:
+            return {t['content']: t['id'] for t in tasks}
+    # A partial list would let sync() create duplicates of tasks on later pages.
+    raise RuntimeError(
+        f'Todoist project {project_id} still has more task pages after 20 pages; refusing a partial list')
 
 
 def sync():
