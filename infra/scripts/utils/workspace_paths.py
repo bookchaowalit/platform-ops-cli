@@ -133,6 +133,13 @@ def workspace_record(slug: str) -> dict[str, str]:
         raise KeyError(f"Unknown workspace slug {slug!r}. Registered: {known}") from exc
 
 
+def _contained_path(path: Path, root: Path) -> Path:
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root):
+        raise ValueError(f"Path escapes the workspace boundary: {path}")
+    return resolved
+
+
 def workspace_path(slug: str) -> Path:
     """Return the canonical repository path for an active workspace slug."""
 
@@ -141,17 +148,24 @@ def workspace_path(slug: str) -> Path:
         raise ValueError(f"Workspace {slug!r} is registered as planned, not active")
     parts = PurePosixPath(record["path"]).parts
     if record["path"] in EXTERNAL_WORKSPACE_PATHS:
-        return repo_path(*parts)
-    return knowledge_path(*parts)
+        return repo_path(*parts).resolve()
+    projects_root = KNOWLEDGE_ROOT.resolve() / "projects"
+    path = _contained_path(knowledge_path(*parts), projects_root)
+    if path == projects_root:
+        raise ValueError(f"Workspace {slug!r} resolves to the projects root")
+    return path
 
 
 def workspace_tools_path(slug: str) -> Path:
     """Return the tools directory for an active workspace."""
 
-    return workspace_path(slug) / "tools"
+    root = workspace_path(slug)
+    return _contained_path(root / "tools", root)
 
 
 def workspace_data_path(slug: str, *parts: str) -> Path:
     """Return a path under an active workspace's data directory."""
 
-    return workspace_path(slug).joinpath("data", *parts)
+    root = workspace_path(slug)
+    data = _contained_path(root / "data", root)
+    return _contained_path(data.joinpath(*parts), data)

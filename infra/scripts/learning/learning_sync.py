@@ -59,7 +59,7 @@ def inside(path: Path, directory: Path) -> bool:
     try:
         path.resolve().relative_to(directory.resolve())
         return True
-    except ValueError:
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
@@ -71,7 +71,8 @@ def discover_tracks() -> list[Path]:
     return sorted(
         path
         for path in LEARNING_DIR.iterdir()
-        if path.is_dir() and path.name not in EXCLUDED_TRACKS and (path / "README.md").is_file()
+        if path.name not in EXCLUDED_TRACKS and inside(path, LEARNING_DIR) and path.is_dir()
+        and inside(path / "README.md", LEARNING_DIR) and (path / "README.md").is_file()
     )
 
 
@@ -80,7 +81,7 @@ def discover_learning_notes() -> list[Path]:
     if not LEARNING_DIR.is_dir():
         return notes
     for path in sorted(LEARNING_DIR.rglob("*.md")):
-        if not path.is_file() or path.name == "README.md":
+        if path.name == "README.md" or not inside(path, LEARNING_DIR) or not path.is_file():
             continue
         relative = path.relative_to(LEARNING_DIR)
         if relative.parts and relative.parts[0] in EXCLUDED_TRACKS:
@@ -132,6 +133,8 @@ def secret_found(value: str) -> bool:
 
 
 def load_state() -> tuple[dict[str, Any] | None, str | None]:
+    if not inside(STATE_PATH, LEARNING_DIR):
+        return None, "sync state must stay under learning/"
     if not STATE_PATH.is_file():
         return None, None
     try:
@@ -168,8 +171,10 @@ def quiz_inventory() -> tuple[dict[str, list[str]], list[str], list[str]]:
 def validate_candidate(path: Path, tracks: dict[str, Path]) -> tuple[list[str], list[str]]:
     errors: list[str] = []
     warnings: list[str] = []
-    metadata, frontmatter_error = read_frontmatter(path)
+    if not inside(path, LEARNING_DIR) or not inside(path, CANDIDATE_DIR):
+        return [f"{path.name}: candidate must stay under learning/qa-inbox/candidates/"], []
     label = relative_path(path)
+    metadata, frontmatter_error = read_frontmatter(path)
     if frontmatter_error:
         return [frontmatter_error], []
 
@@ -191,11 +196,9 @@ def validate_candidate(path: Path, tracks: dict[str, Path]) -> tuple[list[str], 
         source_path = repo_file(source.split("#", 1)[0]).resolve()
         if not inside(source_path, LEARNING_DIR) or not source_path.is_file():
             errors.append(f"{label}: source does not point to an existing learning file")
+            source_path = None
         elif isinstance(track, str):
-            try:
-                source_track = source_path.relative_to(LEARNING_DIR).parts[0]
-            except ValueError:
-                source_track = ""
+            source_track = source_path.relative_to(LEARNING_DIR.resolve()).parts[0]
             if source_track != track:
                 errors.append(f"{label}: source track {source_track!r} does not match {track!r}")
 
@@ -251,8 +254,9 @@ def build_report() -> tuple[dict[str, Any], list[str]]:
     candidates: list[str] = []
     if CANDIDATE_DIR.is_dir():
         for path in sorted(CANDIDATE_DIR.glob("*.md")):
-            candidates.append(relative_path(path))
             item_errors, item_warnings = validate_candidate(path, track_map)
+            if not item_errors:
+                candidates.append(relative_path(path))
             candidate_errors.extend(item_errors)
             candidate_warnings.extend(item_warnings)
     errors.extend(candidate_errors)
@@ -387,7 +391,7 @@ def capture(args: argparse.Namespace) -> int:
     if not source.startswith("learning/") or not inside(source_path, LEARNING_DIR) or not source_path.is_file():
         print("FAIL: --source must point to an existing file under learning/", file=sys.stderr)
         return 1
-    source_track = source_path.relative_to(LEARNING_DIR).parts[0]
+    source_track = source_path.relative_to(LEARNING_DIR.resolve()).parts[0]
     if source_track != args.track:
         print(f"FAIL: source belongs to track {source_track}, not {args.track}", file=sys.stderr)
         return 1
@@ -400,6 +404,9 @@ def capture(args: argparse.Namespace) -> int:
     if not slug:
         slug = "qa-" + hashlib.sha256(args.question.encode("utf-8")).hexdigest()[:12]
     destination = CANDIDATE_DIR / f"{slug}.md"
+    if not inside(destination, LEARNING_DIR) or not inside(destination, CANDIDATE_DIR):
+        print("FAIL: candidate must stay under learning/qa-inbox/candidates/", file=sys.stderr)
+        return 1
     if destination.exists():
         print(f"FAIL: candidate already exists: {relative_path(destination)}", file=sys.stderr)
         return 1
@@ -456,6 +463,9 @@ def promote(args: argparse.Namespace) -> int:
     track = str(metadata["track"])
     canonical_dir = tracks[track] / "qa"
     canonical_path = (canonical_dir / candidate.stem).with_suffix(".md")
+    if not inside(canonical_path, tracks[track]) or not inside(canonical_path, LEARNING_DIR):
+        print("FAIL: canonical Q&A must stay under the selected learning track", file=sys.stderr)
+        return 1
     if canonical_path.exists():
         print(f"FAIL: canonical Q&A already exists: {relative_path(canonical_path)}", file=sys.stderr)
         return 1
@@ -504,6 +514,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--slug", default="", help="optional ASCII candidate slug")
     args = parser.parse_args(argv)
 
+    if not inside(LEARNING_DIR, KNOWLEDGE_ROOT) or LEARNING_DIR.resolve() == KNOWLEDGE_ROOT.resolve():
+        print("FAIL: learning/ must stay within the configured knowledge root", file=sys.stderr)
+        return 1
     if args.capture:
         missing = [name for name in ("track", "source", "question", "answer") if not getattr(args, name)]
         if missing:
