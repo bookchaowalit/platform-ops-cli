@@ -14,7 +14,7 @@ the former `.github/workflows`). The registry and the agent-harness hooks now li
 ```bash
 cd ops-toolkit
 task test              # every infra/tests/**/*_test.py script, offline (EMPIRE_CLIENT_CONFIG=/nonexistent)
-task docs:check        # contract guards that read the sibling architecture/knowledge checkouts
+task docs:check        # static contract guards against the architecture and knowledge sources
 task check             # docs:check + test:strict (skips block)
 task install           # npm ci for the owner CLI (tsx, typescript)
 task typecheck         # tsc --noEmit for infra/cli.ts (after task install)
@@ -26,6 +26,11 @@ task --list            # all other tasks (platform, integrations, learning, port
 scripts match or a script provides no execution evidence. Add `-- --json` to get per-script
 statuses, assertion and unittest counts, and skipped unittest case IDs on stdout.
 No CI workflow is configured (Actions quota); run the commands locally.
+
+`task docs:check` runs every guard with `SOLO_EMPIRE_CI=1` and no client config, whatever the
+caller's environment sets, and defers checks that need live cells. To check the live
+portfolio links and projection freshness, run `task portfolio:contexts:check` (without `--static`)
+in a configured environment.
 
 Read-only Book Dev portfolio reports read the workspace catalog from the hosted knowledge
 snapshot unless `SOLO_KNOWLEDGE_ROOT` is set. If the Tasks API read fails or is cut off, they
