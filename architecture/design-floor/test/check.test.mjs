@@ -233,3 +233,17 @@ test("serve: an app that exits during startup fails at once, not at the deadline
   await assert.rejects(startTarget(cfg), /exited with code 3/);
   assert.ok(Date.now() - start < 5000, `took ${Date.now() - start} ms`);
 });
+
+test("thai-typography: checked at every width, one finding per element and problem per route", async () => {
+  const run = async (/** @type {string} */ name) => (await runChecks(await loadConfig(path.join(ROOT, "fixtures", name, "design-floor.json"))))
+    .filter((f) => f.rule === "thai-typography");
+  // Wraps only in the six-column grid at 1000 px and up, so only the 1440 px pass sees two lines.
+  const wide = await run("thai-tight-leading-wide");
+  assert.deepEqual(wide.map((f) => [f.width, f.el]), [[1440, "p"]]);
+  // Wraps at several widths: reported once, at the first, with the others named.
+  const tight = await run("thai-tight-leading");
+  assert.equal(tight.length, new Set(tight.map((f) => `${f.el} ${f.detail.split(" ")[0]}`)).size);
+  assert.equal(tight[0].width, 320);
+  assert.match(tight[0].detail, /; also at (\d+, )*\d+ px$/);
+  assert.doesNotMatch(tight[0].detail, /\b(\d+), \1\b/);
+});

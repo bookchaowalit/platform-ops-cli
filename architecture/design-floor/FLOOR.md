@@ -3,7 +3,7 @@ title: "Design floor 1.0.0 — the quality floor every user-facing web app meets
 status: active
 tags: [design-system, accessibility, wcag, thai-typography, ux, design-floor]
 created: 2026-10-29
-updated: 2026-11-03
+updated: 2026-12-11
 description: "ADR-0007 Layer 0: the WCAG 2.2 AA quality floor with a fixed check method per rule (auto, keyboard script, manual), the rule IDs used by check.mjs and design-floor.json waivers, and which rules cannot be waived."
 related: [https://github.com/bookchaowalit/architecture-docs/blob/main/docs/architecture/decisions/ADR-0007-central-design-floor-and-tokens.md, README.md, CHANGELOG.md]
 ---
@@ -22,8 +22,8 @@ Widths for every check and screenshot: **320 / 375 / 390 / 768 / 1440** px.
 |---|---|---|---|---|
 | `contrast` | Text ≥ 4.5:1, large text and UI parts ≥ 3:1 (1.4.3, 1.4.11) | auto + manual | axe `color-contrast` at 390 and 1440. Text over images, gradients and post-load theme switches is manual | no |
 | `axe` | Names, roles, labels, ARIA, document structure (1.1.1, 1.3.1, 4.1.2 and others in axe's WCAG 2.x A/AA tags) | auto + manual | Every other axe violation at 390 and 1440. Whether a name is meaningful is manual | yes |
-| `thai-font` | Thai text renders in Noto Sans Thai or Noto Serif Thai, self-hosted (or `next/font`) | auto | Chromium reports (DevTools `CSS.getPlatformFontsForNode`) that only Noto Sans/Serif Thai drew the Thai characters of each Thai text element (first 30), measured on a Thai-only run in the element's own font, so a Noto Latin subset over a system Thai fallback fails. The font is identified by what rendered, so a CSS alias (`next/font/local`) passes. Latin-first stacks pass | yes |
-| `thai-typography` | Thai body line-height ≥ 1.6; Thai headings (`h1`–`h6` or ≥ 24 px) ≥ 1.3; no negative `letter-spacing` on Thai | auto | Computed styles of every rendered element whose own text contains Thai, where it wraps to two or more lines. An inline box counts the tallest of its own line-height, every enclosing inline box's and its block's | yes |
+| `thai-font` | Thai text renders in Noto Sans Thai or Noto Serif Thai, self-hosted (or `next/font`) | auto | Chromium reports (DevTools `CSS.getPlatformFontsForNode`) that only Noto Sans/Serif Thai drew the Thai characters of each Thai text element (first 30) at 390, measured on a Thai-only run in the element's own font that page CSS cannot reach, so a Noto Latin subset over a system Thai fallback fails. The font is identified by what rendered, so a CSS alias (`next/font/local`) passes. Latin-first stacks pass | yes |
+| `thai-typography` | Thai body line-height ≥ 1.6; Thai headings (`h1`–`h6` or ≥ 24 px) ≥ 1.3; no negative `letter-spacing` on Thai | auto | Computed styles of every rendered element whose own text contains Thai, where it wraps to two or more lines, at every width (each element reported once per route). An inline box counts the tallest of its own line-height, every enclosing inline box's and its block's | yes |
 | `lang` | `<html lang>` set; passages in another language carry their own `lang` (3.1.1, 3.1.2) | auto + manual | `<html lang>` present; Thai text sits in a `lang="th…"` context. Latin passages inside Thai pages are manual | yes |
 | `reflow` | No horizontal scroll at any floor width (1.4.10) | auto | `scrollWidth ≤ clientWidth` at all five widths | yes |
 | `target-size` | Pointer targets ≥ 24×24 CSS px (2.5.8); 44×44 recommended on touch layouts | auto | Visible interactive elements at 390, except inline links inside a sentence (the WCAG inline exception: the parent has words of its own, not only other links and separators). a checkbox or radio passes when its label is 24×24 or larger; axe's `target-size` results report here too | yes |
@@ -51,7 +51,7 @@ Only motion that is essential to the content (a demo of the motion itself) may s
 
 ## Known limits of check.mjs (checked by hand)
 
-`check.mjs` is frozen at 1.1.11 for heuristic edge cases: a case below fails or passes wrongly, and the `ux-review` record covers it by hand. A real false result seen on a production page reopens the checker with a fixture.
+`check.mjs` is frozen at 1.2.0 for heuristic edge cases: a case below fails or passes wrongly, and the `ux-review` record covers it by hand. A real false result seen on a production page reopens the checker with a fixture.
 
 - `focus-visible`: a control whose focus ring appears only after its transition settles and that also moves focus elsewhere on focus; a fragment link whose `href` holds a literal `%` that is not an escape.
 - `focus-not-obscured`: overlays with `pointer-events: none` (the hit test does not see them).

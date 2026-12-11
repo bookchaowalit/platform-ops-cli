@@ -3,7 +3,7 @@ title: "Design floor changelog"
 status: active
 tags: [design-system, design-tokens, changelog, design-floor]
 created: 2026-10-29
-updated: 2026-11-03
+updated: 2026-12-11
 description: "Release history of the ADR-0007 design floor files (tokens, Tailwind v4 mapping, shadcn aliases, brand preset) and the floor rules. Semver: new token or default = minor; rename or removal = major, with the old name kept as an alias for one major version."
 related: [README.md, FLOOR.md, ../docs/architecture/decisions/ADR-0007-central-design-floor-and-tokens.md]
 ---
@@ -11,6 +11,11 @@ related: [README.md, FLOOR.md, ../docs/architecture/decisions/ADR-0007-central-d
 # Design floor changelog
 
 Hashes for every released file are in [releases.json](releases.json); `scripts/design_floor_drift.py --check` keeps them in step.
+
+## check.mjs 1.2.0 — 2026-12-11
+
+- `thai-typography`: Thai leading and letter-spacing are checked at every width in the config (the floor widths and any extra ones), not only at 390 px, so text that wraps only at some widths, such as a card title in a wide grid, is caught (`thai-tight-leading-wide`). Each element and problem is reported once per route, at the first width it shows, with the other widths in its detail. Stricter: a page that passed 1.1.11 can fail here. `thai-font`, `lang` and `target-size` still run at 390 px.
+- `thai-font`: the probe run is a `<design-floor-run>` element, which no page selector names, and its `::before`/`::after` are cut by an important rule in the first cascade layer, so page CSS cannot draw into it. A `span::after { content: "✦" }` rule had made every Thai element fail with the font that drew the ✦ (`good-span-pseudo-glyph`, `good-pseudo-glyph-important`).
 
 ## check.mjs 1.1.11 — 2026-11-04
 
