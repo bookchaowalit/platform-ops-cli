@@ -253,6 +253,13 @@ no image job, so no `docker-` runner. The owner is its only collaborator. All th
 slots were then used. Not in
 Railway `RUNNERS` either (same reason as content-photo-api above).
 
+On 2026-12-11 `bookchaowalit/geo-delivery-zones` and `bookchaowalit/solo-empire-content-frontend`
+(both private; their new design-floor job, ADR-0007, stayed queued because no runner served them)
+joined `local/runners.txt` (owner approval 2026-12-11): runners `local-<name>` and `local2-<name>`.
+Neither has a Dockerfile, so no `docker-` runner. The owner is the only collaborator on both, so they fit
+the trust model above. Thirty-five of forty-eight slots are used. Not in Railway `RUNNERS` (same reason
+as content-photo-api above).
+
 On 2026-12-07 the image went to forty-eight slots (`ARG RUNNER_SLOTS`): thirty-two of
 forty-eight are used, so sixteen runners can join `local/runners.txt` before the next raise. Slots
 are hard links in one layer, so the image size and idle memory do not change. The same rebuild moved

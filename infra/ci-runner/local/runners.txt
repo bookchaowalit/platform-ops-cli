@@ -28,3 +28,6 @@ ai-stack=https://github.com/bookchaowalit/ai-stack
 finance-suite-web=https://github.com/bookchaowalit/finance-suite-web
 content-photo-api=https://github.com/bookchaowalit/content-photo-api
 content-photo-editor-web=https://github.com/bookchaowalit/content-photo-editor-web
+# 2026-12-11: private repos that got a design-floor CI job (ADR-0007).
+geo-delivery-zones=https://github.com/bookchaowalit/geo-delivery-zones
+solo-empire-content-frontend=https://github.com/bookchaowalit/solo-empire-content-frontend
