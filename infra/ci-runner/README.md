@@ -32,6 +32,17 @@ workstation state is kept, but not used, at `~/.local/share/ci-runner-local.move
 Drive Fedora from the workstation with the header of `local/run.sh`
 (`DOCKER_HOST=ssh://bookchaowalit@192.168.152.12 CI_RUNNER_MEMORY=12g CI_RUNNER_CPUS=7 CI_RUNNER_SELINUX=1`,
 with `~/.ssh/homelab_ed25519` in `ssh-agent`). Never run the container on two hosts at once.
+The list on main (`local/runners.txt`) is the only source: Fedora had an old copy at `~/ci-runner` from
+2026-11-10 that no longer matched the running container; it was renamed `~/ci-runner.stale-2026-12-11` on
+2026-12-11. If the workstation has no docker CLI or `homelab_ed25519`, copy this folder to the host and run
+`./run.sh up` there with the same variables (nothing new to register means no GitHub token is needed).
+`up` rebuilds the image first (about 10 min on Fedora) and only then replaces the container, so check
+that no job is running (`docker exec <container> pgrep -f Runner.Worker`) just before it.
+
+**Retired 2026-12-11 (audit EDG-12):** architecture-docs, knowledge-base, venture-freelance-dev,
+venture-saas and game-live-race (archived) and azure-migration-design (deleted) were removed from
+`local/runners.txt` on both instances. Their saved registrations stay in the config volumes; GitHub drops
+offline runners on its own.
 
 **Railway stopped (owner decision 2026-11-10):** "use the VM runners, not Railway, to save cost".
 `railway down -s runner-multi` was run, so all 29 `railway-*` runners are offline. The volume and
