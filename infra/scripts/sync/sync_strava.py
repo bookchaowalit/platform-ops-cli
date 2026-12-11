@@ -63,9 +63,19 @@ def api_get(path, token, params=None):
 
 
 def fetch_activities(token, days=7):
-    """Fetch recent Strava activities."""
+    """Fetch recent Strava activities from every page (at most 20 pages of 30)."""
     after = int((datetime.now(timezone.utc) - timedelta(days=days)).timestamp())
-    return api_get("/athlete/activities", token, {"after": after, "per_page": "30"})
+    per_page = 30
+    max_pages = 20
+    activities = []
+    for page in range(1, max_pages + 1):
+        batch = api_get("/athlete/activities", token,
+                        {"after": after, "per_page": str(per_page), "page": page})
+        activities.extend(batch)
+        if len(batch) < per_page:
+            return activities
+    raise RuntimeError(
+        f"Strava returned {max_pages} full pages of activities; refusing a partial list")
 
 
 def sync_habit_logs(store, activities):
