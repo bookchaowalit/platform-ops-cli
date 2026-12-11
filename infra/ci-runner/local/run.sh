@@ -14,7 +14,7 @@
 #     CI_RUNNER_SELINUX=1 ./run.sh up
 # Since 2026-12-10 instance 2 runs on VM 210 on asus-pve (SSH alias ci-s14, user ci), not on Fedora:
 #   DOCKER_HOST=ssh://ci-s14 CI_RUNNER_INSTANCE=2 CI_RUNNER_MEMORY=5g CI_RUNNER_CPUS=6 \
-#     CI_RUNNER_STATE=/home/ci/.local/share/ci-runner-local-2 ./run.sh up
+#     CI_RUNNER_WORK_TMPFS=2g CI_RUNNER_STATE=/home/ci/.local/share/ci-runner-local-2 ./run.sh up
 # $HOME/STATE is resolved on the workstation; the user name and home path are the same on Fedora
 # (on ci-s14 they are not, hence CI_RUNNER_STATE). The workstation needs the docker CLI for this.
 # Never start it on two hosts at once: both would use the same registrations.
@@ -38,6 +38,10 @@ MEMORY=${CI_RUNNER_MEMORY:-8g}
 CPUS=${CI_RUNNER_CPUS:-6}
 # SELinux hosts (Fedora) need the volume relabelled for the container.
 RW=${CI_RUNNER_SELINUX:+:Z}
+# CI_RUNNER_WORK_TMPFS=<size> keeps the job work folder /_work in RAM: each job checks out and
+# installs dependencies there and deletes them afterwards, which wrote 140-300 GB a day to VM 210's
+# host SSD (2026-12-11). The tmpfs counts toward --memory, so keep it well below that.
+WORK_TMPFS=${CI_RUNNER_WORK_TMPFS:-}
 RO=:ro${CI_RUNNER_SELINUX:+,Z}
 
 # GitHub API call with the right credentials: repo paths via the local gh token, org paths via
@@ -91,7 +95,7 @@ case "$action" in
     # Limits keep a heavy job from starving the desktop; no Docker socket and no home mount, so
     # jobs cannot reach this machine's credentials.
     docker run -d --name "$CONTAINER" --restart unless-stopped --memory "$MEMORY" --cpus "$CPUS" \
-      "${common[@]}" "$IMAGE" >/dev/null
+      ${WORK_TMPFS:+--tmpfs "/_work:rw,exec,size=$WORK_TMPFS"} "${common[@]}" "$IMAGE" >/dev/null
     echo "started $CONTAINER with $RUNNER_TOTAL runners"
     ;;
   down) docker stop "$CONTAINER" ;;

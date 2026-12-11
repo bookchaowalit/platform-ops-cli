@@ -86,6 +86,14 @@ repositories (checked 2026-11-10), so fork PRs cannot reach any of them. The str
 `docker run -v $PWD:...` mounts the host path, not the runner container's `/_work`, so bind-mounting the
 checkout into a container does not work; `docker build` (context upload) does.
 
+**Work folder in RAM on VM 210 (2026-12-11):** `ci-runner-local-2` runs with
+`CI_RUNNER_WORK_TMPFS=2g`, so `/_work` is a 2 GB tmpfs. Each job checks out and installs its dependencies
+there and deletes them afterwards. On disk that wrote 140-300 GB a day to asus-pve's only SSD; a rerun of
+four security-scan jobs then wrote about 0.2 GB in total. The tmpfs counts toward the container's 5 GB
+memory limit. A job that needs more than 2 GB of checkout fails with "No space left on device": raise the
+size, or leave the variable unset to go back to disk. Caches (`/root/.cache`, `/root/.npm`,
+`/opt/hostedtoolcache`) stay on disk, because `JOB_CLEANUP=off` keeps them between jobs.
+
 Railway runner-multi keeps its `railway-<name>` registrations as the fallback.
 `.github/workflows/ci-runner-failover.yml` (every 10 minutes, GitHub-hosted, environment
 `ci-runner-failover`) runs `infra/scripts/platform/ci_runner_failover.py`: if the first runner in
