@@ -1,5 +1,6 @@
 """Run automation E2E checks in a disposable, credential-free workspace."""
 
+import json
 import os
 import shutil
 import sqlite3
@@ -9,7 +10,7 @@ import tempfile
 from pathlib import Path
 
 
-def run_isolated(test_path: Path, args: list[str]) -> int:
+def run_isolated(test_path: Path, args: list[str]) -> tuple[int, int]:
     source = test_path.resolve().parents[3]
     with tempfile.TemporaryDirectory(prefix="solo-automation-") as directory:
         root = Path(directory)
@@ -70,7 +71,11 @@ def run_isolated(test_path: Path, args: list[str]) -> int:
             "SECRETS_PROVIDER": "env",
             "SECRETS_FALLBACK_ENV": "false",
         })
-        return subprocess.run(
-            [sys.executable, str(root / "infra/tests/quality/automation_test.py"), *args],
+        report = root / "automation-test-evidence.json"
+        result = subprocess.run(
+            [sys.executable, str(root / "infra/tests/support/script_evidence.py"),
+             str(root / "infra/tests/quality/automation_test.py"), str(report), *args],
             cwd=root, env=env, check=False,
-        ).returncode
+        )
+        evidence = json.loads(report.read_text(encoding="ascii")) if report.is_file() else {}
+        return result.returncode, evidence.get("assertions", 0)

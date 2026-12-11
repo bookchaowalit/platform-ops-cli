@@ -169,6 +169,7 @@ def main():
     print("=" * 70)
 
     if failed == 0:
+        assert passed > 0
         print("✅ All deployment dry run tests passed!")
         return 0
     else:

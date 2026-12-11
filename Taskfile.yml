@@ -102,6 +102,16 @@ tasks:
     cmds:
       - python3 infra/tests/run_all.py {{.CLI_ARGS}}
 
+  test:strict:
+    desc: Require the complete offline Ops suite to pass with no skips
+    cmds:
+      - python3 infra/tests/run_all.py --strict {{.CLI_ARGS}}
+
+  quality:core:
+    desc: Run local owning suites and record revision-bound core evidence
+    cmds:
+      - python3 infra/scripts/quality/core_quality.py {{.CLI_ARGS}}
+
   typecheck:
     desc: Type-check the owner CLI (needs `task install`)
     dir: infra
@@ -112,7 +122,7 @@ tasks:
     desc: Fast local verification gate (guards + tests)
     cmds:
       - task: docs:check
-      - task: test
+      - task: test:strict
 
   docs:check:
     desc: Run the documentation and contract guards owned by ops-toolkit (static; they need the sibling architecture/knowledge checkouts)
@@ -121,11 +131,12 @@ tasks:
       SOLO_EMPIRE_CI: "1"
       EMPIRE_CLIENT_CONFIG: /nonexistent/empire-platform/client.env
     cmds:
-      - task: rnd:check
-      - task: evidence:check
-      - task: step:check
-      - task: role-tasks:check
-      - task: portfolio:contexts:check
-      - task: evaluation:check
-      - task: engagements:review:strict
-      - task: contracts:check
+      # Run child commands with the offline environment defined above.
+      - task rnd:check
+      - task evidence:check
+      - task step:check
+      - task role-tasks:check
+      - task portfolio:contexts:check -- --static
+      - task evaluation:check
+      - task engagements:review:strict
+      - task contracts:check

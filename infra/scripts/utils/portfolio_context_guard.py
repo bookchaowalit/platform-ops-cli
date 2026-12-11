@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from _env import PROJECT_ROOT, ARCHITECTURE_ROOT, display_path, skip_without_architecture
+from _env import PROJECT_ROOT, ARCHITECTURE_ROOT, display_path, skip_without_architecture, skip_without_knowledge
 from portfolio_context_seed import REPORT_PATH, seed
 from cell_store import CellStoreError, open_cell_store
 from task_store import ClientConfigError, open_task_store
@@ -26,10 +26,48 @@ def load_yaml(path: Path) -> dict:
     return value
 
 
+def declared_ids(rows: object, field: str, label: str) -> set[str]:
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"{label} must be a non-empty list")
+    ids = set()
+    for row in rows:
+        value = row.get(field) if isinstance(row, dict) else None
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{label} {field} must be a non-empty string")
+        if value in ids:
+            raise ValueError(f"duplicate {label} {field}: {value}")
+        ids.add(value)
+    return ids
+
+
+def check_declarations(contexts: dict, personal_roles: dict) -> int:
+    try:
+        context_ids = declared_ids(contexts.get("explicit_contexts"), "slug", "portfolio context")
+        roles = personal_roles.get("roles")
+        role_ids = declared_ids(roles, "id", "personal role")
+        referenced = set()
+        for role in roles:
+            links = role.get("contexts")
+            if not isinstance(links, list) or not links or any(not isinstance(link, str) or not link.strip() for link in links):
+                raise ValueError(f"personal role {role['id']} contexts must be a non-empty list of slugs")
+            referenced.update(links)
+    except ValueError as exc:
+        print(f"FAIL: {exc}")
+        return 1
+    print(f"OK: {len(context_ids)} explicit portfolio contexts and {len(role_ids)} personal role declarations")
+    unresolved = referenced - context_ids
+    if unresolved:
+        print(f"  {len(unresolved)} context reference(s) require live resolution")
+    print("  Live projection: deferred")
+    return 0
+
+
 def main() -> int:
     skip_without_architecture("portfolio_context_guard.py")  # standalone: no architecture-docs checkout -> SKIP, not FAIL
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--report", action="store_true", help="write the generated context dashboard")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--report", action="store_true", help="write the generated context dashboard")
+    mode.add_argument("--static", action="store_true", help="validate declarations without opening cell APIs")
     args = parser.parse_args()
     errors: list[str] = []
     if not CONTEXT_REGISTRY.is_file():
@@ -48,6 +86,10 @@ def main() -> int:
         print(f"FAIL: {exc}")
         return 1
 
+    if args.static:
+        return check_declarations(contexts, personal_roles)
+
+    skip_without_knowledge("portfolio_context_guard.py")
     try:
         goals_cell = open_cell_store("goals", AUTOMATION)
         projects_cell = open_cell_store("projects", AUTOMATION)
@@ -199,7 +241,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    from _env import skip_without_knowledge
-
-    skip_without_knowledge("portfolio_context_guard.py")
     raise SystemExit(main())

@@ -31,3 +31,8 @@ def test_secret_value_is_not_in_cli_arguments_and_temp_file_is_removed():
     temp_path = Path(captured["command"][captured["command"].index("--file") + 1])
     assert not temp_path.exists()
 
+
+if __name__ == "__main__":
+    test_secret_value_is_not_in_cli_arguments_and_temp_file_is_removed()
+    print("Infisical secret writer test passed")
+

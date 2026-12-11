@@ -21,8 +21,10 @@ task typecheck         # tsc --noEmit for infra/cli.ts (after task install)
 task --list            # all other tasks (platform, integrations, learning, portfolio, ...)
 ```
 
-`task test` passes in a fresh clone: tests that need a sibling repository skip with a clear `SKIP`
-line when it is not checked out. The result is `partial`, not a fully verified pass.
+`task test` permits dependency skips in a fresh clone and reports them as a partial run.
+`task test:strict` requires every discovered script to run with zero skips. Both fail when no
+scripts match or a script provides no execution evidence. Add `-- --json` to get per-script
+statuses, assertion and unittest counts, and skipped unittest case IDs on stdout.
 No CI workflow is configured (Actions quota); run the commands locally.
 
 ## Quality gate (not just a green unit-test count)
@@ -35,7 +37,7 @@ task quality:core -- --only solo-web,empire-platform
 task quality:core -- --require-clean   # additionally refuses dirty release candidates
 ```
 
-The core targets are `solo-ops`, `solo-mcp`, `empire-platform` and `solo-web` (target ids of the core quality gate).
+The core target IDs are `solo-ops`, `solo-mcp`, `empire-platform`, `solo-cell-kit` and `solo-web`.
 Resolution is `SOLO_OPS_ROOT`, `SOLO_MCP_ROOT`, `SOLO_PLATFORM_ROOT`, `SOLO_CELL_KIT_ROOT`,
 `SOLO_WEB_ROOT`, otherwise `../<repository>`. Missing checkouts/dependencies never pass.
 The runner installs nothing and performs no deployment or live API/credential lookup.
@@ -43,18 +45,19 @@ The runner installs nothing and performs no deployment or live API/credential lo
 - Ops runs its entire offline suite in strict mode. Missing ImageMagick/FFmpeg or sibling tests remain visible blockers.
 - MCP runs typecheck and its real in-memory MCP/CLI contract tests, with a command/process-tree deadline.
 - Platform runs the full suite against disposable local PostgreSQL, including the real HTTP adapter contract with `ops-toolkit`.
-- Cell kit runs its full generated-cell contract. Exactly two named resource-specific non-applicable cases are reported explicitly; no dependency skip is waived.
-- Web runs `check:release`: typecheck, all unit/script tests, installed Python auth parity, build, and managed local browser journeys. Provide `SERVICE_AUTH_PYTHON` (a test Python with `service-auth` installed) and Playwright's Chromium/system libraries. Tests use synthetic local services, not real owner login.
+- Cell kit runs the generated-cell suite and both finance fixtures. A named fixture omission keeps its cause and a passing instance of the same test implementation in the report. An unexplained skip or missing passing instance blocks the gate.
+- Web requires an owning `check:release` command. It verifies typecheck, unit tests, installed Python auth parity, build, and managed local browser journeys. Provide `SERVICE_AUTH_PYTHON` (a test Python with `service-auth` installed) and Playwright's Chromium/system libraries. Tests use synthetic local services.
 
 Evidence defaults to `.runtime/quality/core-latest.json` (ignored). It contains commands,
 statuses, explicit skipped cases, timestamp, each HEAD/dirty flag and a checkout fingerprint
 before/after. Changing a checkout while testing blocks the result. `--only` is explicitly a
 subset, never a full-core pass. Reports contain no raw test logs or environment values.
-Older evidence is not reused. The script-runner JSON is machine-only (`--json`); timeout
-kills descendants, not just the test leader. Full pytest runs clear ambient `PYTEST_ADDOPTS`
+Older evidence is not reused. The script-runner JSON is machine-only (`--json`). On POSIX, a
+timeout stops the script's process group, including child processes in that group. Full pytest runs clear ambient `PYTEST_ADDOPTS`
 and configured `addopts`; deselected tests do not count as a full pass. A stand-alone
 assertion script must execute its assertions and print completion evidence (or use unittest);
 a silent empty module cannot pass. The normal `task check` now uses `test:strict`.
+See [the core quality runbook](docs/core-quality.md) for prerequisites and the owner web result contract.
 
 **A passing local gate is not release approval.** Hosted real OIDC login, production
 post-deploy smoke, business UAT and products outside these five targets are always marked
@@ -82,13 +85,16 @@ Siblings are looked up as `../<repo>` next to this checkout, or through `SOLO_<N
 
 | Variable | Default | Used for |
 |---|---|---|
-| `SOLO_KNOWLEDGE_ROOT` | `../knowledge-base` | diary entries (`diary/entries`), roles, goals, learning, quiz |
+| `SOLO_KNOWLEDGE_ROOT` | `../knowledge-base` | local knowledge files such as private diary copies, or an explicit root for document readers |
+| `SOLO_KNOWLEDGE_SNAPSHOT` | `~/.cache/solo-empire/knowledge-base` | read-only workspace and role documents consumed by portfolio, evidence, and R&D checks when `SOLO_KNOWLEDGE_ROOT` is unset |
 | `SOLO_ARCHITECTURE_ROOT` | `../architecture-docs` (for `architecture/`: `../../private/architecture-docs`) | docs, systems, operations, templates read by the contract guards and by `architecture/` |
 | `SOLO_SKILLS_ROOT` | `../platform-agent-skills` | skill packages |
 | `SOLO_MCP_ROOT` | `../platform-mcp-aggregator` | `infra/cli.ts` imports `src/*.ts` from here (same module instances as the MCP server) |
 | `SOLO_REGISTRY_DIR` | *(none)* | the registry repository's `repository-catalog` folder; tools that read `online-systems.yaml`, `runtime-boundaries.yaml`, `docpack-coverage.yaml` need it and skip clearly when unset |
 | `SOLO_BOOK_DEV_GITHUB_ROOT` | derived from `.../github/<owner>/private/platform-ops-cli` | the folder that holds the repository clones |
 | `SOLO_ACCOUNTS_ROOT`, `SOLO_MEDIA_ROOT`, `SOLO_INTEGRATIONS_ROOT`, ... | `../<repo>` | per-repository lookups |
+
+Run `task rnd:check -- --verify-remote-pins` to verify pinned R&D evidence in archived GitHub repositories through `gh` without a checkout. The command checks only Git tree metadata and fails if a tree or expected blob is unavailable.
 
 `infra/scripts/utils/_env.py` is the single resolver (`PROJECT_ROOT` = this checkout, `repo_file()`,
 `sibling_repo_root()`); the legacy repository-relative names `docs/`, `systems/`, `projects/`, `skills/`,

@@ -174,6 +174,19 @@ def _date(value: Any) -> str | None:
     return str(value)[:10] if value not in (None, "") else None
 
 
+def _reminder_timestamp(value: Any) -> Any:
+    """Use UTC for legacy reminder timestamps that omit an offset."""
+    if not isinstance(value, str) or ("T" not in value and " " not in value):
+        return value
+    try:
+        timestamp = datetime.fromisoformat(value)
+    except ValueError:
+        return value
+    if timestamp.tzinfo is None:
+        return timestamp.replace(tzinfo=timezone.utc).isoformat()
+    return value
+
+
 def _check_fields(fields: dict[str, Any]) -> None:
     unknown = set(fields) - FIELDS
     if unknown:
@@ -346,6 +359,8 @@ class ApiTaskStore:
             body["tags"] = tags_list(body["tags"])
         if body.get("due_date") is not None:
             body["due_date"] = _date(body["due_date"])
+        if "reminder_at" in body:
+            body["reminder_at"] = _reminder_timestamp(body["reminder_at"])
         return body
 
     def get(self, number):
@@ -379,6 +394,8 @@ class ApiTaskStore:
                 params["created_before"] = _local_day_start((date.fromisoformat(value[1]) + timedelta(days=1)).isoformat())
             elif value is True:
                 params[key] = "true"
+            elif key == "reminder_due_before":
+                params[key] = _reminder_timestamp(value)
             else:
                 params[key] = value
         if filters.get("numbers") == []:
@@ -554,9 +571,8 @@ class ApiTaskStore:
         self._call("POST", f"/v1/tasks/{self._id(number)}/unarchive")
 
     def record_reminder_delivered(self, number, reminder_at, channel) -> bool:
-        at = reminder_at if "T" in reminder_at or "+" in reminder_at else f"{reminder_at.replace(' ', 'T')}+00:00"
         result = self._call("POST", f"/v1/tasks/{self._id(number)}/reminders/delivered",
-                            {"reminder_at": at, "channel": channel})
+                            {"reminder_at": _reminder_timestamp(reminder_at), "channel": channel})
         return result["outcome"] == "recorded"
 
     def generate_occurrences(self, number, until) -> list[int]:

@@ -53,6 +53,7 @@ def main() -> int:
             print(result.stdout)
             return 1
 
+    assert checks
     print("OK: learning-backed quiz runner checks passed")
     return 0
 

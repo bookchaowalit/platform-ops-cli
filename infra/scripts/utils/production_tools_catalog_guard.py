@@ -141,7 +141,7 @@ def contained_path(value: str) -> Path | None:
     return target
 
 
-CATALOG_REPO = "book-production-platform"
+CATALOG_REPO = "content-production"
 CATALOG_REPO_URL = "https://github.com/bookchaowalit/content-production/blob/main"
 
 
@@ -167,9 +167,13 @@ def localize_tool(tool: Any, repositories: dict[str, Any], errors: list[str]) ->
         return normalize_repo(path) if isinstance(path, str) and path else None
 
     name = str(tool["owning_repo"]).split("/", 1)[1]
-    owner, catalog_repo = checkout(name), checkout(CATALOG_REPO)
-    if owner is None or catalog_repo is None:
+    owner = checkout(name)
+    catalog_repo = checkout(CATALOG_REPO) or checkout("book-production-platform")
+    if owner is None:
         fail(f"tool {tool.get('id')} owning_repo {tool['owning_repo']!r} is not a runtime-boundaries repository", errors)
+        return tool
+    if catalog_repo is None:
+        fail(f"tool {tool.get('id')} catalog repository {CATALOG_REPO!r} is not registered in runtime-boundaries", errors)
         return tool
     local = dict(tool, owning_repo=owner)
     if isinstance(tool.get("cli_entry_point"), str) and tool["cli_entry_point"]:

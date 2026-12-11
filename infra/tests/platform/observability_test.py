@@ -220,6 +220,7 @@ def main():
     print("=" * 70)
 
     if failed == 0:
+        assert passed > 0
         print("✅ All observability tests passed!")
         return 0
     else:

@@ -101,6 +101,22 @@ def test_portfolio_guard_counts_match_the_old_sql_and_use_store():
     assert spy.automations and set(spy.automations) == {"governance-reader"}
 
 
+def test_static_portfolio_guard_checks_registries_without_opening_services():
+    roles = {"roles": [{"id": "owner", "contexts": ["personal", "dynamic-workspace"]}]}
+    for contexts, expected, message in (
+        ({"explicit_contexts": [{"slug": "personal"}]}, 0, "1 context reference(s) require live resolution"),
+        ({"explicit_contexts": [{"slug": "personal"}, {"slug": "personal"}]}, 1, "duplicate portfolio context slug"),
+    ):
+        out = io.StringIO()
+        with patch.object(portfolio_context_guard, "load_yaml", side_effect=[contexts, roles]), \
+                patch.object(portfolio_context_guard, "open_cell_store", side_effect=AssertionError("live cell read")), \
+                patch.object(portfolio_context_guard, "open_task_store", side_effect=AssertionError("live task read")), \
+                patch.object(sys, "argv", ["portfolio_context_guard.py", "--static"]), \
+                contextlib.redirect_stdout(out):
+            assert portfolio_context_guard.main() == expected
+        assert message in out.getvalue(), out.getvalue()
+
+
 # ── engagement_review / engagement_notifications ────────────
 def test_engagement_review_fetch_tasks_uses_store_and_includes_archived():
     conn = make_db()
