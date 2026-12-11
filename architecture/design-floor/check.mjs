@@ -573,15 +573,23 @@ async function renderedThaiFonts(page) {
   // system fallback that drew every Thai character. Each tagged element gets a child run holding
   // only its Thai characters, laid out off screen in the same font, and that run is what is asked.
   await page.evaluate(() => {
+    // The run is an element no page selector names (`span::after { content: "✦" }` once gave every
+    // run a glyph from another font). Rules for `*` or `:not(...)` still reach it, so its ::before and
+    // ::after are cut by a sheet put first in <head>: important declarations in the first cascade layer
+    // win over every other author rule, layered or not, and a pseudo-element has no inline style.
+    const guard = document.createElement("style");
+    guard.setAttribute("data-design-floor-thai-guard", "");
+    guard.textContent = "@layer design-floor-probe { design-floor-run::before, design-floor-run::after { content: none !important; display: none !important; } }";
+    document.head.prepend(guard);
     for (const el of document.querySelectorAll("[data-design-floor-thai]")) {
       // A form control's text is what it shows: a button's label, or a text field's or textarea's value, or its placeholder while empty.
       const own = el instanceof HTMLTextAreaElement ? el.value || el.placeholder : el instanceof HTMLInputElement ? (/^(submit|reset|button)$/.test(el.type) ? el.value
         : /^(text|search|url|tel|email|number)$/.test(el.type) ? el.value || el.placeholder : "")
         : [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("");
-      const run = document.createElement("span");
+      const run = document.createElement("design-floor-run");
       run.setAttribute("data-design-floor-thai-run", el.getAttribute("data-design-floor-thai") ?? "");
       run.setAttribute("aria-hidden", "true");
-      // Copy the element's own font so the page's rules for spans (`p > span { font-family: … }`)
+      // Copy the element's own font so the page's rules for any element (`p > * { font-family: … }`)
       // cannot give the probe a different one; !important also beats the page's !important rules.
       // A placeholder is drawn with the ::placeholder styles, which may set their own font.
       const cs = getComputedStyle(el, (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && !el.value ? "::placeholder" : null);
@@ -625,7 +633,7 @@ async function renderedThaiFonts(page) {
     return bad;
   } finally {
     await cdp.detach();
-    await page.evaluate(() => document.querySelectorAll("[data-design-floor-thai-run]").forEach((n) => n.remove()));
+    await page.evaluate(() => document.querySelectorAll("[data-design-floor-thai-run], [data-design-floor-thai-guard]").forEach((n) => n.remove()));
   }
 }
 
@@ -664,6 +672,10 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
     browser = await launch();
     for (const [index, { path: route, status: expected }] of cfg.routes.entries()) {
       const url = new URL(route, target.url).href;
+      // One thai-typography finding per element (as described) and problem per route, at the first width it shows;
+      // the other widths it shows at are added to its detail.
+      /** @type {Map<string, { finding: Finding, widths: Set<number> }>} */
+      const typoSeen = new Map();
 
       for (const width of cfg.widths) {
         const ctx = await browser.newContext({ viewport: { width, height: HEIGHT } });
@@ -687,11 +699,21 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
           }
         }
 
+        // Thai leading and letter-spacing at every width: text that wraps only at some widths
+        // (a card title in a wide grid) has its stacked lines only there.
+        const t = await page.evaluate(probeTypography);
+        for (const f of t.typo) {
+          const key = `${f.el}\n${f.detail.split(" ")[0]}`;
+          const seen = typoSeen.get(key);
+          if (seen) { seen.widths.add(width); continue; }
+          const first = finding("thai-typography", route, width, f.el, f.detail);
+          typoSeen.set(key, { finding: first, widths: new Set([width]) });
+          findings.push(first);
+        }
+
         if (width === 390) {
-          const t = await page.evaluate(probeTypography);
           if (t.langMissing) findings.push(finding("lang", route, width, "html", "<html> has no lang attribute"));
           for (const f of await renderedThaiFonts(page)) findings.push(finding("thai-font", route, width, f.el, f.detail));
-          for (const f of t.typo) findings.push(finding("thai-typography", route, width, f.el, f.detail));
           for (const f of t.lang) findings.push(finding("lang", route, width, f.el, f.detail));
           for (const f of await page.evaluate(probeTargets)) findings.push(finding("target-size", route, width, f.el, f.detail));
         }
@@ -778,6 +800,8 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         }
         await ctx.close();
       }
+
+      for (const { finding: f, widths } of typoSeen.values()) if (widths.size > 1) f.detail += `; also at ${[...widths].slice(1).join(", ")} px`;
 
       const ctx = await browser.newContext({ viewport: { width: 390, height: HEIGHT }, reducedMotion: "reduce" });
       await ctx.addInitScript(recordMotion, MOTION_LIMIT_MS);
