@@ -41,9 +41,11 @@ RW=${CI_RUNNER_SELINUX:+:Z}
 # CI_RUNNER_WORK_TMPFS=<size> keeps the job work folder /_work in RAM: each job checks out and
 # installs dependencies there and deletes them afterwards, which wrote 140-300 GB a day to VM 210's
 # host SSD (2026-12-11). The tmpfs counts toward --memory, so keep it well below that.
-# With the tmpfs, each runner's temp folder (/_work/<name>/_temp, RUNNER_TEMP) stays on disk in the
-# Docker volume <container>-temp: one Trivy fs job unpacks a ~1 GB vulnerability DB there, and two
-# at once filled the 2 GB tmpfs ("No space left on device", sales-crm PR 33, 2026-12-11).
+# With the tmpfs, each runner's temp folder (/_work/<name>/_temp, RUNNER_TEMP) is a bind mount of
+# $STATE/temp/<name> on disk: one Trivy fs job unpacks a ~1 GB vulnerability DB there, and two at once
+# filled the 2 GB tmpfs ("No space left on device", sales-crm PR 33, 2026-12-11). A mount, not a
+# symlink: the runner refuses to empty a _temp that is a symlink (IOUtil.Enumerate asserts it is not
+# a reparse point), so files piled up between jobs (2026-12-12).
 WORK_TMPFS=${CI_RUNNER_WORK_TMPFS:-}
 RO=:ro${CI_RUNNER_SELINUX:+,Z}
 
@@ -99,8 +101,10 @@ case "$action" in
     # jobs cannot reach this machine's credentials.
     work=()
     if [[ -n $WORK_TMPFS ]]; then
-      work=(--tmpfs "/_work:rw,exec,size=$WORK_TMPFS" -v "$CONTAINER-temp:/runner-temp$RW"
-        -e RUNNER_TEMP_ROOT=/runner-temp)
+      work=(--tmpfs "/_work:rw,exec,size=$WORK_TMPFS")
+      for spec in $RUNNERS; do
+        work+=(-v "$STATE/temp/${spec%%=*}:/_work/${spec%%=*}/_temp$RW")
+      done
     fi
     docker run -d --name "$CONTAINER" --restart unless-stopped --memory "$MEMORY" --cpus "$CPUS" \
       "${work[@]}" "${common[@]}" "$IMAGE" >/dev/null

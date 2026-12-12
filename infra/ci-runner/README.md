@@ -94,13 +94,13 @@ memory limit. A job that needs more than 2 GB of checkout fails with "No space l
 size, or leave the variable unset to go back to disk. Caches (`/root/.cache`, `/root/.npm`,
 `/opt/hostedtoolcache`) stay on disk, because `JOB_CLEANUP=off` keeps them between jobs.
 
-**Temp folders on disk (2026-12-12):** with the tmpfs, `run.sh up` also mounts the Docker volume
-`ci-runner-local-2-temp` at `/runner-temp`, and `multi-runner.sh` links each runner's temp folder
-`/_work/<name>/_temp` (`RUNNER_TEMP`) to `/runner-temp/<name>`. Trivy fs (`platform-ci-workflows`
+**Temp folders on disk (2026-12-12):** with the tmpfs, `run.sh up` also bind-mounts
+`$STATE/temp/<name>` on disk over each runner's temp folder `/_work/<name>/_temp` (`RUNNER_TEMP`). Trivy fs (`platform-ci-workflows`
 `security.yml`) unpacks its ~1 GB vulnerability DB in `RUNNER_TEMP`: two of those jobs at once filled
 the 2 GB tmpfs (sales-crm PR 33, 2026-12-11: "No space left on device" while restoring the DB, then
 three failed downloads). The checkouts stay in RAM; the runner empties `_temp` at the start and end of
-each job but keeps the link. The cost is SSD writes again for what lands in `_temp`, about 1 GB per Trivy
+each job. It must be a mount, not a symlink: the first version (#61) linked `_temp` to a Docker volume,
+and the runner skips emptying a `_temp` that is a symlink, so files piled up between jobs. The cost is SSD writes again for what lands in `_temp`, about 1 GB per Trivy
 fs job.
 
 Railway runner-multi keeps its `railway-<name>` registrations as the fallback.

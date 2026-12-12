@@ -61,17 +61,6 @@ fi
 
 for spec in $specs; do
   name=${spec%%=*}
-  # RUNNER_TEMP_ROOT=<dir on disk> (local/run.sh sets it when /_work is a tmpfs): each runner's temp
-  # folder /_work/<name>/_temp becomes a link to <dir>/<name>, so large temporary files (the
-  # ~1 GB Trivy DB, cache archives, tool downloads) do not fill the RAM work folder. The runner
-  # only ever empties _temp (contentsOnly), so the link stays for every job.
-  if [[ -n ${RUNNER_TEMP_ROOT:-} ]]; then
-    temp=$RUNNER_TEMP_ROOT/$name
-    mkdir -p "$temp" "/_work/$name"
-    find "$temp" -mindepth 1 -delete # leftovers of a job cut off by a restart
-    [[ -L /_work/$name/_temp ]] || rm -rf "/_work/$name/_temp"
-    ln -sfn "$temp" "/_work/$name/_temp"
-  fi
   (cd "/opt/runners/$name" && exec ./run.sh) &
   echo "$name: started for ${spec#*=}"
 done
