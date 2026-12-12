@@ -41,6 +41,9 @@ RW=${CI_RUNNER_SELINUX:+:Z}
 # CI_RUNNER_WORK_TMPFS=<size> keeps the job work folder /_work in RAM: each job checks out and
 # installs dependencies there and deletes them afterwards, which wrote 140-300 GB a day to VM 210's
 # host SSD (2026-12-11). The tmpfs counts toward --memory, so keep it well below that.
+# With the tmpfs, each runner's temp folder (/_work/<name>/_temp, RUNNER_TEMP) stays on disk in the
+# Docker volume <container>-temp: one Trivy fs job unpacks a ~1 GB vulnerability DB there, and two
+# at once filled the 2 GB tmpfs ("No space left on device", sales-crm PR 33, 2026-12-11).
 WORK_TMPFS=${CI_RUNNER_WORK_TMPFS:-}
 RO=:ro${CI_RUNNER_SELINUX:+,Z}
 
@@ -94,8 +97,13 @@ case "$action" in
     docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
     # Limits keep a heavy job from starving the desktop; no Docker socket and no home mount, so
     # jobs cannot reach this machine's credentials.
+    work=()
+    if [[ -n $WORK_TMPFS ]]; then
+      work=(--tmpfs "/_work:rw,exec,size=$WORK_TMPFS" -v "$CONTAINER-temp:/runner-temp$RW"
+        -e RUNNER_TEMP_ROOT=/runner-temp)
+    fi
     docker run -d --name "$CONTAINER" --restart unless-stopped --memory "$MEMORY" --cpus "$CPUS" \
-      ${WORK_TMPFS:+--tmpfs "/_work:rw,exec,size=$WORK_TMPFS"} "${common[@]}" "$IMAGE" >/dev/null
+      "${work[@]}" "${common[@]}" "$IMAGE" >/dev/null
     echo "started $CONTAINER with $RUNNER_TOTAL runners"
     ;;
   down) docker stop "$CONTAINER" ;;
