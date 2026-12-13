@@ -199,7 +199,9 @@ export async function startTarget(cfg) {
 
 // Probes are serialised into the page, so their patterns are literals inside them.
 function probeTypography() {
-  const thai = /[\u0E00-\u0E7F]/;
+  // Thai letters, vowels, tone marks, digits and signs. The Baht sign ฿ (U+0E3F) is left out: it is
+  // a currency symbol that English text uses too ("฿25,000/month"), not Thai words.
+  const thai = /[\u0E01-\u0E3A\u0E40-\u0E5B]/;
   // Which font draws the Thai is decided from what Chromium rendered (renderedThaiFonts), not
   // from CSS family names: next/font/local and similar tools load Noto under an alias.
   /** @type {{ thaiElements: number, langMissing: boolean, typo: KeyedIssue[], lang: KeyedIssue[] }} */
@@ -656,7 +658,7 @@ async function renderedThaiFonts(page) {
         ["visibility", "visible"], ["display", "inline"]]) run.style.setProperty(prop, value, "important");
       // Joined with nothing: a space between the pieces is drawn by the first font in the stack
       // (Geist, Inter...), which would read as a fallback although it draws no Thai.
-      run.textContent = (own.match(/[\u0E00-\u0E7F]+/g) ?? []).join("");
+      run.textContent = (own.match(/[\u0E01-\u0E3A\u0E40-\u0E5B]+/g) ?? []).join("");
       // A child of an input, textarea, select or option is never rendered: lay the run out in <body>
       // instead, in the control's language, which steers Chromium's fallback choice.
       if (el.matches("input, textarea, select, option, optgroup")) {
