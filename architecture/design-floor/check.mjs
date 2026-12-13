@@ -206,11 +206,11 @@ function probeTypography() {
   const out = { thaiElements: 0, langMissing: !document.documentElement.getAttribute("lang"), typo: [], lang: [] };
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
   // One element's findings are merged across widths by a key that does not change with the width:
-  // its id when no other element has it, else its description and its own text. Elements that
-  // share that key (two "อ่านต่อ" links with the same classes) add their order among themselves
-  // under the nearest ancestor whose id is unique. Labels never show what a form field or anything
-  // inside an editable area holds (it may be personal data); a label that several Thai elements share gets their place among them: "p.title [2]".
-  // The text is compared as a hash, so what a field holds never leaves the page (cyrb53).
+  // its id when no other element has it, else its description and its own text (as a hash made
+  // here, so page text never leaves the page). Elements that share that key (two "อ่านต่อ" links
+  // with the same classes) add their order among themselves. Labels are the description only; a
+  // description several Thai elements share gets their place among them: "p.title [2]".
+  // cyrb53
   const hash = (/** @type {string} */ str) => {
     let h1 = 0xdeadbeef;
     let h2 = 0x41c6ce57;
@@ -227,18 +227,11 @@ function probeTypography() {
   const idCount = new Map();
   for (const e of document.querySelectorAll("[id]")) idCount.set(e.id, (idCount.get(e.id) ?? 0) + 1);
   const uniqueId = (/** @type {Element} */ el) => (el.id && idCount.get(el.id) === 1 ? el.id : "");
-  // The nearest ancestor whose id no other element has ("" for none).
-  const anchorOf = (/** @type {Element} */ el) => {
-    for (let a = el.parentElement; a; a = a.parentElement) if (uniqueId(a)) return a.id;
-    return "";
-  };
-  /** @type {Map<string, number>} */
-  const order = new Map();
   /** @type {Map<string, number>} */
   const keyCount = new Map();
   /** @type {Map<string, number>} */
   const labelCount = new Map();
-  /** @type {Map<Element, { key: string, label: string, n: number, place: string }>} */
+  /** @type {Map<Element, { key: string, label: string, n: number, k: number }>} */
   const seen = new Map();
   /** @type {Map<KeyedIssue, Element>} */
   const owner = new Map();
@@ -258,17 +251,14 @@ function probeTypography() {
     // Counted before the visibility test, so an element hidden at some widths counts at all of them.
     const text = own.replace(/\s+/g, " ").trim();
     const key = uniqueId(el) ? `#${el.id}` : `${describe(el)}\n${hash(text)}`;
-    const editable = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || !!el.closest("[contenteditable]") || document.designMode === "on";
-    const label = editable ? describe(el) : `${describe(el)} "${text.slice(0, 30)}"`;
-    keyCount.set(key, (keyCount.get(key) ?? 0) + 1);
-    // Elements that share a key are told apart by their order among themselves under the nearest
-    // uniquely identified ancestor, which other markup inserted around them does not change.
-    const anchored = `${key}\n${anchorOf(el)}`;
-    const k = (order.get(anchored) ?? 0) + 1;
-    order.set(anchored, k);
+    const label = describe(el);
+    // Elements that share a key are told apart by their order among themselves in the page, which
+    // markup inserted or wrapped around them does not change.
+    const k = (keyCount.get(key) ?? 0) + 1;
+    keyCount.set(key, k);
     const n = (labelCount.get(label) ?? 0) + 1;
     labelCount.set(label, n);
-    seen.set(el, { key, label, n, place: `${JSON.stringify(anchorOf(el))}:${k}` });
+    seen.set(el, { key, label, n, k });
     // A shown placeholder has its own ::placeholder styles (letter-spacing included).
     const cs = getComputedStyle(el, (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && !el.value ? "::placeholder" : null);
     // The element's own visibility is authoritative (it inherits, and a child may set it back to
@@ -332,7 +322,7 @@ function probeTypography() {
     const o = seen.get(el);
     if (!o) continue;
     if ((labelCount.get(o.label) ?? 1) > 1) i.el += ` [${o.n}]`;
-    if ((keyCount.get(o.key) ?? 1) > 1) i.key += `\n${o.place}`;
+    if ((keyCount.get(o.key) ?? 1) > 1) i.key += `\n${o.k}`;
   }
   return out;
 }

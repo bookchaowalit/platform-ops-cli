@@ -239,7 +239,7 @@ test("thai-typography: checked at every width, one finding per element and probl
     .filter((f) => f.rule === "thai-typography");
   // Wraps only in the six-column grid at 1000 px and up, so only the 1440 px pass sees two lines.
   const wide = await run("thai-tight-leading-wide");
-  assert.deepEqual(wide.map((f) => [f.width, f.el]), [[1440, 'p "รายการแนะนำสัปดาห์นี้"']]);
+  assert.deepEqual(wide.map((f) => [f.width, f.el]), [[1440, "p [4]"]]);
   // Wraps at several widths: reported once, at the first, with the others named.
   const tight = await run("thai-tight-leading");
   assert.equal(tight.length, new Set(tight.map((f) => `${f.el} ${f.detail.split(" ")[0]}`)).size);
@@ -248,14 +248,14 @@ test("thai-typography: checked at every width, one finding per element and probl
   assert.doesNotMatch(tight[0].detail, /\b(\d+), \1\b/);
   // Two look-alike elements are two findings, each at its own widths and named by its place.
   const twins = await run("thai-tracking-lookalike");
-  assert.deepEqual(twins.map((f) => [f.width, f.el]), [[320, 'p.card-title "หนังสือแนะนำ" [1]'], [1440, 'p.card-title "หนังสือแนะนำ" [2]']]);
+  assert.deepEqual(twins.map((f) => [f.width, f.el]), [[320, "p.card-title [1]"], [1440, "p.card-title [2]"]]);
   assert.match(twins[0].detail, /^letter-spacing .* is negative; also at 375, 390, 768 px$/);
   assert.doesNotMatch(twins[1].detail, /also at/);
   // One element that the markup moves at some widths is one finding.
   const moved = await run("thai-tracking-moved");
-  assert.deepEqual(moved.map((f) => [f.width, f.el]), [[320, 'p.intro "ข่าวล่าสุด"']]);
+  assert.deepEqual(moved.map((f) => [f.width, f.el]), [[320, "p.intro"]]);
   assert.match(moved[0].detail, /; also at 375, 390, 768, 1440 px$/);
-  // A form field is named by its description only: what it holds may be personal data.
+  // Labels never hold page text: what a form field or editable area holds may be personal data.
   const field = await run("thai-tracking-placeholder");
   assert.deepEqual(field.map((f) => f.el), ["input"]);
   const note = await run("thai-tracking-editable");
