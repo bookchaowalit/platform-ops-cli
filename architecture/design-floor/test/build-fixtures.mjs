@@ -298,6 +298,12 @@ export const FIXTURES = {
   "thai-tracking-editable": [{
     extra: '    <div class="note" contenteditable="true" aria-label="บันทึก" style="letter-spacing: -0.02em">บันทึกส่วนตัว <span class="mention" contenteditable="false" style="letter-spacing: -0.02em">คุณสมชาย</span></div>',
   }, "thai-typography"],
+  // One id on a different element at wide widths (a paragraph swapped for a heading): two findings.
+  "thai-tracking-id-swap": [{
+    style: "    #promotion { letter-spacing: -0.02em; }",
+    extra: '    <p id="promotion">โปรโมชันประจำเดือน</p>',
+    script: "if (innerWidth >= 1000) { const h = document.createElement('h2'); h.id = 'promotion'; h.textContent = 'โปรโมชันประจำเดือน'; document.getElementById('promotion').replaceWith(h); }",
+  }, "thai-typography"],
   // Card titles that wrap only where the grid has many narrow columns (1000 px and wider).
   "thai-tight-leading-wide": [{
     style: "    .cards { display: grid; gap: 8px; grid-template-columns: 1fr; padding: 0; list-style: none; }\n    @media (min-width: 1000px) { .cards { grid-template-columns: repeat(6, 1fr); } }\n    .cards p { margin: 0; line-height: 1.35; }",

@@ -206,7 +206,7 @@ function probeTypography() {
   const out = { thaiElements: 0, langMissing: !document.documentElement.getAttribute("lang"), typo: [], lang: [] };
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
   // One element's findings are merged across widths by a key that does not change with the width:
-  // its id when no other element has it, else its description and its own text (as a hash made
+  // its tag and id when no other element has the id, else its description and its own text (as a hash made
   // here, so page text never leaves the page). Elements that share that key (two "อ่านต่อ" links
   // with the same classes) add their order among themselves. Labels are the description only; a
   // description several Thai elements share gets their place among them: "p.title [2]".
@@ -250,7 +250,7 @@ function probeTypography() {
     if (!thai.test(own)) continue;
     // Counted before the visibility test, so an element hidden at some widths counts at all of them.
     const text = own.replace(/\s+/g, " ").trim();
-    const key = uniqueId(el) ? `#${el.id}` : `${describe(el)}\n${hash(text)}`;
+    const key = uniqueId(el) ? `${el.tagName.toLowerCase()}#${el.id}` : `${describe(el)}\n${hash(text)}`;
     const label = describe(el);
     // Elements that share a key are told apart by their order among themselves in the page, which
     // markup inserted or wrapped around them does not change.

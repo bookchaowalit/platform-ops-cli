@@ -255,6 +255,9 @@ test("thai-typography: checked at every width, one finding per element and probl
   const moved = await run("thai-tracking-moved");
   assert.deepEqual(moved.map((f) => [f.width, f.el]), [[320, "p.intro"]]);
   assert.match(moved[0].detail, /; also at 375, 390, 768, 1440 px$/);
+  // The same id on a different element at some widths is another element.
+  const swap = await run("thai-tracking-id-swap");
+  assert.deepEqual(swap.map((f) => [f.width, f.el]), [[320, "p#promotion"], [1440, "h2#promotion"]]);
   // Labels never hold page text: what a form field or editable area holds may be personal data.
   const field = await run("thai-tracking-placeholder");
   assert.deepEqual(field.map((f) => f.el), ["input"]);
