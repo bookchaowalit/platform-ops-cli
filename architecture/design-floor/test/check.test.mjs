@@ -267,10 +267,10 @@ test("thai-typography: which findings at different widths are one element", () =
     /** @type {ReturnType<typeof typoGroups<number>>} */
     const g = typoGroups();
     let next = 0;
-    return widths.map((issues) => issues.map((o) => {
+    return widths.map((issues, width) => issues.map((o) => {
       const i = at(o);
-      const n = g.find(i) ?? next++;
-      g.add(i, n);
+      const n = g.find(i, width) ?? next++;
+      g.add(i, width, n);
       return n;
     }));
   };
@@ -284,6 +284,10 @@ test("thai-typography: which findings at different widths are one element", () =
   assert.deepEqual(group([[{ sig: "p.mobile", unique: true }], [{ sig: "h2.desktop", unique: true }]]), [[0], [1]]);
   // Moved at the second width, then a look-alike appears: every place it was seen is kept.
   assert.deepEqual(group([[{ sig: "p.title", unique: true, path: "0/1/0" }], [{ sig: "p.title", unique: true, path: "0/1/1" }], [{ sig: "p.title", path: "0/1/1" }]]), [[0], [0], [0]]);
+  // Moved, then a look-alike takes its old place: the old place no longer points to it.
+  assert.deepEqual(group([[{ sig: "p.title", unique: true, path: "0/1/0" }], [{ sig: "p.title", unique: true, path: "0/1/1" }], [{ sig: "p.title", path: "0/1/1" }, { sig: "p.title", path: "0/1/0" }]]), [[0], [0], [0, 1]]);
+  // An id that stops being unique at some width: the same description and place keep it one.
+  assert.deepEqual(group([[{ id: "news", sig: "p#news", unique: true }], [{ sig: "p#news" }], [{ id: "news", sig: "p#news", unique: true }]]), [[0], [0], [0]]);
   // The same element with another problem is another finding.
   assert.deepEqual(group([[{ sig: "p.title", unique: true }, { sig: "p.title", unique: true, detail: "line-height 1.20 < 1.6 (body, 2 lines)" }]]), [[0, 1]]);
 });

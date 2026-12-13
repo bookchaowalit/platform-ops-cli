@@ -196,13 +196,14 @@ export async function startTarget(cfg) {
 }
 
 /**
- * Groups one route's typography issues from all widths by element and problem. The same element
- * is the same unique id; else, without an id, the same description at a place in the tree where it
- * was seen before (every place it was seen is kept, so look-alikes stay apart and different
- * elements that take turns in one slot do too); else the same description when no other element
- * on either page has it, so markup that moves the element at some widths does not split it.
+ * Groups one route's typography issues from all widths by element and problem. An issue joins the
+ * group of, in order: the same unique id; the same description at the place in the tree where a
+ * group's element was last seen (so look-alikes stay apart, and so do different elements that take
+ * turns in one slot); the same description when no other element on either page has it (markup
+ * that moves the element at some widths does not split it). A group takes at most one issue per
+ * width, so two elements failing at the same width are always two findings.
  * @template T
- * @returns {{ find: (issue: KeyedIssue) => T | undefined, add: (issue: KeyedIssue, value: T) => void }}
+ * @returns {{ find: (issue: KeyedIssue, width: number) => T | undefined, add: (issue: KeyedIssue, width: number, value: T) => void }}
  */
 export function typoGroups() {
   /** @type {Map<string, T>} */
@@ -211,17 +212,28 @@ export function typoGroups() {
   const byPath = new Map();
   /** @type {Map<string, T>} */
   const byUnique = new Map();
+  /** @type {Map<T, { pathKey: string, width: number }>} */
+  const last = new Map();
   const problem = (/** @type {KeyedIssue} */ i) => i.detail.split(" ")[0];
+  const pathKey = (/** @type {KeyedIssue} */ i) => `${problem(i)}\n${i.sig}\n${i.path}`;
   return {
-    find(i) {
-      if (i.id) return byId.get(`${problem(i)}\n${i.id}`);
-      return byPath.get(`${problem(i)}\n${i.sig}\n${i.path}`) ?? (i.unique ? byUnique.get(`${problem(i)}\n${i.sig}`) : undefined);
+    find(i, width) {
+      const found = [
+        i.id ? byId.get(`${problem(i)}\n${i.id}`) : undefined,
+        byPath.get(pathKey(i)),
+        i.unique ? byUnique.get(`${problem(i)}\n${i.sig}`) : undefined,
+      ];
+      return found.find((v) => v !== undefined && last.get(v)?.width !== width);
     },
-    add(i, value) {
-      if (i.id) { byId.set(`${problem(i)}\n${i.id}`, value); return; }
-      byPath.set(`${problem(i)}\n${i.sig}\n${i.path}`, value);
-      const key = `${problem(i)}\n${i.sig}`;
-      if (i.unique && !byUnique.has(key)) byUnique.set(key, value);
+    add(i, width, value) {
+      const key = pathKey(i);
+      const before = last.get(value);
+      if (before && before.pathKey !== key && byPath.get(before.pathKey) === value) byPath.delete(before.pathKey);
+      last.set(value, { pathKey: key, width });
+      byPath.set(key, value);
+      if (i.id) byId.set(`${problem(i)}\n${i.id}`, value);
+      const sigKey = `${problem(i)}\n${i.sig}`;
+      if (i.unique && !byUnique.has(sigKey)) byUnique.set(sigKey, value);
     },
   };
 }
@@ -780,16 +792,16 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         // (a card title in a wide grid) has its stacked lines only there.
         const t = await page.evaluate(probeTypography);
         for (const f of t.typo) {
-          const seen = typoIndex.find(f);
+          const seen = typoIndex.find(f, width);
           if (seen) {
             seen.widths.add(width);
-            typoIndex.add(f, seen);
+            typoIndex.add(f, width, seen);
             continue;
           }
           const first = finding("thai-typography", route, width, f.el, f.detail);
           const group = { finding: first, widths: new Set([width]) };
           typoSeen.push(group);
-          typoIndex.add(f, group);
+          typoIndex.add(f, width, group);
           findings.push(first);
         }
 
