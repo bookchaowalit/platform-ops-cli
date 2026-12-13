@@ -255,4 +255,7 @@ test("thai-typography: checked at every width, one finding per element and probl
   const moved = await run("thai-tracking-moved");
   assert.deepEqual(moved.map((f) => [f.width, f.el]), [[320, 'p.intro "ข่าวล่าสุด"']]);
   assert.match(moved[0].detail, /; also at 375, 390, 768, 1440 px$/);
+  // A form field is named by its description only: what it holds may be personal data.
+  const field = await run("thai-tracking-placeholder");
+  assert.deepEqual(field.map((f) => f.el), ["input"]);
 });

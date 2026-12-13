@@ -205,29 +205,44 @@ function probeTypography() {
   /** @type {{ thaiElements: number, langMissing: boolean, typo: KeyedIssue[], lang: KeyedIssue[] }} */
   const out = { thaiElements: 0, langMissing: !document.documentElement.getAttribute("lang"), typo: [], lang: [] };
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
-  // An element is told apart from others by its description and its own text, which stay the same
-  // at every width wherever responsive markup puts it. Elements that share both (two "อ่านต่อ"
-  // links with the same classes) are told apart by their place in the tree, and their label gets
-  // their place among them: 'a.more "อ่านต่อ" [2]'. The key merges one element's findings across widths.
+  // One element's findings are merged across widths by a key that does not change with the width:
+  // its id when no other element has it, else its description and its own text. Elements that
+  // share that key (two "อ่านต่อ" links with the same classes) add their place in the tree, counted
+  // from the nearest ancestor whose id is unique. Labels never show a form field's value (it may be
+  // personal data); a label that several Thai elements share gets their place among them: "p.title [2]".
   /** @type {Map<string, number>} */
-  const count = new Map();
-  /** @type {Map<KeyedIssue, { el: Element, ident: string, n: number }>} */
-  const owner = new Map();
+  const idCount = new Map();
+  for (const e of document.querySelectorAll("[id]")) idCount.set(e.id, (idCount.get(e.id) ?? 0) + 1);
+  const uniqueId = (/** @type {Element} */ el) => (el.id && idCount.get(el.id) === 1 ? el.id : "");
   /** @type {Map<Element, number>} */
-  const nth = new Map();
+  const childIndex = new Map();
   /** @type {Map<Element, string>} */
-  const idents = new Map();
+  const paths = new Map();
+  /** @returns {string} */
   const pathOf = (/** @type {Element} */ el) => {
-    /** @type {number[]} */
-    const steps = [];
-    for (let e = el; e.parentElement; e = e.parentElement) steps.unshift(Array.prototype.indexOf.call(e.parentElement.children, e));
-    return steps.join("/");
+    const known = paths.get(el);
+    if (known !== undefined) return known;
+    const parent = el.parentElement;
+    if (parent && !childIndex.has(el)) {
+      let i = 0;
+      for (const c of parent.children) childIndex.set(c, i++);
+    }
+    const p = !parent ? "" : uniqueId(parent) ? JSON.stringify([parent.id, childIndex.get(el) ?? 0]) : `${pathOf(parent)}/${childIndex.get(el) ?? 0}`;
+    paths.set(el, p);
+    return p;
   };
+  /** @type {Map<string, number>} */
+  const keyCount = new Map();
+  /** @type {Map<string, number>} */
+  const labelCount = new Map();
+  /** @type {Map<Element, { key: string, label: string, n: number }>} */
+  const seen = new Map();
+  /** @type {Map<KeyedIssue, Element>} */
+  const owner = new Map();
   const issue = (/** @type {Element} */ el, /** @type {string} */ detail) => {
-    const ident = idents.get(el) ?? describe(el);
-    const text = ident.slice(ident.indexOf("\n") + 1);
-    const i = { el: `${describe(el)} "${text.slice(0, 30)}"`, detail, key: ident };
-    owner.set(i, { el, ident, n: nth.get(el) ?? 1 });
+    const o = seen.get(el);
+    const i = { el: o?.label ?? describe(el), detail, key: o?.key ?? describe(el) };
+    owner.set(i, el);
     return i;
   };
   // <body> itself can hold Thai text directly, so it is checked with its descendants.
@@ -238,11 +253,13 @@ function probeTypography() {
       : [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("");
     if (!thai.test(own)) continue;
     // Counted before the visibility test, so an element hidden at some widths counts at all of them.
-    const ident = `${describe(el)}\n${own.replace(/\s+/g, " ").trim().slice(0, 80)}`;
-    const n = (count.get(ident) ?? 0) + 1;
-    count.set(ident, n);
-    nth.set(el, n);
-    idents.set(el, ident);
+    const text = own.replace(/\s+/g, " ").trim();
+    const key = uniqueId(el) ? `#${el.id}` : `${describe(el)}\n${text.slice(0, 80)}`;
+    const label = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? describe(el) : `${describe(el)} "${text.slice(0, 30)}"`;
+    keyCount.set(key, (keyCount.get(key) ?? 0) + 1);
+    const n = (labelCount.get(label) ?? 0) + 1;
+    labelCount.set(label, n);
+    seen.set(el, { key, label, n });
     // A shown placeholder has its own ::placeholder styles (letter-spacing included).
     const cs = getComputedStyle(el, (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && !el.value ? "::placeholder" : null);
     // The element's own visibility is authoritative (it inherits, and a child may set it back to
@@ -302,10 +319,11 @@ function probeTypography() {
     const ctx = el.closest("[lang]")?.getAttribute("lang") ?? "";
     if (!/^th\b/i.test(ctx)) out.lang.push(issue(el, `Thai text in lang="${ctx}" context`));
   }
-  for (const [i, o] of owner) {
-    if ((count.get(o.ident) ?? 1) < 2) continue;
-    i.el += ` [${o.n}]`;
-    i.key += `\n${pathOf(o.el)}`;
+  for (const [i, el] of owner) {
+    const o = seen.get(el);
+    if (!o) continue;
+    if ((labelCount.get(o.label) ?? 1) > 1) i.el += ` [${o.n}]`;
+    if ((keyCount.get(o.key) ?? 1) > 1) i.key += `\n${pathOf(el)}`;
   }
   return out;
 }
@@ -710,8 +728,8 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
     for (const [index, { path: route, status: expected }] of cfg.routes.entries()) {
       const url = new URL(route, target.url).href;
       // One thai-typography finding per element and problem per route, at the first width it shows;
-      // the other widths it shows at are added to its detail. An element is its description and
-      // own text (and, for elements that share both, its place): see probeTypography.
+      // the other widths it shows at are added to its detail. Which findings are one element is a
+      // key that does not change with the width (see probeTypography).
       /** @type {Map<string, { finding: Finding, widths: Set<number> }>} */
       const typoSeen = new Map();
 

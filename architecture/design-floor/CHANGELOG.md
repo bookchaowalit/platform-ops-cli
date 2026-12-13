@@ -14,7 +14,7 @@ Hashes for every released file are in [releases.json](releases.json); `scripts/d
 
 ## check.mjs 1.2.1 — 2026-12-13
 
-- `thai-typography`: findings are merged across widths per element, not per tag, id and classes, so two look-alike elements (two `p.card-title` with no id) shown at different widths are two findings, each at its own widths, instead of one finding for the first element (`thai-tracking-lookalike`). An element is its description and its own text, which stay the same wherever responsive markup puts it (`thai-tracking-moved`); elements that share both are told apart by their place in the tree and labelled with their place among them, as in `p.card-title "หนังสือแนะนำ" [2]`. `thai-typography` and `lang` labels now include the first 30 characters of the element's text. A width listed twice in the config is checked once.
+- `thai-typography`: findings are merged across widths per element, not per tag, id and classes, so two look-alike elements (two `p.card-title` with no id) shown at different widths are two findings, each at its own widths, instead of one finding for the first element (`thai-tracking-lookalike`). An element is its unique id, else its description and own text, which stay the same wherever responsive markup puts it (`thai-tracking-moved`); elements that share both are told apart by their place under the nearest uniquely identified ancestor. `thai-typography` and `lang` labels include the first 30 characters of the element's text (never a form field's value), and a label several elements share gets their place among them, as in `p.card-title "หนังสือแนะนำ" [2]`. The guesses left are listed in FLOOR.md. A width listed twice in the config is checked once.
 
 ## check.mjs 1.2.0 — 2026-12-11
 
