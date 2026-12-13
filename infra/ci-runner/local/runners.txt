@@ -31,3 +31,6 @@ content-photo-editor-web=https://github.com/bookchaowalit/content-photo-editor-w
 # 2026-12-11: private repos that got a design-floor CI job (ADR-0007).
 geo-delivery-zones=https://github.com/bookchaowalit/geo-delivery-zones
 solo-empire-content-frontend=https://github.com/bookchaowalit/solo-empire-content-frontend
+# 2026-12-13: a second runner per instance for the empire hub, whose security and registry jobs
+# queued behind each other while several agent PRs were open at once (owner request).
+bookchaowalit-empire-2=https://github.com/bookchaowalit/bookchaowalit-empire
