@@ -283,6 +283,27 @@ export const FIXTURES = {
   // Page rules aimed at spans, or at every child, must not draw into the thai-font probe run (a ✦ in DejaVu Sans once failed text drawn in Noto).
   "good-span-pseudo-glyph": [{ style: '    main p span::after { content: "✦"; font-family: "DejaVu Sans"; }' }, null],
   "good-pseudo-glyph-important": [{ style: '    #main :is(p, h1) > *::before { content: "✦" !important; font-family: "DejaVu Sans" !important; }' }, null],
+  // Two look-alike titles (same tag, classes and text, no id), one shown below 1000 px and one from
+  // 1000 px: two findings, one per element, not one finding for the first with both widths.
+  "thai-tracking-lookalike": [{
+    style: "    .card-title { letter-spacing: -0.02em; }\n    .wide { display: none; }\n    @media (min-width: 1000px) { .narrow { display: none; } .wide { display: block; } }",
+    extra: '    <div class="narrow"><p class="card-title">หนังสือแนะนำ</p></div><div class="wide"><p class="card-title">หนังสือแนะนำ</p></div>',
+  }, "thai-typography"],
+  // Markup that changes with the width moves an element: still one finding.
+  "thai-tracking-moved": [{
+    extra: '    <p class="intro" style="letter-spacing: -0.02em">ข่าวล่าสุด</p>',
+    script: "if (innerWidth >= 1000) document.querySelector('.intro').before(document.createElement('div'));",
+  }, "thai-typography"],
+  // Text in an editable area may be personal data: its finding is labelled without it.
+  "thai-tracking-editable": [{
+    extra: '    <div class="note" contenteditable="true" aria-label="บันทึก" style="letter-spacing: -0.02em">บันทึกส่วนตัว <span class="mention" contenteditable="false" style="letter-spacing: -0.02em">คุณสมชาย</span></div>',
+  }, "thai-typography"],
+  // One id on a different element at wide widths (a paragraph swapped for a heading): two findings.
+  "thai-tracking-id-swap": [{
+    style: "    #promotion { letter-spacing: -0.02em; }",
+    extra: '    <p id="promotion">โปรโมชันประจำเดือน</p>',
+    script: "if (innerWidth >= 1000) { const h = document.createElement('h2'); h.id = 'promotion'; h.textContent = 'โปรโมชันประจำเดือน'; document.getElementById('promotion').replaceWith(h); }",
+  }, "thai-typography"],
   // Card titles that wrap only where the grid has many narrow columns (1000 px and wider).
   "thai-tight-leading-wide": [{
     style: "    .cards { display: grid; gap: 8px; grid-template-columns: 1fr; padding: 0; list-style: none; }\n    @media (min-width: 1000px) { .cards { grid-template-columns: repeat(6, 1fr); } }\n    .cards p { margin: 0; line-height: 1.35; }",

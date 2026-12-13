@@ -41,6 +41,7 @@ const MAX_SCROLL_STEPS = 60; // an infinite feed keeps growing; stop revealing a
 /** @typedef {{ failed: Finding[], waived: Finding[], problems: string[] }} Result */
 /** @typedef {{ url: string, stop: () => Promise<void> }} Running */
 /** @typedef {{ el: string, detail: string }} Issue */
+/** @typedef {Issue & { key: string }} KeyedIssue */
 /** @typedef {import("playwright").Page} Page */
 
 /** @type {Record<string, string>} */
@@ -201,9 +202,45 @@ function probeTypography() {
   const thai = /[\u0E00-\u0E7F]/;
   // Which font draws the Thai is decided from what Chromium rendered (renderedThaiFonts), not
   // from CSS family names: next/font/local and similar tools load Noto under an alias.
-  /** @type {{ thaiElements: number, langMissing: boolean, typo: Issue[], lang: Issue[] }} */
+  /** @type {{ thaiElements: number, langMissing: boolean, typo: KeyedIssue[], lang: KeyedIssue[] }} */
   const out = { thaiElements: 0, langMissing: !document.documentElement.getAttribute("lang"), typo: [], lang: [] };
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
+  // One element's findings are merged across widths by a key that does not change with the width:
+  // its description (tag, id, classes) when no other element has its id, else its description and its own text (as a hash made
+  // here, so page text never leaves the page). Elements that share that key (two "อ่านต่อ" links
+  // with the same classes) add their order among themselves. Labels are the description only; a
+  // description several Thai elements share gets their place among them: "p.title [2]".
+  // cyrb53
+  const hash = (/** @type {string} */ str) => {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761);
+      h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  };
+  /** @type {Map<string, number>} */
+  const idCount = new Map();
+  for (const e of document.querySelectorAll("[id]")) idCount.set(e.id, (idCount.get(e.id) ?? 0) + 1);
+  const uniqueId = (/** @type {Element} */ el) => (el.id && idCount.get(el.id) === 1 ? el.id : "");
+  /** @type {Map<string, number>} */
+  const keyCount = new Map();
+  /** @type {Map<string, number>} */
+  const labelCount = new Map();
+  /** @type {Map<Element, { key: string, label: string, n: number, k: number }>} */
+  const seen = new Map();
+  /** @type {Map<KeyedIssue, Element>} */
+  const owner = new Map();
+  const issue = (/** @type {Element} */ el, /** @type {string} */ detail) => {
+    const o = seen.get(el);
+    const i = { el: o?.label ?? describe(el), detail, key: o?.key ?? describe(el) };
+    owner.set(i, el);
+    return i;
+  };
   // <body> itself can hold Thai text directly, so it is checked with its descendants.
   for (const el of [document.body, ...document.body.querySelectorAll("*")]) {
     // A form control's text is what it shows: a button's label, or a text field's or textarea's value, or its placeholder while empty.
@@ -211,6 +248,17 @@ function probeTypography() {
         : /^(text|search|url|tel|email|number)$/.test(el.type) ? el.value || el.placeholder : "")
       : [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("");
     if (!thai.test(own)) continue;
+    // Counted before the visibility test, so an element hidden at some widths counts at all of them.
+    const text = own.replace(/\s+/g, " ").trim();
+    const key = uniqueId(el) ? describe(el) : `${describe(el)}\n${hash(text)}`;
+    const label = describe(el);
+    // Elements that share a key are told apart by their order among themselves in the page, which
+    // markup inserted or wrapped around them does not change.
+    const k = (keyCount.get(key) ?? 0) + 1;
+    keyCount.set(key, k);
+    const n = (labelCount.get(label) ?? 0) + 1;
+    labelCount.set(label, n);
+    seen.set(el, { key, label, n, k });
     // A shown placeholder has its own ::placeholder styles (letter-spacing included).
     const cs = getComputedStyle(el, (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && !el.value ? "::placeholder" : null);
     // The element's own visibility is authoritative (it inherits, and a child may set it back to
@@ -263,12 +311,18 @@ function probeTypography() {
       let lines = 0;
       let last = -Infinity;
       for (const t of tops) if (t - last > lhPx / 2) { lines++; last = t; }
-      if (lines >= 2) out.typo.push({ el: describe(el), detail: `line-height ${lh.toFixed(2)} < ${min} (${heading ? "heading" : "body"}, ${lines} lines)` });
+      if (lines >= 2) out.typo.push(issue(el, `line-height ${lh.toFixed(2)} < ${min} (${heading ? "heading" : "body"}, ${lines} lines)`));
     }
     const ls = cs.letterSpacing === "normal" ? 0 : parseFloat(cs.letterSpacing);
-    if (ls < 0) out.typo.push({ el: describe(el), detail: `letter-spacing ${cs.letterSpacing} is negative` });
+    if (ls < 0) out.typo.push(issue(el, `letter-spacing ${cs.letterSpacing} is negative`));
     const ctx = el.closest("[lang]")?.getAttribute("lang") ?? "";
-    if (!/^th\b/i.test(ctx)) out.lang.push({ el: describe(el), detail: `Thai text in lang="${ctx}" context` });
+    if (!/^th\b/i.test(ctx)) out.lang.push(issue(el, `Thai text in lang="${ctx}" context`));
+  }
+  for (const [i, el] of owner) {
+    const o = seen.get(el);
+    if (!o) continue;
+    if ((labelCount.get(o.label) ?? 1) > 1) i.el += ` [${o.n}]`;
+    if ((keyCount.get(o.key) ?? 1) > 1) i.key += `\n${o.k}`;
   }
   return out;
 }
@@ -672,12 +726,13 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
     browser = await launch();
     for (const [index, { path: route, status: expected }] of cfg.routes.entries()) {
       const url = new URL(route, target.url).href;
-      // One thai-typography finding per element (as described) and problem per route, at the first width it shows;
-      // the other widths it shows at are added to its detail.
-      /** @type {Map<string, { finding: Finding, widths: Set<number> }>} */
+      // One thai-typography finding per element and problem per route, at the first width it shows;
+      // the other widths it shows at are added to its detail. Which findings are one element is a
+      // key that does not change with the width (see probeTypography).
+      /** @type {Map<string, { finding: Finding, widths: Set<number>, renamed: string[] }>} */
       const typoSeen = new Map();
 
-      for (const width of cfg.widths) {
+      for (const width of new Set(cfg.widths)) {
         const ctx = await browser.newContext({ viewport: { width, height: HEIGHT } });
         const page = await ctx.newPage();
         const resp = await page.goto(url, { waitUntil: "load" });
@@ -703,11 +758,16 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         // (a card title in a wide grid) has its stacked lines only there.
         const t = await page.evaluate(probeTypography);
         for (const f of t.typo) {
-          const key = `${f.el}\n${f.detail.split(" ")[0]}`;
+          const key = `${f.key}\n${f.detail.split(" ")[0]}`;
           const seen = typoSeen.get(key);
-          if (seen) { seen.widths.add(width); continue; }
+          if (seen) {
+            seen.widths.add(width);
+            // The [n] in a label can change where the markup reorders look-alikes.
+            if (f.el !== seen.finding.el) seen.renamed.push(`${f.el} at ${width} px`);
+            continue;
+          }
           const first = finding("thai-typography", route, width, f.el, f.detail);
-          typoSeen.set(key, { finding: first, widths: new Set([width]) });
+          typoSeen.set(key, { finding: first, widths: new Set([width]), renamed: [] });
           findings.push(first);
         }
 
@@ -801,7 +861,10 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         await ctx.close();
       }
 
-      for (const { finding: f, widths } of typoSeen.values()) if (widths.size > 1) f.detail += `; also at ${[...widths].slice(1).join(", ")} px`;
+      for (const { finding: f, widths, renamed } of typoSeen.values()) {
+        if (widths.size > 1) f.detail += `; also at ${[...widths].slice(1).join(", ")} px`;
+        if (renamed.length) f.detail += `; named ${renamed.join(", ")}`;
+      }
 
       const ctx = await browser.newContext({ viewport: { width: 390, height: HEIGHT }, reducedMotion: "reduce" });
       await ctx.addInitScript(recordMotion, MOTION_LIMIT_MS);

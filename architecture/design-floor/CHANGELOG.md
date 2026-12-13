@@ -3,7 +3,7 @@ title: "Design floor changelog"
 status: active
 tags: [design-system, design-tokens, changelog, design-floor]
 created: 2026-10-29
-updated: 2026-12-11
+updated: 2026-12-13
 description: "Release history of the ADR-0007 design floor files (tokens, Tailwind v4 mapping, shadcn aliases, brand preset) and the floor rules. Semver: new token or default = minor; rename or removal = major, with the old name kept as an alias for one major version."
 related: [README.md, FLOOR.md, ../docs/architecture/decisions/ADR-0007-central-design-floor-and-tokens.md]
 ---
@@ -11,6 +11,10 @@ related: [README.md, FLOOR.md, ../docs/architecture/decisions/ADR-0007-central-d
 # Design floor changelog
 
 Hashes for every released file are in [releases.json](releases.json); `scripts/design_floor_drift.py --check` keeps them in step.
+
+## check.mjs 1.2.1 — 2026-12-13
+
+- `thai-typography`: findings are merged across widths per element, not per tag, id and classes, so two look-alike elements (two `p.card-title` with no id) shown at different widths are two findings, each at its own widths, instead of one finding for the first element (`thai-tracking-lookalike`). An element is its description (tag, id, classes) when its id is unique, else its description and own text (compared as a hash made in the page), which stay the same wherever responsive markup puts it (`thai-tracking-moved`); elements that share both are told apart by their order among themselves. A description several Thai elements share gets their place among them in the label, as in `p.card-title [2]` (also in `lang` findings); where that place changes at another width, the finding says so (`named p.card-title [1] at 1440 px`). The guesses left are listed in FLOOR.md. A width listed twice in the config is checked once.
 
 ## check.mjs 1.2.0 — 2026-12-11
 

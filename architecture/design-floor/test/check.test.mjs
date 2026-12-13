@@ -239,11 +239,28 @@ test("thai-typography: checked at every width, one finding per element and probl
     .filter((f) => f.rule === "thai-typography");
   // Wraps only in the six-column grid at 1000 px and up, so only the 1440 px pass sees two lines.
   const wide = await run("thai-tight-leading-wide");
-  assert.deepEqual(wide.map((f) => [f.width, f.el]), [[1440, "p"]]);
+  assert.deepEqual(wide.map((f) => [f.width, f.el]), [[1440, "p [4]"]]);
   // Wraps at several widths: reported once, at the first, with the others named.
   const tight = await run("thai-tight-leading");
   assert.equal(tight.length, new Set(tight.map((f) => `${f.el} ${f.detail.split(" ")[0]}`)).size);
   assert.equal(tight[0].width, 320);
   assert.match(tight[0].detail, /; also at (\d+, )*\d+ px$/);
   assert.doesNotMatch(tight[0].detail, /\b(\d+), \1\b/);
+  // Two look-alike elements are two findings, each at its own widths and named by its place.
+  const twins = await run("thai-tracking-lookalike");
+  assert.deepEqual(twins.map((f) => [f.width, f.el]), [[320, "p.card-title [1]"], [1440, "p.card-title [2]"]]);
+  assert.match(twins[0].detail, /^letter-spacing .* is negative; also at 375, 390, 768 px$/);
+  assert.doesNotMatch(twins[1].detail, /also at/);
+  // One element that the markup moves at some widths is one finding.
+  const moved = await run("thai-tracking-moved");
+  assert.deepEqual(moved.map((f) => [f.width, f.el]), [[320, "p.intro"]]);
+  assert.match(moved[0].detail, /; also at 375, 390, 768, 1440 px$/);
+  // The same id on a different element at some widths is another element.
+  const swap = await run("thai-tracking-id-swap");
+  assert.deepEqual(swap.map((f) => [f.width, f.el]), [[320, "p#promotion"], [1440, "h2#promotion"]]);
+  // Labels never hold page text: what a form field or editable area holds may be personal data.
+  const field = await run("thai-tracking-placeholder");
+  assert.deepEqual(field.map((f) => f.el), ["input"]);
+  const note = await run("thai-tracking-editable");
+  assert.deepEqual(note.map((f) => f.el), ["div.note", "span.mention"]);
 });
