@@ -14,7 +14,7 @@ Hashes for every released file are in [releases.json](releases.json); `scripts/d
 
 ## check.mjs 1.2.1 — 2026-12-13
 
-- `thai-typography`: findings are merged across widths per element by the element's place in the page, not by its tag, id and classes, so two look-alike elements (two `p.card-title` with no id) shown at different widths are two findings, each at its own widths, instead of one finding for the first element (`thai-tracking-lookalike`). A label that several elements on the page share gets the element's place among them, as in `p.card-title [2]` (also in `lang` findings).
+- `thai-typography`: findings are merged across widths per element by its id when no other element has it, else by its place in the page, not by its tag, id and classes, so two look-alike elements (two `p.card-title` with no id) shown at different widths are two findings, each at its own widths, instead of one finding for the first element (`thai-tracking-lookalike`). A label that several elements on the page share gets the element's place among them, as in `p.card-title [2]` (also in `lang` findings).
 
 ## check.mjs 1.2.0 — 2026-12-11
 

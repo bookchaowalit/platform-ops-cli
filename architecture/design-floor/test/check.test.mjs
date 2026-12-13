@@ -251,4 +251,8 @@ test("thai-typography: checked at every width, one finding per element and probl
   assert.deepEqual(twins.map((f) => [f.width, f.el]), [[320, "p.card-title [1]"], [1440, "p.card-title [2]"]]);
   assert.match(twins[0].detail, /^letter-spacing .* is negative; also at 375, 390, 768 px$/);
   assert.doesNotMatch(twins[1].detail, /also at/);
+  // An element with a unique id is one element wherever the markup moves it.
+  const moved = await run("thai-tracking-moved-id");
+  assert.deepEqual(moved.map((f) => [f.width, f.el]), [[320, "p#news"]]);
+  assert.match(moved[0].detail, /; also at 375, 390, 768, 1440 px$/);
 });

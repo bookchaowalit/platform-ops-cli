@@ -41,7 +41,7 @@ const MAX_SCROLL_STEPS = 60; // an infinite feed keeps growing; stop revealing a
 /** @typedef {{ failed: Finding[], waived: Finding[], problems: string[] }} Result */
 /** @typedef {{ url: string, stop: () => Promise<void> }} Running */
 /** @typedef {{ el: string, detail: string }} Issue */
-/** @typedef {Issue & { path: string }} PathIssue */
+/** @typedef {Issue & { key: string }} KeyedIssue */
 /** @typedef {import("playwright").Page} Page */
 
 /** @type {Record<string, string>} */
@@ -202,26 +202,39 @@ function probeTypography() {
   const thai = /[\u0E00-\u0E7F]/;
   // Which font draws the Thai is decided from what Chromium rendered (renderedThaiFonts), not
   // from CSS family names: next/font/local and similar tools load Noto under an alias.
-  /** @type {{ thaiElements: number, langMissing: boolean, typo: PathIssue[], lang: PathIssue[] }} */
+  /** @type {{ thaiElements: number, langMissing: boolean, typo: KeyedIssue[], lang: KeyedIssue[] }} */
   const out = { thaiElements: 0, langMissing: !document.documentElement.getAttribute("lang"), typo: [], lang: [] };
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
-  // Elements that look alike (same tag, id and classes) are told apart: each issue carries the
-  // element's place in the tree (path, used to merge one element's findings across widths), and a
-  // label shared by several elements on the page gets the element's place among them: "p.title [2]".
+  // Elements that look alike (same tag and classes) are told apart. Each issue carries a key that
+  // merges one element's findings across widths: its id when no other element has it, else its
+  // place in the tree (child indexes from <html>). A label shared by several elements on the page
+  // gets the element's place among them, "p.title [2]"; that number is for reading, not the key.
+  /** @type {Map<Element, number>} */
+  const childIndex = new Map();
+  /** @type {Map<Element, string>} */
+  const paths = new Map();
+  /** @returns {string} */
   const pathOf = (/** @type {Element} */ el) => {
-    /** @type {number[]} */
-    const steps = [];
-    for (let e = el; e.parentElement; e = e.parentElement) steps.unshift([...e.parentElement.children].indexOf(e));
-    return steps.join("/");
+    const known = paths.get(el);
+    if (known !== undefined) return known;
+    const parent = el.parentElement;
+    if (parent && !childIndex.has(el)) {
+      let i = 0;
+      for (const c of parent.children) childIndex.set(c, i++);
+    }
+    const p = parent ? `${pathOf(parent)}/${childIndex.get(el) ?? 0}` : "";
+    paths.set(el, p);
+    return p;
   };
+  const keyOf = (/** @type {Element} */ el) => (el.id && document.querySelectorAll(`#${CSS.escape(el.id)}`).length === 1 ? `#${el.id}` : pathOf(el));
   /** @type {Map<string, number>} */
   const count = new Map();
   /** @type {Map<Element, number>} */
   const nth = new Map();
-  /** @type {Map<PathIssue, Element>} */
+  /** @type {Map<KeyedIssue, Element>} */
   const owner = new Map();
   const issue = (/** @type {Element} */ el, /** @type {string} */ detail) => {
-    const i = { el: describe(el), detail, path: pathOf(el) };
+    const i = { el: describe(el), detail, key: keyOf(el) };
     owner.set(i, el);
     return i;
   };
@@ -699,8 +712,8 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
     for (const [index, { path: route, status: expected }] of cfg.routes.entries()) {
       const url = new URL(route, target.url).href;
       // One thai-typography finding per element and problem per route, at the first width it shows;
-      // the other widths it shows at are added to its detail. Elements are told apart by their place
-      // in the tree, so two look-alike elements (same tag and classes, no id) are two findings.
+      // the other widths it shows at are added to its detail. Elements are told apart by a unique id
+      // or their place in the tree, so two look-alike elements (same tag and classes) are two findings.
       /** @type {Map<string, { finding: Finding, widths: Set<number> }>} */
       const typoSeen = new Map();
 
@@ -730,7 +743,7 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         // (a card title in a wide grid) has its stacked lines only there.
         const t = await page.evaluate(probeTypography);
         for (const f of t.typo) {
-          const key = `${f.path}\n${f.el}\n${f.detail.split(" ")[0]}`;
+          const key = `${f.key}\n${f.detail.split(" ")[0]}`;
           const seen = typoSeen.get(key);
           if (seen) { seen.widths.add(width); continue; }
           const first = finding("thai-typography", route, width, f.el, f.detail);

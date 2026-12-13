@@ -289,6 +289,11 @@ export const FIXTURES = {
     style: "    .card-title { letter-spacing: -0.02em; }\n    .wide { display: none; }\n    @media (min-width: 1000px) { .narrow { display: none; } .wide { display: block; } }",
     extra: '    <div class="narrow"><p class="card-title">หนังสือแนะนำ</p></div><div class="wide"><p class="card-title">หนังสือขายดี</p></div>',
   }, "thai-typography"],
+  // Markup that changes with the width moves an element with an id: still one finding.
+  "thai-tracking-moved-id": [{
+    extra: '    <p id="news" style="letter-spacing: -0.02em">ข่าวล่าสุด</p>',
+    script: "if (innerWidth >= 1000) document.getElementById('news').before(document.createElement('div'));",
+  }, "thai-typography"],
   // Card titles that wrap only where the grid has many narrow columns (1000 px and wider).
   "thai-tight-leading-wide": [{
     style: "    .cards { display: grid; gap: 8px; grid-template-columns: 1fr; padding: 0; list-style: none; }\n    @media (min-width: 1000px) { .cards { grid-template-columns: repeat(6, 1fr); } }\n    .cards p { margin: 0; line-height: 1.35; }",
