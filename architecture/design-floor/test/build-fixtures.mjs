@@ -329,6 +329,8 @@ export const FIXTURES = {
     extra: '    <div style="height: 3200px"></div>\n    <p class="late">ข้อความสีจางที่ปรากฏเมื่อเลื่อนมาถึง</p>',
     script: "new IntersectionObserver((es) => es.forEach((e) => e.isIntersecting && e.target.classList.add('in'))).observe(document.querySelector('.late'));",
   }, "contrast"],
+  // The Baht sign is a currency symbol, not Thai words: an English price with it needs no lang="th".
+  "good-baht-en": [{ extra: '    <p lang="en">Condo near the river, ฿25,000/month</p>' }, null],
   // Thai text inside a display:none container (an inactive translation or closed dialog) is not rendered.
   "good-hidden-thai": [{ extra: '<div class="closed" style="display: none"><p style="letter-spacing: -0.05em">ข้อความแปลที่ยังไม่แสดง</p></div>' }, null],
 };
