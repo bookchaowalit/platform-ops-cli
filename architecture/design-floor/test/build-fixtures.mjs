@@ -283,6 +283,12 @@ export const FIXTURES = {
   // Page rules aimed at spans, or at every child, must not draw into the thai-font probe run (a ✦ in DejaVu Sans once failed text drawn in Noto).
   "good-span-pseudo-glyph": [{ style: '    main p span::after { content: "✦"; font-family: "DejaVu Sans"; }' }, null],
   "good-pseudo-glyph-important": [{ style: '    #main :is(p, h1) > *::before { content: "✦" !important; font-family: "DejaVu Sans" !important; }' }, null],
+  // Two look-alike titles (same tag and classes, no id), one shown below 1000 px and one from
+  // 1000 px: two findings, one per element, not one finding for the first with both widths.
+  "thai-tracking-lookalike": [{
+    style: "    .card-title { letter-spacing: -0.02em; }\n    .wide { display: none; }\n    @media (min-width: 1000px) { .narrow { display: none; } .wide { display: block; } }",
+    extra: '    <div class="narrow"><p class="card-title">หนังสือแนะนำ</p></div><div class="wide"><p class="card-title">หนังสือขายดี</p></div>',
+  }, "thai-typography"],
   // Card titles that wrap only where the grid has many narrow columns (1000 px and wider).
   "thai-tight-leading-wide": [{
     style: "    .cards { display: grid; gap: 8px; grid-template-columns: 1fr; padding: 0; list-style: none; }\n    @media (min-width: 1000px) { .cards { grid-template-columns: repeat(6, 1fr); } }\n    .cards p { margin: 0; line-height: 1.35; }",

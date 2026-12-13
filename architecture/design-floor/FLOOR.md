@@ -51,7 +51,7 @@ Only motion that is essential to the content (a demo of the motion itself) may s
 
 ## Known limits of check.mjs (checked by hand)
 
-`check.mjs` is frozen at 1.2.0 for heuristic edge cases: a case below fails or passes wrongly, and the `ux-review` record covers it by hand. A real false result seen on a production page reopens the checker with a fixture.
+`check.mjs` is frozen at 1.2.1 for heuristic edge cases: a case below fails or passes wrongly, and the `ux-review` record covers it by hand. A real false result seen on a production page reopens the checker with a fixture.
 
 - `focus-visible`: a control whose focus ring appears only after its transition settles and that also moves focus elsewhere on focus; a fragment link whose `href` holds a literal `%` that is not an escape.
 - `focus-not-obscured`: overlays with `pointer-events: none` (the hit test does not see them).

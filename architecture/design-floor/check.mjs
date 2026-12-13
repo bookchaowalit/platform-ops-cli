@@ -41,6 +41,7 @@ const MAX_SCROLL_STEPS = 60; // an infinite feed keeps growing; stop revealing a
 /** @typedef {{ failed: Finding[], waived: Finding[], problems: string[] }} Result */
 /** @typedef {{ url: string, stop: () => Promise<void> }} Running */
 /** @typedef {{ el: string, detail: string }} Issue */
+/** @typedef {Issue & { path: string }} PathIssue */
 /** @typedef {import("playwright").Page} Page */
 
 /** @type {Record<string, string>} */
@@ -201,11 +202,35 @@ function probeTypography() {
   const thai = /[\u0E00-\u0E7F]/;
   // Which font draws the Thai is decided from what Chromium rendered (renderedThaiFonts), not
   // from CSS family names: next/font/local and similar tools load Noto under an alias.
-  /** @type {{ thaiElements: number, langMissing: boolean, typo: Issue[], lang: Issue[] }} */
+  /** @type {{ thaiElements: number, langMissing: boolean, typo: PathIssue[], lang: PathIssue[] }} */
   const out = { thaiElements: 0, langMissing: !document.documentElement.getAttribute("lang"), typo: [], lang: [] };
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
+  // Elements that look alike (same tag, id and classes) are told apart: each issue carries the
+  // element's place in the tree (path, used to merge one element's findings across widths), and a
+  // label shared by several elements on the page gets the element's place among them: "p.title [2]".
+  const pathOf = (/** @type {Element} */ el) => {
+    /** @type {number[]} */
+    const steps = [];
+    for (let e = el; e.parentElement; e = e.parentElement) steps.unshift([...e.parentElement.children].indexOf(e));
+    return steps.join("/");
+  };
+  /** @type {Map<string, number>} */
+  const count = new Map();
+  /** @type {Map<Element, number>} */
+  const nth = new Map();
+  /** @type {Map<PathIssue, Element>} */
+  const owner = new Map();
+  const issue = (/** @type {Element} */ el, /** @type {string} */ detail) => {
+    const i = { el: describe(el), detail, path: pathOf(el) };
+    owner.set(i, el);
+    return i;
+  };
   // <body> itself can hold Thai text directly, so it is checked with its descendants.
   for (const el of [document.body, ...document.body.querySelectorAll("*")]) {
+    const label = describe(el);
+    const n = (count.get(label) ?? 0) + 1;
+    count.set(label, n);
+    nth.set(el, n);
     // A form control's text is what it shows: a button's label, or a text field's or textarea's value, or its placeholder while empty.
     const own = el instanceof HTMLTextAreaElement ? el.value || el.placeholder : el instanceof HTMLInputElement ? (/^(submit|reset|button)$/.test(el.type) ? el.value
         : /^(text|search|url|tel|email|number)$/.test(el.type) ? el.value || el.placeholder : "")
@@ -263,13 +288,14 @@ function probeTypography() {
       let lines = 0;
       let last = -Infinity;
       for (const t of tops) if (t - last > lhPx / 2) { lines++; last = t; }
-      if (lines >= 2) out.typo.push({ el: describe(el), detail: `line-height ${lh.toFixed(2)} < ${min} (${heading ? "heading" : "body"}, ${lines} lines)` });
+      if (lines >= 2) out.typo.push(issue(el, `line-height ${lh.toFixed(2)} < ${min} (${heading ? "heading" : "body"}, ${lines} lines)`));
     }
     const ls = cs.letterSpacing === "normal" ? 0 : parseFloat(cs.letterSpacing);
-    if (ls < 0) out.typo.push({ el: describe(el), detail: `letter-spacing ${cs.letterSpacing} is negative` });
+    if (ls < 0) out.typo.push(issue(el, `letter-spacing ${cs.letterSpacing} is negative`));
     const ctx = el.closest("[lang]")?.getAttribute("lang") ?? "";
-    if (!/^th\b/i.test(ctx)) out.lang.push({ el: describe(el), detail: `Thai text in lang="${ctx}" context` });
+    if (!/^th\b/i.test(ctx)) out.lang.push(issue(el, `Thai text in lang="${ctx}" context`));
   }
+  for (const [i, el] of owner) if ((count.get(i.el) ?? 1) > 1) i.el += ` [${nth.get(el)}]`;
   return out;
 }
 
@@ -672,8 +698,9 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
     browser = await launch();
     for (const [index, { path: route, status: expected }] of cfg.routes.entries()) {
       const url = new URL(route, target.url).href;
-      // One thai-typography finding per element (as described) and problem per route, at the first width it shows;
-      // the other widths it shows at are added to its detail.
+      // One thai-typography finding per element and problem per route, at the first width it shows;
+      // the other widths it shows at are added to its detail. Elements are told apart by their place
+      // in the tree, so two look-alike elements (same tag and classes, no id) are two findings.
       /** @type {Map<string, { finding: Finding, widths: Set<number> }>} */
       const typoSeen = new Map();
 
@@ -703,7 +730,7 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         // (a card title in a wide grid) has its stacked lines only there.
         const t = await page.evaluate(probeTypography);
         for (const f of t.typo) {
-          const key = `${f.el}\n${f.detail.split(" ")[0]}`;
+          const key = `${f.path}\n${f.el}\n${f.detail.split(" ")[0]}`;
           const seen = typoSeen.get(key);
           if (seen) { seen.widths.add(width); continue; }
           const first = finding("thai-typography", route, width, f.el, f.detail);

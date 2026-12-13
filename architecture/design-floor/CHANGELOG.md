@@ -3,7 +3,7 @@ title: "Design floor changelog"
 status: active
 tags: [design-system, design-tokens, changelog, design-floor]
 created: 2026-10-29
-updated: 2026-12-11
+updated: 2026-12-13
 description: "Release history of the ADR-0007 design floor files (tokens, Tailwind v4 mapping, shadcn aliases, brand preset) and the floor rules. Semver: new token or default = minor; rename or removal = major, with the old name kept as an alias for one major version."
 related: [README.md, FLOOR.md, ../docs/architecture/decisions/ADR-0007-central-design-floor-and-tokens.md]
 ---
@@ -11,6 +11,10 @@ related: [README.md, FLOOR.md, ../docs/architecture/decisions/ADR-0007-central-d
 # Design floor changelog
 
 Hashes for every released file are in [releases.json](releases.json); `scripts/design_floor_drift.py --check` keeps them in step.
+
+## check.mjs 1.2.1 — 2026-12-13
+
+- `thai-typography`: findings are merged across widths per element by the element's place in the page, not by its tag, id and classes, so two look-alike elements (two `p.card-title` with no id) shown at different widths are two findings, each at its own widths, instead of one finding for the first element (`thai-tracking-lookalike`). A label that several elements on the page share gets the element's place among them, as in `p.card-title [2]` (also in `lang` findings).
 
 ## check.mjs 1.2.0 — 2026-12-11
 
