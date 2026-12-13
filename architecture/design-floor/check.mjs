@@ -206,7 +206,7 @@ function probeTypography() {
   const out = { thaiElements: 0, langMissing: !document.documentElement.getAttribute("lang"), typo: [], lang: [] };
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
   // One element's findings are merged across widths by a key that does not change with the width:
-  // its tag and id when no other element has the id, else its description and its own text (as a hash made
+  // its description (tag, id, classes) when no other element has its id, else its description and its own text (as a hash made
   // here, so page text never leaves the page). Elements that share that key (two "อ่านต่อ" links
   // with the same classes) add their order among themselves. Labels are the description only; a
   // description several Thai elements share gets their place among them: "p.title [2]".
@@ -250,7 +250,7 @@ function probeTypography() {
     if (!thai.test(own)) continue;
     // Counted before the visibility test, so an element hidden at some widths counts at all of them.
     const text = own.replace(/\s+/g, " ").trim();
-    const key = uniqueId(el) ? `${el.tagName.toLowerCase()}#${el.id}` : `${describe(el)}\n${hash(text)}`;
+    const key = uniqueId(el) ? describe(el) : `${describe(el)}\n${hash(text)}`;
     const label = describe(el);
     // Elements that share a key are told apart by their order among themselves in the page, which
     // markup inserted or wrapped around them does not change.
@@ -729,7 +729,7 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
       // One thai-typography finding per element and problem per route, at the first width it shows;
       // the other widths it shows at are added to its detail. Which findings are one element is a
       // key that does not change with the width (see probeTypography).
-      /** @type {Map<string, { finding: Finding, widths: Set<number> }>} */
+      /** @type {Map<string, { finding: Finding, widths: Set<number>, renamed: string[] }>} */
       const typoSeen = new Map();
 
       for (const width of new Set(cfg.widths)) {
@@ -760,9 +760,14 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         for (const f of t.typo) {
           const key = `${f.key}\n${f.detail.split(" ")[0]}`;
           const seen = typoSeen.get(key);
-          if (seen) { seen.widths.add(width); continue; }
+          if (seen) {
+            seen.widths.add(width);
+            // The [n] in a label can change where the markup reorders look-alikes.
+            if (f.el !== seen.finding.el) seen.renamed.push(`${f.el} at ${width} px`);
+            continue;
+          }
           const first = finding("thai-typography", route, width, f.el, f.detail);
-          typoSeen.set(key, { finding: first, widths: new Set([width]) });
+          typoSeen.set(key, { finding: first, widths: new Set([width]), renamed: [] });
           findings.push(first);
         }
 
@@ -856,7 +861,10 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         await ctx.close();
       }
 
-      for (const { finding: f, widths } of typoSeen.values()) if (widths.size > 1) f.detail += `; also at ${[...widths].slice(1).join(", ")} px`;
+      for (const { finding: f, widths, renamed } of typoSeen.values()) {
+        if (widths.size > 1) f.detail += `; also at ${[...widths].slice(1).join(", ")} px`;
+        if (renamed.length) f.detail += `; named ${renamed.join(", ")}`;
+      }
 
       const ctx = await browser.newContext({ viewport: { width: 390, height: HEIGHT }, reducedMotion: "reduce" });
       await ctx.addInitScript(recordMotion, MOTION_LIMIT_MS);
