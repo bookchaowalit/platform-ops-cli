@@ -41,7 +41,7 @@ const MAX_SCROLL_STEPS = 60; // an infinite feed keeps growing; stop revealing a
 /** @typedef {{ failed: Finding[], waived: Finding[], problems: string[] }} Result */
 /** @typedef {{ url: string, stop: () => Promise<void> }} Running */
 /** @typedef {{ el: string, detail: string }} Issue */
-/** @typedef {Issue & { key: string }} KeyedIssue */
+/** @typedef {Issue & { sig: string, id: string, path: string, unique: boolean }} KeyedIssue */
 /** @typedef {import("playwright").Page} Page */
 
 /** @type {Record<string, string>} */
@@ -195,6 +195,20 @@ export async function startTarget(cfg) {
   return { url, stop: async () => {} };
 }
 
+/**
+ * Whether two probe issues from different widths of one route are the same element: the same
+ * unique id; else, without ids, the same description when it is the only one on both pages
+ * (markup that moves it at some widths does not split it); else the same description at the same
+ * place in the tree (look-alikes stay apart, and so do different elements that take turns in one slot).
+ * @param {KeyedIssue} a
+ * @param {KeyedIssue} b
+ */
+export function sameElement(a, b) {
+  if (a.id || b.id) return a.id === b.id;
+  if (a.sig !== b.sig) return false;
+  return (a.unique && b.unique) || a.path === b.path;
+}
+
 // ---------- in-page probes (run in the browser) ----------
 
 // Probes are serialised into the page, so their patterns are literals inside them.
@@ -205,10 +219,10 @@ function probeTypography() {
   /** @type {{ thaiElements: number, langMissing: boolean, typo: KeyedIssue[], lang: KeyedIssue[] }} */
   const out = { thaiElements: 0, langMissing: !document.documentElement.getAttribute("lang"), typo: [], lang: [] };
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
-  // Elements that look alike (same tag and classes) are told apart. Each issue carries a key that
-  // merges one element's findings across widths: its id when no other element has it, else its
-  // place in the tree (child indexes from <html>). A label shared by several elements on the page
-  // gets the element's place among them, "p.title [2]"; that number is for reading, not the key.
+  // Each issue carries what tells its element apart across widths (see sameElement): the
+  // description (sig), the id when no other element has it, the place in the tree (child indexes
+  // from <html>) and whether no other element on the page has the same description. A description
+  // several elements share gets the element's place among them in its label, "p.title [2]".
   /** @type {Map<Element, number>} */
   const childIndex = new Map();
   /** @type {Map<Element, string>} */
@@ -226,7 +240,6 @@ function probeTypography() {
     paths.set(el, p);
     return p;
   };
-  const keyOf = (/** @type {Element} */ el) => (el.id && document.querySelectorAll(`#${CSS.escape(el.id)}`).length === 1 ? `#${el.id}` : pathOf(el));
   /** @type {Map<string, number>} */
   const count = new Map();
   /** @type {Map<Element, number>} */
@@ -234,7 +247,9 @@ function probeTypography() {
   /** @type {Map<KeyedIssue, Element>} */
   const owner = new Map();
   const issue = (/** @type {Element} */ el, /** @type {string} */ detail) => {
-    const i = { el: describe(el), detail, key: keyOf(el) };
+    const sig = describe(el);
+    const id = el.id && document.querySelectorAll(`#${CSS.escape(el.id)}`).length === 1 ? el.id : "";
+    const i = { el: sig, detail, sig, id, path: pathOf(el), unique: false };
     owner.set(i, el);
     return i;
   };
@@ -308,7 +323,10 @@ function probeTypography() {
     const ctx = el.closest("[lang]")?.getAttribute("lang") ?? "";
     if (!/^th\b/i.test(ctx)) out.lang.push(issue(el, `Thai text in lang="${ctx}" context`));
   }
-  for (const [i, el] of owner) if ((count.get(i.el) ?? 1) > 1) i.el += ` [${nth.get(el)}]`;
+  for (const [i, el] of owner) {
+    i.unique = (count.get(i.sig) ?? 1) === 1;
+    if (!i.unique) i.el += ` [${nth.get(el)}]`;
+  }
   return out;
 }
 
@@ -712,10 +730,10 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
     for (const [index, { path: route, status: expected }] of cfg.routes.entries()) {
       const url = new URL(route, target.url).href;
       // One thai-typography finding per element and problem per route, at the first width it shows;
-      // the other widths it shows at are added to its detail. Elements are told apart by a unique id
-      // or their place in the tree, so two look-alike elements (same tag and classes) are two findings.
-      /** @type {Map<string, { finding: Finding, widths: Set<number> }>} */
-      const typoSeen = new Map();
+      // the other widths it shows at are added to its detail. Two look-alike elements (same tag and
+      // classes) are two findings; one element that responsive markup moves is one (sameElement).
+      /** @type {Array<{ issue: KeyedIssue, finding: Finding, widths: Set<number> }>} */
+      const typoSeen = [];
 
       for (const width of cfg.widths) {
         const ctx = await browser.newContext({ viewport: { width, height: HEIGHT } });
@@ -743,11 +761,11 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         // (a card title in a wide grid) has its stacked lines only there.
         const t = await page.evaluate(probeTypography);
         for (const f of t.typo) {
-          const key = `${f.key}\n${f.detail.split(" ")[0]}`;
-          const seen = typoSeen.get(key);
+          const problem = f.detail.split(" ")[0];
+          const seen = typoSeen.find((s) => s.issue.detail.split(" ")[0] === problem && sameElement(s.issue, f));
           if (seen) { seen.widths.add(width); continue; }
           const first = finding("thai-typography", route, width, f.el, f.detail);
-          typoSeen.set(key, { finding: first, widths: new Set([width]) });
+          typoSeen.push({ issue: f, finding: first, widths: new Set([width]) });
           findings.push(first);
         }
 
@@ -841,7 +859,7 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         await ctx.close();
       }
 
-      for (const { finding: f, widths } of typoSeen.values()) if (widths.size > 1) f.detail += `; also at ${[...widths].slice(1).join(", ")} px`;
+      for (const { finding: f, widths } of typoSeen) if (widths.size > 1) f.detail += `; also at ${[...widths].slice(1).join(", ")} px`;
 
       const ctx = await browser.newContext({ viewport: { width: 390, height: HEIGHT }, reducedMotion: "reduce" });
       await ctx.addInitScript(recordMotion, MOTION_LIMIT_MS);

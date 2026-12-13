@@ -6,7 +6,7 @@ import path from "node:path";
 import { writeFile, mkdtemp, copyFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { loadConfig, runChecks, applyWaivers, axeRule, startTarget } from "../check.mjs";
+import { loadConfig, runChecks, applyWaivers, axeRule, startTarget, sameElement } from "../check.mjs";
 import { FIXTURES, build } from "./build-fixtures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -255,4 +255,21 @@ test("thai-typography: checked at every width, one finding per element and probl
   const moved = await run("thai-tracking-moved-id");
   assert.deepEqual(moved.map((f) => [f.width, f.el]), [[320, "p#news"]]);
   assert.match(moved[0].detail, /; also at 375, 390, 768, 1440 px$/);
+  const shifted = await run("thai-tracking-moved");
+  assert.deepEqual(shifted.map((f) => [f.width, f.el]), [[320, "p.intro"]]);
+  assert.match(shifted[0].detail, /; also at 375, 390, 768, 1440 px$/);
+});
+
+test("thai-typography: which findings at different widths are one element", () => {
+  const at = (/** @type {Partial<import("../check.mjs").KeyedIssue>} */ o) => ({ el: "", detail: "", sig: "p", id: "", path: "0/1/0", unique: false, ...o });
+  // A unique id wins over place and description.
+  assert.ok(sameElement(at({ id: "news", path: "0/1/0" }), at({ id: "news", path: "0/1/1" })));
+  assert.ok(!sameElement(at({ id: "news" }), at({ id: "" })));
+  // No id, only one such element on both pages: moved by the markup, still one element.
+  assert.ok(sameElement(at({ sig: "p.intro", unique: true, path: "0/1/0" }), at({ sig: "p.intro", unique: true, path: "0/1/1" })));
+  // Look-alikes at different places are two elements; at the same place, one.
+  assert.ok(!sameElement(at({ sig: "p.card-title", path: "0/1/0/0" }), at({ sig: "p.card-title", path: "0/1/1/0" })));
+  assert.ok(sameElement(at({ sig: "p.card-title", path: "0/1/0/0" }), at({ sig: "p.card-title", path: "0/1/0/0" })));
+  // Different elements that take turns in one place are two.
+  assert.ok(!sameElement(at({ sig: "p.mobile", unique: true }), at({ sig: "h2.desktop", unique: true })));
 });
