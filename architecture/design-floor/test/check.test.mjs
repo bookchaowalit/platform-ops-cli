@@ -6,7 +6,7 @@ import path from "node:path";
 import { writeFile, mkdtemp, copyFile, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { loadConfig, runChecks, applyWaivers, axeRule, startTarget, typoGroups } from "../check.mjs";
+import { loadConfig, runChecks, applyWaivers, axeRule, startTarget } from "../check.mjs";
 import { FIXTURES, build } from "./build-fixtures.mjs";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -239,7 +239,7 @@ test("thai-typography: checked at every width, one finding per element and probl
     .filter((f) => f.rule === "thai-typography");
   // Wraps only in the six-column grid at 1000 px and up, so only the 1440 px pass sees two lines.
   const wide = await run("thai-tight-leading-wide");
-  assert.deepEqual(wide.map((f) => [f.width, f.el]), [[1440, "p [5]"]]);
+  assert.deepEqual(wide.map((f) => [f.width, f.el]), [[1440, 'p "รายการแนะนำสัปดาห์นี้"']]);
   // Wraps at several widths: reported once, at the first, with the others named.
   const tight = await run("thai-tight-leading");
   assert.equal(tight.length, new Set(tight.map((f) => `${f.el} ${f.detail.split(" ")[0]}`)).size);
@@ -248,48 +248,11 @@ test("thai-typography: checked at every width, one finding per element and probl
   assert.doesNotMatch(tight[0].detail, /\b(\d+), \1\b/);
   // Two look-alike elements are two findings, each at its own widths and named by its place.
   const twins = await run("thai-tracking-lookalike");
-  assert.deepEqual(twins.map((f) => [f.width, f.el]), [[320, "p.card-title [1]"], [1440, "p.card-title [2]"]]);
+  assert.deepEqual(twins.map((f) => [f.width, f.el]), [[320, 'p.card-title "หนังสือแนะนำ" [1]'], [1440, 'p.card-title "หนังสือแนะนำ" [2]']]);
   assert.match(twins[0].detail, /^letter-spacing .* is negative; also at 375, 390, 768 px$/);
   assert.doesNotMatch(twins[1].detail, /also at/);
-  // An element with a unique id is one element wherever the markup moves it.
-  const moved = await run("thai-tracking-moved-id");
-  assert.deepEqual(moved.map((f) => [f.width, f.el]), [[320, "p#news"]]);
+  // One element that the markup moves at some widths is one finding.
+  const moved = await run("thai-tracking-moved");
+  assert.deepEqual(moved.map((f) => [f.width, f.el]), [[320, 'p.intro "ข่าวล่าสุด"']]);
   assert.match(moved[0].detail, /; also at 375, 390, 768, 1440 px$/);
-  const shifted = await run("thai-tracking-moved");
-  assert.deepEqual(shifted.map((f) => [f.width, f.el]), [[320, "p.intro"]]);
-  assert.match(shifted[0].detail, /; also at 375, 390, 768, 1440 px$/);
-});
-
-test("thai-typography: which findings at different widths are one element", () => {
-  const at = (/** @type {Partial<import("../check.mjs").KeyedIssue>} */ o) => ({ el: "", detail: "letter-spacing -1px is negative", sig: "p", id: "", path: "0/1/0", unique: false, ...o });
-  /** Groups the issues of each width in turn; returns the group number of each issue. */
-  const group = (/** @type {Array<Array<Partial<import("../check.mjs").KeyedIssue>>>} */ widths) => {
-    /** @type {ReturnType<typeof typoGroups<number>>} */
-    const g = typoGroups();
-    let next = 0;
-    return widths.map((issues, width) => issues.map((o) => {
-      const i = at(o);
-      const n = g.find(i, width) ?? next++;
-      g.add(i, width, n);
-      return n;
-    }));
-  };
-  // A unique id wins over place; an element with an id and one without are two.
-  assert.deepEqual(group([[{ id: "news", path: "0/1/0" }], [{ id: "news", path: "0/1/1" }, { path: "0/1/1" }]]), [[0], [0, 1]]);
-  // No id, only one such element: moved by the markup, still one element.
-  assert.deepEqual(group([[{ sig: "p.intro", unique: true, path: "0/1/0" }], [{ sig: "p.intro", unique: true, path: "0/1/1" }]]), [[0], [0]]);
-  // Look-alikes at different places are two elements; at the same place, one.
-  assert.deepEqual(group([[{ sig: "p.card-title", path: "0/1/0/0" }], [{ sig: "p.card-title", path: "0/1/1/0" }, { sig: "p.card-title", path: "0/1/0/0" }]]), [[0], [1, 0]]);
-  // Different elements that take turns in one place are two.
-  assert.deepEqual(group([[{ sig: "p.mobile", unique: true }], [{ sig: "h2.desktop", unique: true }]]), [[0], [1]]);
-  // Moved at the second width, then a look-alike appears: every place it was seen is kept.
-  assert.deepEqual(group([[{ sig: "p.title", unique: true, path: "0/1/0" }], [{ sig: "p.title", unique: true, path: "0/1/1" }], [{ sig: "p.title", path: "0/1/1" }]]), [[0], [0], [0]]);
-  // Moved, then a look-alike takes its old place: the old place no longer points to it.
-  assert.deepEqual(group([[{ sig: "p.title", unique: true, path: "0/1/0" }], [{ sig: "p.title", unique: true, path: "0/1/1" }], [{ sig: "p.title", path: "0/1/1" }, { sig: "p.title", path: "0/1/0" }]]), [[0], [0], [0, 1]]);
-  // An id that stops being unique at some width: the same description and place keep it one.
-  assert.deepEqual(group([[{ id: "news", sig: "p#news", unique: true }], [{ sig: "p#news" }], [{ id: "news", sig: "p#news", unique: true }]]), [[0], [0], [0]]);
-  // A description seen shared once is never matched by description alone again.
-  assert.deepEqual(group([[{ sig: "p.title", unique: true, path: "0/1/0" }], [{ sig: "p.title", path: "0/1/0" }, { sig: "p.title", path: "0/1/2" }], [{ sig: "p.title", unique: true, path: "0/1/5" }]]), [[0], [0, 1], [2]]);
-  // The same element with another problem is another finding.
-  assert.deepEqual(group([[{ sig: "p.title", unique: true }, { sig: "p.title", unique: true, detail: "line-height 1.20 < 1.6 (body, 2 lines)" }]]), [[0, 1]]);
 });

@@ -41,7 +41,7 @@ const MAX_SCROLL_STEPS = 60; // an infinite feed keeps growing; stop revealing a
 /** @typedef {{ failed: Finding[], waived: Finding[], problems: string[] }} Result */
 /** @typedef {{ url: string, stop: () => Promise<void> }} Running */
 /** @typedef {{ el: string, detail: string }} Issue */
-/** @typedef {Issue & { sig: string, id: string, path: string, unique: boolean }} KeyedIssue */
+/** @typedef {Issue & { key: string }} KeyedIssue */
 /** @typedef {import("playwright").Page} Page */
 
 /** @type {Record<string, string>} */
@@ -195,53 +195,6 @@ export async function startTarget(cfg) {
   return { url, stop: async () => {} };
 }
 
-/**
- * Groups one route's typography issues from all widths by element and problem. An issue joins the
- * group of, in order: the same unique id; the same description at the place in the tree where a
- * group's element was last seen (so look-alikes stay apart, and so do different elements that take
- * turns in one slot); the same description when no other element has it at any width seen so
- * far (markup that moves the element at some widths does not split it). A group takes at most one issue per
- * width, so two elements failing at the same width are always two findings.
- * @template T
- * @returns {{ find: (issue: KeyedIssue, width: number) => T | undefined, add: (issue: KeyedIssue, width: number, value: T) => void }}
- */
-export function typoGroups() {
-  /** @type {Map<string, T>} */
-  const byId = new Map();
-  /** @type {Map<string, T>} */
-  const byPath = new Map();
-  /** @type {Map<string, T>} */
-  const byUnique = new Map();
-  /** Descriptions seen shared by several elements at some width: never matched by description alone. */
-  /** @type {Set<string>} */
-  const shared = new Set();
-  /** @type {Map<T, { pathKey: string, width: number }>} */
-  const last = new Map();
-  const problem = (/** @type {KeyedIssue} */ i) => i.detail.split(" ")[0];
-  const pathKey = (/** @type {KeyedIssue} */ i) => `${problem(i)}\n${i.sig}\n${i.path}`;
-  return {
-    find(i, width) {
-      const found = [
-        i.id ? byId.get(`${problem(i)}\n${i.id}`) : undefined,
-        byPath.get(pathKey(i)),
-        i.unique && !shared.has(i.sig) ? byUnique.get(`${problem(i)}\n${i.sig}`) : undefined,
-      ];
-      return found.find((v) => v !== undefined && last.get(v)?.width !== width);
-    },
-    add(i, width, value) {
-      const key = pathKey(i);
-      const before = last.get(value);
-      if (before && before.pathKey !== key && byPath.get(before.pathKey) === value) byPath.delete(before.pathKey);
-      last.set(value, { pathKey: key, width });
-      byPath.set(key, value);
-      if (i.id) byId.set(`${problem(i)}\n${i.id}`, value);
-      const sigKey = `${problem(i)}\n${i.sig}`;
-      if (!i.unique) shared.add(i.sig);
-      else if (!byUnique.has(sigKey)) byUnique.set(sigKey, value);
-    },
-  };
-}
-
 // ---------- in-page probes (run in the browser) ----------
 
 // Probes are serialised into the page, so their patterns are literals inside them.
@@ -252,61 +205,44 @@ function probeTypography() {
   /** @type {{ thaiElements: number, langMissing: boolean, typo: KeyedIssue[], lang: KeyedIssue[] }} */
   const out = { thaiElements: 0, langMissing: !document.documentElement.getAttribute("lang"), typo: [], lang: [] };
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
-  // Each issue carries what tells its element apart across widths (see typoGroups): the
-  // description (sig), the id when no other element has it, the place in the tree (child indexes
-  // from the nearest element, itself included, whose id no other element has, else from <html>, so
-  // markup inserted outside that element does not move it) and whether no other element on the
-  // page has the same description. A description
-  // several elements share gets the element's place among them in its label, "p.title [2]".
-  /** @type {Map<string, number>} */
-  const idCount = new Map();
-  for (const e of document.querySelectorAll("[id]")) idCount.set(e.id, (idCount.get(e.id) ?? 0) + 1);
-  const uniqueId = (/** @type {Element} */ el) => (el.id && idCount.get(el.id) === 1 ? el.id : "");
-  /** @type {Map<Element, number>} */
-  const childIndex = new Map();
-  /** @type {Map<Element, string>} */
-  const paths = new Map();
-  /** @returns {string} */
-  const pathOf = (/** @type {Element} */ el) => {
-    const known = paths.get(el);
-    if (known !== undefined) return known;
-    if (uniqueId(el)) {
-      paths.set(el, `#${el.id}`);
-      return `#${el.id}`;
-    }
-    const parent = el.parentElement;
-    if (parent && !childIndex.has(el)) {
-      let i = 0;
-      for (const c of parent.children) childIndex.set(c, i++);
-    }
-    const p = parent ? `${pathOf(parent)}/${childIndex.get(el) ?? 0}` : "";
-    paths.set(el, p);
-    return p;
-  };
+  // An element is told apart from others by its description and its own text, which stay the same
+  // at every width wherever responsive markup puts it. Elements that share both (two "อ่านต่อ"
+  // links with the same classes) are told apart by their place in the tree, and their label gets
+  // their place among them: 'a.more "อ่านต่อ" [2]'. The key merges one element's findings across widths.
   /** @type {Map<string, number>} */
   const count = new Map();
+  /** @type {Map<KeyedIssue, { el: Element, ident: string, n: number }>} */
+  const owner = new Map();
   /** @type {Map<Element, number>} */
   const nth = new Map();
-  /** @type {Map<KeyedIssue, Element>} */
-  const owner = new Map();
+  /** @type {Map<Element, string>} */
+  const idents = new Map();
+  const pathOf = (/** @type {Element} */ el) => {
+    /** @type {number[]} */
+    const steps = [];
+    for (let e = el; e.parentElement; e = e.parentElement) steps.unshift(Array.prototype.indexOf.call(e.parentElement.children, e));
+    return steps.join("/");
+  };
   const issue = (/** @type {Element} */ el, /** @type {string} */ detail) => {
-    const sig = describe(el);
-    const id = uniqueId(el);
-    const i = { el: sig, detail, sig, id, path: pathOf(el), unique: false };
-    owner.set(i, el);
+    const ident = idents.get(el) ?? describe(el);
+    const text = ident.slice(ident.indexOf("\n") + 1);
+    const i = { el: `${describe(el)} "${text.slice(0, 30)}"`, detail, key: ident };
+    owner.set(i, { el, ident, n: nth.get(el) ?? 1 });
     return i;
   };
   // <body> itself can hold Thai text directly, so it is checked with its descendants.
   for (const el of [document.body, ...document.body.querySelectorAll("*")]) {
-    const label = describe(el);
-    const n = (count.get(label) ?? 0) + 1;
-    count.set(label, n);
-    nth.set(el, n);
     // A form control's text is what it shows: a button's label, or a text field's or textarea's value, or its placeholder while empty.
     const own = el instanceof HTMLTextAreaElement ? el.value || el.placeholder : el instanceof HTMLInputElement ? (/^(submit|reset|button)$/.test(el.type) ? el.value
         : /^(text|search|url|tel|email|number)$/.test(el.type) ? el.value || el.placeholder : "")
       : [...el.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent).join("");
     if (!thai.test(own)) continue;
+    // Counted before the visibility test, so an element hidden at some widths counts at all of them.
+    const ident = `${describe(el)}\n${own.replace(/\s+/g, " ").trim().slice(0, 80)}`;
+    const n = (count.get(ident) ?? 0) + 1;
+    count.set(ident, n);
+    nth.set(el, n);
+    idents.set(el, ident);
     // A shown placeholder has its own ::placeholder styles (letter-spacing included).
     const cs = getComputedStyle(el, (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && !el.value ? "::placeholder" : null);
     // The element's own visibility is authoritative (it inherits, and a child may set it back to
@@ -366,9 +302,10 @@ function probeTypography() {
     const ctx = el.closest("[lang]")?.getAttribute("lang") ?? "";
     if (!/^th\b/i.test(ctx)) out.lang.push(issue(el, `Thai text in lang="${ctx}" context`));
   }
-  for (const [i, el] of owner) {
-    i.unique = (count.get(i.sig) ?? 1) === 1;
-    if (!i.unique) i.el += ` [${nth.get(el)}]`;
+  for (const [i, o] of owner) {
+    if ((count.get(o.ident) ?? 1) < 2) continue;
+    i.el += ` [${o.n}]`;
+    i.key += `\n${pathOf(o.el)}`;
   }
   return out;
 }
@@ -773,12 +710,10 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
     for (const [index, { path: route, status: expected }] of cfg.routes.entries()) {
       const url = new URL(route, target.url).href;
       // One thai-typography finding per element and problem per route, at the first width it shows;
-      // the other widths it shows at are added to its detail. Two look-alike elements (same tag and
-      // classes) are two findings; one element that responsive markup moves is one (typoGroups).
-      /** @type {Array<{ finding: Finding, widths: Set<number> }>} */
-      const typoSeen = [];
-      /** @type {ReturnType<typeof typoGroups<{ finding: Finding, widths: Set<number> }>>} */
-      const typoIndex = typoGroups();
+      // the other widths it shows at are added to its detail. An element is its description and
+      // own text (and, for elements that share both, its place): see probeTypography.
+      /** @type {Map<string, { finding: Finding, widths: Set<number> }>} */
+      const typoSeen = new Map();
 
       for (const width of new Set(cfg.widths)) {
         const ctx = await browser.newContext({ viewport: { width, height: HEIGHT } });
@@ -806,16 +741,11 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         // (a card title in a wide grid) has its stacked lines only there.
         const t = await page.evaluate(probeTypography);
         for (const f of t.typo) {
-          const seen = typoIndex.find(f, width);
-          if (seen) {
-            seen.widths.add(width);
-            typoIndex.add(f, width, seen);
-            continue;
-          }
+          const key = `${f.key}\n${f.detail.split(" ")[0]}`;
+          const seen = typoSeen.get(key);
+          if (seen) { seen.widths.add(width); continue; }
           const first = finding("thai-typography", route, width, f.el, f.detail);
-          const group = { finding: first, widths: new Set([width]) };
-          typoSeen.push(group);
-          typoIndex.add(f, width, group);
+          typoSeen.set(key, { finding: first, widths: new Set([width]) });
           findings.push(first);
         }
 
@@ -909,7 +839,7 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         await ctx.close();
       }
 
-      for (const { finding: f, widths } of typoSeen) if (widths.size > 1) f.detail += `; also at ${[...widths].slice(1).join(", ")} px`;
+      for (const { finding: f, widths } of typoSeen.values()) if (widths.size > 1) f.detail += `; also at ${[...widths].slice(1).join(", ")} px`;
 
       const ctx = await browser.newContext({ viewport: { width: 390, height: HEIGHT }, reducedMotion: "reduce" });
       await ctx.addInitScript(recordMotion, MOTION_LIMIT_MS);
