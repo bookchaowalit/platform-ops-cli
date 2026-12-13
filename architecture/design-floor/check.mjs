@@ -208,8 +208,8 @@ function probeTypography() {
   // One element's findings are merged across widths by a key that does not change with the width:
   // its id when no other element has it, else its description and its own text. Elements that
   // share that key (two "อ่านต่อ" links with the same classes) add their place in the tree, counted
-  // from the nearest ancestor whose id is unique. Labels never show a form field's value (it may be
-  // personal data); a label that several Thai elements share gets their place among them: "p.title [2]".
+  // from the nearest ancestor whose id is unique. Labels never show what a form field or editable
+  // area holds (it may be personal data); a label that several Thai elements share gets their place among them: "p.title [2]".
   /** @type {Map<string, number>} */
   const idCount = new Map();
   for (const e of document.querySelectorAll("[id]")) idCount.set(e.id, (idCount.get(e.id) ?? 0) + 1);
@@ -254,8 +254,9 @@ function probeTypography() {
     if (!thai.test(own)) continue;
     // Counted before the visibility test, so an element hidden at some widths counts at all of them.
     const text = own.replace(/\s+/g, " ").trim();
-    const key = uniqueId(el) ? `#${el.id}` : `${describe(el)}\n${text.slice(0, 80)}`;
-    const label = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? describe(el) : `${describe(el)} "${text.slice(0, 30)}"`;
+    const key = uniqueId(el) ? `#${el.id}` : `${describe(el)}\n${text}`;
+    const editable = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable);
+    const label = editable ? describe(el) : `${describe(el)} "${text.slice(0, 30)}"`;
     keyCount.set(key, (keyCount.get(key) ?? 0) + 1);
     const n = (labelCount.get(label) ?? 0) + 1;
     labelCount.set(label, n);

@@ -294,6 +294,10 @@ export const FIXTURES = {
     extra: '    <p class="intro" style="letter-spacing: -0.02em">ข่าวล่าสุด</p>',
     script: "if (innerWidth >= 1000) document.querySelector('.intro').before(document.createElement('div'));",
   }, "thai-typography"],
+  // Text in an editable area may be personal data: its finding is labelled without it.
+  "thai-tracking-editable": [{
+    extra: '    <div class="note" contenteditable="true" aria-label="บันทึก" style="letter-spacing: -0.02em">บันทึกส่วนตัว</div>',
+  }, "thai-typography"],
   // Card titles that wrap only where the grid has many narrow columns (1000 px and wider).
   "thai-tight-leading-wide": [{
     style: "    .cards { display: grid; gap: 8px; grid-template-columns: 1fr; padding: 0; list-style: none; }\n    @media (min-width: 1000px) { .cards { grid-template-columns: repeat(6, 1fr); } }\n    .cards p { margin: 0; line-height: 1.35; }",
