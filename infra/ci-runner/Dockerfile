@@ -35,6 +35,13 @@ RUN apt-get update \
  && apt-get purge -y npm && apt-get autoremove -y --purge \
  && rm -rf /var/lib/apt/lists/* /root/.npm /tmp/*
 
+# Pango for apps that render PDFs with WeasyPrint (meeting-minutes imports it as it renders). Named
+# here because Playwright's dependency list does not promise libpangoft2: the Fedora image had it and
+# the VM 210 image did not, so the same job passed on local-* and failed on local2-* (2026-12-13).
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libpango-1.0-0 libpangoft2-1.0-0 libharfbuzz-subset0 \
+ && rm -rf /var/lib/apt/lists/*
+
 COPY start-postgres.sh /usr/local/bin/start-postgres
 RUN chmod +x /usr/local/bin/start-postgres
 
