@@ -199,8 +199,8 @@ export async function startTarget(cfg) {
  * Groups one route's typography issues from all widths by element and problem. An issue joins the
  * group of, in order: the same unique id; the same description at the place in the tree where a
  * group's element was last seen (so look-alikes stay apart, and so do different elements that take
- * turns in one slot); the same description when no other element on either page has it (markup
- * that moves the element at some widths does not split it). A group takes at most one issue per
+ * turns in one slot); the same description when no other element has it at any width seen so
+ * far (markup that moves the element at some widths does not split it). A group takes at most one issue per
  * width, so two elements failing at the same width are always two findings.
  * @template T
  * @returns {{ find: (issue: KeyedIssue, width: number) => T | undefined, add: (issue: KeyedIssue, width: number, value: T) => void }}
@@ -212,6 +212,9 @@ export function typoGroups() {
   const byPath = new Map();
   /** @type {Map<string, T>} */
   const byUnique = new Map();
+  /** Descriptions seen shared by several elements at some width: never matched by description alone. */
+  /** @type {Set<string>} */
+  const shared = new Set();
   /** @type {Map<T, { pathKey: string, width: number }>} */
   const last = new Map();
   const problem = (/** @type {KeyedIssue} */ i) => i.detail.split(" ")[0];
@@ -221,7 +224,7 @@ export function typoGroups() {
       const found = [
         i.id ? byId.get(`${problem(i)}\n${i.id}`) : undefined,
         byPath.get(pathKey(i)),
-        i.unique ? byUnique.get(`${problem(i)}\n${i.sig}`) : undefined,
+        i.unique && !shared.has(i.sig) ? byUnique.get(`${problem(i)}\n${i.sig}`) : undefined,
       ];
       return found.find((v) => v !== undefined && last.get(v)?.width !== width);
     },
@@ -233,7 +236,8 @@ export function typoGroups() {
       byPath.set(key, value);
       if (i.id) byId.set(`${problem(i)}\n${i.id}`, value);
       const sigKey = `${problem(i)}\n${i.sig}`;
-      if (i.unique && !byUnique.has(sigKey)) byUnique.set(sigKey, value);
+      if (!i.unique) shared.add(i.sig);
+      else if (!byUnique.has(sigKey)) byUnique.set(sigKey, value);
     },
   };
 }
@@ -250,8 +254,14 @@ function probeTypography() {
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
   // Each issue carries what tells its element apart across widths (see typoGroups): the
   // description (sig), the id when no other element has it, the place in the tree (child indexes
-  // from <html>) and whether no other element on the page has the same description. A description
+  // from the nearest element, itself included, whose id no other element has, else from <html>, so
+  // markup inserted outside that element does not move it) and whether no other element on the
+  // page has the same description. A description
   // several elements share gets the element's place among them in its label, "p.title [2]".
+  /** @type {Map<string, number>} */
+  const idCount = new Map();
+  for (const e of document.querySelectorAll("[id]")) idCount.set(e.id, (idCount.get(e.id) ?? 0) + 1);
+  const uniqueId = (/** @type {Element} */ el) => (el.id && idCount.get(el.id) === 1 ? el.id : "");
   /** @type {Map<Element, number>} */
   const childIndex = new Map();
   /** @type {Map<Element, string>} */
@@ -260,6 +270,10 @@ function probeTypography() {
   const pathOf = (/** @type {Element} */ el) => {
     const known = paths.get(el);
     if (known !== undefined) return known;
+    if (uniqueId(el)) {
+      paths.set(el, `#${el.id}`);
+      return `#${el.id}`;
+    }
     const parent = el.parentElement;
     if (parent && !childIndex.has(el)) {
       let i = 0;
@@ -277,7 +291,7 @@ function probeTypography() {
   const owner = new Map();
   const issue = (/** @type {Element} */ el, /** @type {string} */ detail) => {
     const sig = describe(el);
-    const id = el.id && document.querySelectorAll(`#${CSS.escape(el.id)}`).length === 1 ? el.id : "";
+    const id = uniqueId(el);
     const i = { el: sig, detail, sig, id, path: pathOf(el), unique: false };
     owner.set(i, el);
     return i;
@@ -766,7 +780,7 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
       /** @type {ReturnType<typeof typoGroups<{ finding: Finding, widths: Set<number> }>>} */
       const typoIndex = typoGroups();
 
-      for (const width of cfg.widths) {
+      for (const width of new Set(cfg.widths)) {
         const ctx = await browser.newContext({ viewport: { width, height: HEIGHT } });
         const page = await ctx.newPage();
         const resp = await page.goto(url, { waitUntil: "load" });

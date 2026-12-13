@@ -288,6 +288,8 @@ test("thai-typography: which findings at different widths are one element", () =
   assert.deepEqual(group([[{ sig: "p.title", unique: true, path: "0/1/0" }], [{ sig: "p.title", unique: true, path: "0/1/1" }], [{ sig: "p.title", path: "0/1/1" }, { sig: "p.title", path: "0/1/0" }]]), [[0], [0], [0, 1]]);
   // An id that stops being unique at some width: the same description and place keep it one.
   assert.deepEqual(group([[{ id: "news", sig: "p#news", unique: true }], [{ sig: "p#news" }], [{ id: "news", sig: "p#news", unique: true }]]), [[0], [0], [0]]);
+  // A description seen shared once is never matched by description alone again.
+  assert.deepEqual(group([[{ sig: "p.title", unique: true, path: "0/1/0" }], [{ sig: "p.title", path: "0/1/0" }, { sig: "p.title", path: "0/1/2" }], [{ sig: "p.title", unique: true, path: "0/1/5" }]]), [[0], [0, 1], [2]]);
   // The same element with another problem is another finding.
   assert.deepEqual(group([[{ sig: "p.title", unique: true }, { sig: "p.title", unique: true, detail: "line-height 1.20 < 1.6 (body, 2 lines)" }]]), [[0, 1]]);
 });
