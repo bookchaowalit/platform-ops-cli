@@ -259,5 +259,5 @@ test("thai-typography: checked at every width, one finding per element and probl
   const field = await run("thai-tracking-placeholder");
   assert.deepEqual(field.map((f) => f.el), ["input"]);
   const note = await run("thai-tracking-editable");
-  assert.deepEqual(note.map((f) => f.el), ["div.note"]);
+  assert.deepEqual(note.map((f) => f.el), ["div.note", "span.mention"]);
 });

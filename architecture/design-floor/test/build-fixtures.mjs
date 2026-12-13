@@ -296,7 +296,7 @@ export const FIXTURES = {
   }, "thai-typography"],
   // Text in an editable area may be personal data: its finding is labelled without it.
   "thai-tracking-editable": [{
-    extra: '    <div class="note" contenteditable="true" aria-label="บันทึก" style="letter-spacing: -0.02em">บันทึกส่วนตัว</div>',
+    extra: '    <div class="note" contenteditable="true" aria-label="บันทึก" style="letter-spacing: -0.02em">บันทึกส่วนตัว <span class="mention" contenteditable="false" style="letter-spacing: -0.02em">คุณสมชาย</span></div>',
   }, "thai-typography"],
   // Card titles that wrap only where the grid has many narrow columns (1000 px and wider).
   "thai-tight-leading-wide": [{

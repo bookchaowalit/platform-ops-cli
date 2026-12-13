@@ -208,8 +208,21 @@ function probeTypography() {
   // One element's findings are merged across widths by a key that does not change with the width:
   // its id when no other element has it, else its description and its own text. Elements that
   // share that key (two "อ่านต่อ" links with the same classes) add their place in the tree, counted
-  // from the nearest ancestor whose id is unique. Labels never show what a form field or editable
-  // area holds (it may be personal data); a label that several Thai elements share gets their place among them: "p.title [2]".
+  // from the nearest ancestor whose id is unique. Labels never show what a form field or anything
+  // inside an editable area holds (it may be personal data); a label that several Thai elements share gets their place among them: "p.title [2]".
+  // The text is compared as a hash, so what a field holds never leaves the page (cyrb53).
+  const hash = (/** @type {string} */ str) => {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761);
+      h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  };
   /** @type {Map<string, number>} */
   const idCount = new Map();
   for (const e of document.querySelectorAll("[id]")) idCount.set(e.id, (idCount.get(e.id) ?? 0) + 1);
@@ -254,8 +267,8 @@ function probeTypography() {
     if (!thai.test(own)) continue;
     // Counted before the visibility test, so an element hidden at some widths counts at all of them.
     const text = own.replace(/\s+/g, " ").trim();
-    const key = uniqueId(el) ? `#${el.id}` : `${describe(el)}\n${text}`;
-    const editable = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable);
+    const key = uniqueId(el) ? `#${el.id}` : `${describe(el)}\n${hash(text)}`;
+    const editable = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || !!el.closest("[contenteditable]");
     const label = editable ? describe(el) : `${describe(el)} "${text.slice(0, 30)}"`;
     keyCount.set(key, (keyCount.get(key) ?? 0) + 1);
     const n = (labelCount.get(label) ?? 0) + 1;
