@@ -196,17 +196,34 @@ export async function startTarget(cfg) {
 }
 
 /**
- * Whether two probe issues from different widths of one route are the same element: the same
- * unique id; else, without ids, the same description when it is the only one on both pages
- * (markup that moves it at some widths does not split it); else the same description at the same
- * place in the tree (look-alikes stay apart, and so do different elements that take turns in one slot).
- * @param {KeyedIssue} a
- * @param {KeyedIssue} b
+ * Groups one route's typography issues from all widths by element and problem. The same element
+ * is the same unique id; else, without an id, the same description at a place in the tree where it
+ * was seen before (every place it was seen is kept, so look-alikes stay apart and different
+ * elements that take turns in one slot do too); else the same description when no other element
+ * on either page has it, so markup that moves the element at some widths does not split it.
+ * @template T
+ * @returns {{ find: (issue: KeyedIssue) => T | undefined, add: (issue: KeyedIssue, value: T) => void }}
  */
-export function sameElement(a, b) {
-  if (a.id || b.id) return a.id === b.id;
-  if (a.sig !== b.sig) return false;
-  return (a.unique && b.unique) || a.path === b.path;
+export function typoGroups() {
+  /** @type {Map<string, T>} */
+  const byId = new Map();
+  /** @type {Map<string, T>} */
+  const byPath = new Map();
+  /** @type {Map<string, T>} */
+  const byUnique = new Map();
+  const problem = (/** @type {KeyedIssue} */ i) => i.detail.split(" ")[0];
+  return {
+    find(i) {
+      if (i.id) return byId.get(`${problem(i)}\n${i.id}`);
+      return byPath.get(`${problem(i)}\n${i.sig}\n${i.path}`) ?? (i.unique ? byUnique.get(`${problem(i)}\n${i.sig}`) : undefined);
+    },
+    add(i, value) {
+      if (i.id) { byId.set(`${problem(i)}\n${i.id}`, value); return; }
+      byPath.set(`${problem(i)}\n${i.sig}\n${i.path}`, value);
+      const key = `${problem(i)}\n${i.sig}`;
+      if (i.unique && !byUnique.has(key)) byUnique.set(key, value);
+    },
+  };
 }
 
 // ---------- in-page probes (run in the browser) ----------
@@ -219,7 +236,7 @@ function probeTypography() {
   /** @type {{ thaiElements: number, langMissing: boolean, typo: KeyedIssue[], lang: KeyedIssue[] }} */
   const out = { thaiElements: 0, langMissing: !document.documentElement.getAttribute("lang"), typo: [], lang: [] };
   const describe = (/** @type {Element} */ el) => el.tagName.toLowerCase() + (el.id ? `#${el.id}` : "") + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).join(".") : "");
-  // Each issue carries what tells its element apart across widths (see sameElement): the
+  // Each issue carries what tells its element apart across widths (see typoGroups): the
   // description (sig), the id when no other element has it, the place in the tree (child indexes
   // from <html>) and whether no other element on the page has the same description. A description
   // several elements share gets the element's place among them in its label, "p.title [2]".
@@ -731,9 +748,11 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
       const url = new URL(route, target.url).href;
       // One thai-typography finding per element and problem per route, at the first width it shows;
       // the other widths it shows at are added to its detail. Two look-alike elements (same tag and
-      // classes) are two findings; one element that responsive markup moves is one (sameElement).
-      /** @type {Array<{ issue: KeyedIssue, finding: Finding, widths: Set<number> }>} */
+      // classes) are two findings; one element that responsive markup moves is one (typoGroups).
+      /** @type {Array<{ finding: Finding, widths: Set<number> }>} */
       const typoSeen = [];
+      /** @type {ReturnType<typeof typoGroups<{ finding: Finding, widths: Set<number> }>>} */
+      const typoIndex = typoGroups();
 
       for (const width of cfg.widths) {
         const ctx = await browser.newContext({ viewport: { width, height: HEIGHT } });
@@ -761,11 +780,16 @@ export async function runChecks(cfg, { shots, launch = () => chromium.launch() }
         // (a card title in a wide grid) has its stacked lines only there.
         const t = await page.evaluate(probeTypography);
         for (const f of t.typo) {
-          const problem = f.detail.split(" ")[0];
-          const seen = typoSeen.find((s) => s.issue.detail.split(" ")[0] === problem && sameElement(s.issue, f));
-          if (seen) { seen.widths.add(width); continue; }
+          const seen = typoIndex.find(f);
+          if (seen) {
+            seen.widths.add(width);
+            typoIndex.add(f, seen);
+            continue;
+          }
           const first = finding("thai-typography", route, width, f.el, f.detail);
-          typoSeen.push({ issue: f, finding: first, widths: new Set([width]) });
+          const group = { finding: first, widths: new Set([width]) };
+          typoSeen.push(group);
+          typoIndex.add(f, group);
           findings.push(first);
         }
 
