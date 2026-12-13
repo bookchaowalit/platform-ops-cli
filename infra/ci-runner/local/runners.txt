@@ -1,6 +1,7 @@
 # Local primary for runner-multi: one name=url per line, same names and order as the Railway
 # RUNNERS var. Pilot 2026-11-03 (architecture-docs, sales-crm), then all sixteen the same day.
 realestate-lead-extension=https://github.com/bookchaowalit/realestate-lead-extension
+realestate-juristic-web=https://github.com/bookchaowalit/realestate-juristic-web
 digital-products=https://github.com/bookchaowalit/commerce-digital-products-web
 org-ai=https://github.com/bookchaowalit-ai
 sales-crm=https://github.com/bookchaowalit/sales-crm
