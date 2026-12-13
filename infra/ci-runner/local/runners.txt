@@ -34,3 +34,6 @@ solo-empire-content-frontend=https://github.com/bookchaowalit/solo-empire-conten
 # 2026-12-13: a second runner per instance for the empire hub, whose security and registry jobs
 # queued behind each other while several agent PRs were open at once (owner request).
 bookchaowalit-empire-2=https://github.com/bookchaowalit/bookchaowalit-empire
+# 2026-12-13: private repos that got shared CI for the app goal scorecard (owner go-ahead).
+solo-empire-content-api=https://github.com/bookchaowalit/solo-empire-content-api
+platform-monitor-app=https://github.com/bookchaowalit/platform-monitor-app
