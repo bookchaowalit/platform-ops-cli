@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Give every private repository that asks for the homelab runners a runner on both instances.
 
-A repository "asks" when a workflow on its default branch or on an open pull request's head names the
-`railway` or `local` label in `runs-on:` or in a reusable workflow's `runner:` input. One that no entry
+A repository "asks" when a workflow on its default branch, or on the head of an open pull request that the
+owner opened from the same repository, names the `railway` or `local` label in a job's `runs-on` or in a
+reusable workflow's `runner` input. One that no entry
 of local/runners.txt or of the private additions file covers (its own entry or its organization's) is
 appended to the additions file (${XDG_CONFIG_HOME:-~/.config}/platform-ops-cli/ci-runner/runners.txt,
 see README "Add a repository to the homelab runners"). Then every instance whose running container has
@@ -21,13 +22,18 @@ from __future__ import annotations
 import argparse
 import base64
 import datetime as dt
+import fcntl
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import time
+import urllib.parse
 from pathlib import Path
+
+import yaml
 
 HERE = Path(__file__).resolve().parent
 OWNER = "bookchaowalit"
@@ -38,9 +44,12 @@ INSTANCES = (
     {"instance": "2", "host": "ci-s14", "container": "ci-runner-local-2"},
 )
 IDLE_WAIT = 1800
+ONLINE_TRIES, ONLINE_PAUSE = 12, 15
+PENDING = Path.home() / ".local/state/ci-runner-reconcile-verify.json"
 SPEC_NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
-LABEL_TOKEN = re.compile(r"(?<![\w.$-])(%s)(?![\w-])" % "|".join(LABELS))
-KEY_LINE = re.compile(r"^(\s*)(?:-\s+)?(runs-on|runner)\s*:\s*(.*)$")
+# multi-runner.sh links each runner name next to the image's /opt/runners/slot<N> folders.
+RESERVED_NAME = re.compile(r"^slot[0-9]+$")
+LOCK = Path.home() / ".local/state/ci-runner-reconcile.lock"
 LAUNCH_LABEL = "com.bookchaowalit.ci-runner-reconcile"
 CHECKOUT = Path.home() / ".local/share/bookchaowalit/platform-ops-cli"
 REPO_URL = "https://github.com/bookchaowalit/platform-ops-cli.git"
@@ -61,40 +70,47 @@ def gh_json(path: str) -> object:
 
 
 def gh_pages(path: str) -> list:
-    out = subprocess.run(["gh", "api", "--paginate", path], capture_output=True, text=True,
+    out = subprocess.run(["gh", "api", "--paginate", "--slurp", path], capture_output=True, text=True,
                          timeout=300, check=True).stdout
-    items: list = []
-    for chunk in re.split(r"(?<=\])\s*(?=\[)", out.strip()):
-        if chunk:
-            items.extend(json.loads(chunk))
-    return items
+    return [item for page in json.loads(out) for item in page]
+
+
+def _labels(value: object) -> list[str]:
+    """Labels of a runs-on value or a reusable workflow's runner input (a JSON list as a string, too)."""
+    if isinstance(value, str):
+        text = value.strip()
+        if text.startswith("["):
+            try:
+                value = json.loads(text)
+            except ValueError:
+                return []
+        else:
+            return [text]
+    if isinstance(value, dict):
+        return _labels(value.get("labels", []))
+    return [v for v in value if isinstance(v, str)] if isinstance(value, list) else []
 
 
 def asks_for_runner(text: str) -> bool:
-    """True when a runs-on or runner value (inline, or a block list under it) names a homelab label."""
-    lines = text.splitlines()
-    for i, line in enumerate(lines):
-        if line.lstrip().startswith("#"):
+    """True when a job's runs-on, or the runner input it passes to a reusable workflow, has a homelab label."""
+    try:
+        workflow = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return False
+    jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
+    for job in (jobs or {}).values() if isinstance(jobs, dict) else []:
+        if not isinstance(job, dict):
             continue
-        match = KEY_LINE.match(line)
-        if not match:
-            continue
-        indent, value = len(match.group(1)), match.group(3).split(" #")[0]
-        if LABEL_TOKEN.search(value):
-            return True
-        if value.strip() in ("", "|", ">", "|-", ">-"):
-            for follow in lines[i + 1:]:
-                if not follow.strip() or follow.lstrip().startswith("#"):
-                    continue
-                if len(follow) - len(follow.lstrip()) <= indent and not follow.lstrip().startswith("-"):
-                    break
-                if LABEL_TOKEN.search(follow.split(" #")[0]):
-                    return True
+        inputs = job.get("with") if isinstance(job.get("with"), dict) else {}
+        for value in (job.get("runs-on"), inputs.get("runner")):
+            # GitHub matches labels without regard to case.
+            if any(label.strip().lower() in LABELS for label in _labels(value)):
+                return True
     return False
 
 
 def workflow_texts(repo: str, ref: str, cache: dict) -> list[str]:
-    listing = gh_json(f"repos/{repo}/contents/.github/workflows?ref={ref}")
+    listing = gh_json(f"repos/{repo}/contents/.github/workflows?ref={urllib.parse.quote(ref, safe='')}")
     texts = []
     for item in listing if isinstance(listing, list) else []:
         if item.get("type") != "file" or not item["name"].endswith((".yml", ".yaml")):
@@ -106,15 +122,36 @@ def workflow_texts(repo: str, ref: str, cache: dict) -> list[str]:
     return texts
 
 
-def candidate_repos() -> list[dict]:
+def owner_only(full_name: str) -> bool | None:
+    """True when the repository is private and nobody but the owner can push to it (no collaborators, no
+    pending invitations, no deploy key that can write); None when it is gone (404). Any other API error stops the run."""
+    repo = gh_json(f"repos/{full_name}")
+    if repo is None:
+        return None
+    if not repo.get("private") or repo.get("archived"):
+        return False
+    people = gh_pages(f"repos/{full_name}/collaborators?affiliation=all&per_page=100")
+    invites = gh_pages(f"repos/{full_name}/invitations?per_page=100")
+    keys = gh_pages(f"repos/{full_name}/keys?per_page=100")  # a deploy key that can write is a pusher too
+    return (not invites and all(p.get("login", "").lower() == OWNER for p in people)
+            and all(k.get("read_only", False) for k in keys))
+
+
+def candidate_repos(runners: str) -> list[dict]:
+    """Private repositories of the owner's account, and of organizations that already have an org
+    runner in the manifest (an organization is added by hand, with the PAT; see README)."""
+    orgs = {url.rsplit("/", 1)[1].lower() for _, url in (s.split("=", 1) for s in runners.split())
+            if url.count("/") == 3}
     repos = gh_pages("user/repos?visibility=private&affiliation=owner,organization_member&per_page=100")
     keep = []
     for repo in repos:
         owner = repo["owner"]["login"]
         if repo.get("archived") or not repo.get("private"):
             continue
-        if owner != OWNER and not owner.startswith(f"{OWNER}-"):
-            continue  # never another organization's repositories
+        if owner != OWNER and owner.lower() not in orgs:
+            continue  # never an organization the manifest does not already serve
+        if owner == OWNER and owner_only(repo["full_name"]) is not True:
+            continue  # shared with someone: their workflows could read every runner's registration
         keep.append(repo)
     return sorted(keep, key=lambda r: r["full_name"].lower())
 
@@ -126,7 +163,9 @@ def repos_asking(repos: list[dict]) -> list[dict]:
         name = repo["full_name"]
         refs = [repo["default_branch"]]
         for pull in gh_pages(f"repos/{name}/pulls?state=open&per_page=100"):
-            if (pull.get("head", {}).get("repo") or {}).get("full_name") == name:
+            # Only the owner's own pull requests: a collaborator's branch must not open a shared runner.
+            if ((pull.get("head", {}).get("repo") or {}).get("full_name") == name
+                    and (pull.get("user") or {}).get("login") == OWNER):
                 refs.append(pull["head"]["sha"])
         if any(asks_for_runner(t) for ref in refs for t in workflow_texts(name, ref, cache)):
             asking.append(repo)
@@ -152,19 +191,22 @@ def extra_manifest() -> Path:
     return config / "platform-ops-cli/ci-runner/runners.txt"
 
 
-def missing(asking: list[dict], runners: str) -> list[tuple[str, str]]:
+def missing(asking: list[dict], runners: str, used: set[str] = frozenset()) -> list[tuple[str, str]]:
+    """Repositories no entry covers, each with a new runner name. `used` = names saved on the hosts:
+    a saved registration is reused by name, so a name once used for another target is never given again."""
     specs = [s.split("=", 1) for s in runners.split()]
     covered = {url.lower() for _, url in specs}
-    names = {name for name, _ in specs}
+    names = {name for name, _ in specs} | set(used)
     additions = []
     for repo in asking:
         url = repo["html_url"]
         org_url = url.rsplit("/", 1)[0]
         if url.lower() in covered or org_url.lower() in covered:
             continue
-        base = re.sub(r"[^a-z0-9-]+", "-", repo["name"].lower()).strip("-") or "repo"
+        # GitHub runner names are at most 64 characters: room for "local2-" and a "-<n>" suffix.
+        base = re.sub(r"[^a-z0-9-]+", "-", repo["name"].lower())[:45].strip("-") or "repo"
         name, n = base, 2
-        while name in names:
+        while name in names or RESERVED_NAME.match(name):
             name, n = f"{base}-{n}", n + 1
         names.add(name)
         additions.append((name, url))
@@ -175,18 +217,80 @@ def append_additions(additions: list[tuple[str, str]]) -> None:
     path = extra_manifest()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = dt.date.today().isoformat()
+    ends_open = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
     with path.open("a") as handle:
+        if ends_open:
+            handle.write("\n")
         handle.write(f"# {stamp}: added by local/reconcile.py (workflows ask for the homelab runners)\n")
         for name, url in additions:
             handle.write(f"{name}={url}\n")
     path.chmod(0o600)
 
 
+def no_longer_owner_only() -> list[str]:
+    """Entries of the additions file (parsed like runner-manifest.sh) for a personal repository that is no
+    longer private and owner-only, or is gone. Entries are added only while owner-only; this only reports
+    them (every run fails until the owner removes them), it never edits the file on its own."""
+    path = extra_manifest()
+    if not path.exists():
+        return []
+    found = []
+    for line in path.read_text().splitlines():
+        if re.match(r"^\s*(#|$)", line):
+            continue
+        for spec in line.split():
+            name, _, url = spec.partition("=")
+            repo = url.removeprefix("https://github.com/")
+            if "/" in repo and repo.split("/")[0].lower() == OWNER and owner_only(repo) is not True:
+                found.append(f"{name} ({repo})")
+    return found
+
+
+def restore_cut_off_swap(inst: dict, apply: bool) -> None:
+    """A run.sh up cut off after renaming the old container leaves <container>.previous and no
+    <container>: put it back (only that case; a container someone stopped is left alone). One cut off
+    while the container was paused for the idle check leaves it paused: unpause it."""
+    c = inst["container"]
+    # previous: only <c>.previous; stopped-new: <c> exists, not running, and <c>.previous exists
+    # (docker run was cut off). A <c> stopped without a <c>.previous is someone's choice: left alone.
+    check = ("p=; docker inspect --type container " + c + ".previous >/dev/null 2>&1 && p=1; "
+             # Only Docker's own "No such container" counts as missing; any other error changes nothing.
+             "r=$(docker inspect --type container -f '{{.State.Running}}-{{.State.Restarting}}-{{.State.Paused}}' "
+             + c + " 2>&1) || case $r in *'No such container'*) r=none ;; *) echo error; exit 0 ;; esac; "
+             "[ -n \"$p\" ] || { case $r in *-true) echo paused ;; *) echo none ;; esac; exit 0; }; "
+             "case $r in none) echo previous ;; false-*|true-true-*) echo stopped-new ;; *) echo has ;; esac")
+    found = subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"], check], capture_output=True,
+                           text=True, timeout=60).stdout.strip()
+    if found == "paused":
+        log(f"{c} on {inst['host']}: {'unpausing' if apply else 'would unpause'} (left paused by a cut-off update)")
+        if apply:
+            subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"], f"docker unpause {c}"],
+                           capture_output=True, text=True, timeout=60)
+        return
+    if found not in ("previous", "stopped-new"):
+        return
+    log(f"{c} on {inst['host']}: {'putting back' if apply else 'would put back'} {c}.previous "
+        "left by a cut-off update")
+    if apply:
+        # A new container that keeps restarting runs no job: stop its restarts, wait for it to stop, and
+        # remove it without force (a removal fails, and nothing changes, if it came back up meanwhile).
+        drop = (f"docker update --restart no {c} >/dev/null && "
+                f"for i in 1 2 3 4 5 6; do [ \"$(docker inspect --type container -f '{{{{.State.Running}}}}' {c})\" = false ] && break; "
+                f"sleep 5; done; {{ docker rm {c} >/dev/null || "
+                # It came back up: keep it, with its restart policy back.
+                f"{{ docker update --restart unless-stopped {c} >/dev/null; false; }}; }} && ") if found == "stopped-new" else ""
+        subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"],
+                        # Started before the rename back: if the start fails, .previous stays for next time.
+                        f"{drop}{{ docker unpause {c}.previous >/dev/null 2>&1; docker start {c}.previous "
+                        f">/dev/null; }} && docker rename {c}.previous {c}"],
+                       capture_output=True, text=True, timeout=120)
+
+
 def container_settings(inst: dict) -> dict | None:
     """The running container's RUNNERS and resource settings; None if it is not running there."""
     fmt = "{{json .State.Running}}\t{{json .Config.Env}}\t{{json .HostConfig}}\t{{json .Mounts}}"
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"], "docker", "inspect",
-                             "--format", f"'{fmt}'", inst["container"]],
+                             "--type", "container", "--format", f"'{fmt}'", inst["container"]],
                             capture_output=True, text=True, timeout=60)
     if result.returncode != 0:
         return None
@@ -211,10 +315,26 @@ def container_settings(inst: dict) -> dict | None:
     }
 
 
+def saved_names(inst: dict, state: str) -> set[str]:
+    """Runner names with a saved registration on the host (folders of the config volume)."""
+    result = subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"], "ls", "-1", f"'{state}/config'"],
+                            capture_output=True, text=True, timeout=60)
+    if result.returncode != 0:
+        raise RuntimeError(f"cannot list saved registrations on {inst['host']}")
+    return set(result.stdout.split())
+
+
+def run_sh(inst: dict, env: dict, action: str, timeout: int) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(["bash", str(HERE / "run.sh"), action], env=env, capture_output=True,
+                          text=True, timeout=timeout)
+
+
 def update_instance(inst: dict, settings: dict) -> int:
     env = {**os.environ, "DOCKER_HOST": f"ssh://{inst['host']}", "CI_RUNNER_STATE": settings["state"],
            "CI_RUNNER_IDLE_WAIT": str(IDLE_WAIT)}
-    env.pop("CI_RUNNER_INSTANCE", None)
+    # DOCKER_CONTEXT would win over DOCKER_HOST and point run.sh at another Docker.
+    for var in ("CI_RUNNER_INSTANCE", "DOCKER_CONTEXT"):
+        env.pop(var, None)
     if inst["instance"]:
         env["CI_RUNNER_INSTANCE"] = inst["instance"]
     for key, var in (("memory", "CI_RUNNER_MEMORY"), ("cpus", "CI_RUNNER_CPUS"),
@@ -222,21 +342,52 @@ def update_instance(inst: dict, settings: dict) -> int:
         env.pop(var, None)
         if settings[key]:
             env[var] = settings[key]
-    result = subprocess.run(["bash", str(HERE / "run.sh"), "up"], env=env, capture_output=True,
-                            text=True, timeout=IDLE_WAIT + 3600)
+    result = run_sh(inst, env, "up", IDLE_WAIT + 3600)
     for line in (result.stdout + result.stderr).splitlines()[-5:]:
         log(f"  {inst['container']}: {line}")
     return result.returncode
 
 
-def check_online(runners: str, inst: dict, names: list[str]) -> list[str]:
+def verify_online(runners: str, inst: dict, tries: int) -> bool:
+    """Wait for GitHub to show the instance's repository runners online. A container updated in a run
+    that could not confirm this stays on the pending list and is checked again on the next runs."""
+    offline: list[str] = []
+    for attempt in range(tries):
+        try:
+            offline = check_online(runners, inst)
+        except RuntimeError as error:
+            offline = [str(error)]
+        if not offline:
+            return True
+        if attempt + 1 < tries:
+            time.sleep(ONLINE_PAUSE)
+    log(f"{inst['container']}: not online: {' '.join(offline)[:300]}")
+    return False
+
+
+def pending(update: dict | None = None) -> dict:
+    data = json.loads(PENDING.read_text()) if PENDING.exists() else {}
+    if update is not None:
+        data = {**data, **update}
+        data = {k: v for k, v in data.items() if v}
+        PENDING.parent.mkdir(parents=True, exist_ok=True)
+        tmp = PENDING.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data))
+        os.replace(tmp, PENDING)  # never a half-written file
+    return data
+
+
+def check_online(runners: str, inst: dict) -> list[str]:
+    """Runners of this instance that GitHub does not show online. Org runners are left out: the gh
+    login cannot list them (admin:org), and they share the container with the repository runners."""
     prefix = f"local{inst['instance']}-"
-    urls = dict(s.split("=", 1) for s in runners.split())
     offline = []
-    for name in names:
-        path = urls[name].removeprefix("https://github.com/")
-        api = f"repos/{path}" if "/" in path else f"orgs/{path}"
-        data = gh_json(f"{api}/actions/runners?per_page=100") or {}
+    for spec in runners.split():
+        name, url = spec.split("=", 1)
+        path = url.removeprefix("https://github.com/")
+        if "/" not in path:
+            continue
+        data = gh_json(f"repos/{path}/actions/runners?per_page=100") or {}
         if not any(r["name"] == prefix + name and r["status"] == "online" for r in data.get("runners", [])):
             offline.append(prefix + name)
     return offline
@@ -246,10 +397,29 @@ def reconcile(apply: bool) -> int:
     if shutil.which("bash") is None or subprocess.run(
             ["bash", "-c", "((BASH_VERSINFO[0] >= 4))"]).returncode != 0:
         raise RuntimeError("needs bash 4 or newer first on PATH (macOS: brew install bash)")
+    flagged = no_longer_owner_only()
+    if flagged:
+        log("ACTION NEEDED: no longer private and owner-only (shared, public, archived or gone); remove from "
+            f"{extra_manifest()} or the repository's runner settings: {', '.join(flagged)}")
+        if apply:
+            # Nothing is started or put back while an entry needs action (a .previous may hold it).
+            log("no instance is updated while an entry needs action")
+            return 1
     runners, slots = load_manifest()
-    asking = repos_asking(candidate_repos())
+    for inst in INSTANCES:
+        restore_cut_off_swap(inst, apply)
+    settings = {inst["container"]: container_settings(inst) for inst in INSTANCES}
+    used: set[str] = set()
+    for inst in INSTANCES:
+        if settings[inst["container"]]:
+            used |= saved_names(inst, settings[inst["container"]]["state"])
+    asking = repos_asking(candidate_repos(runners))
     log(f"{len(asking)} private repositories ask for the homelab runners")
-    additions = missing(asking, runners)
+    additions = missing(asking, runners, used)
+    if additions and not all(settings.values()):
+        # A new name must not match a saved registration on a host that cannot be read now.
+        log("an instance is not running: no runner added this run")
+        additions = []
     if additions:
         total = len(runners.split()) + len(additions)
         if total > slots:
@@ -260,18 +430,22 @@ def reconcile(apply: bool) -> int:
         if apply:
             append_additions(additions)
             runners, _ = load_manifest()
-    status = 0
+    status = 1 if flagged else 0
     for inst in INSTANCES:
-        settings = container_settings(inst)
-        if settings is None:
+        current_settings = settings[inst["container"]]
+        if current_settings is None:
             log(f"{inst['container']} is not running on {inst['host']}: skipped")
             status = 1
             continue
-        current = settings["runners"].split()
+        current = current_settings["runners"].split()
         wanted = runners.split() if apply else runners.split() + [f"{n}={u}" for n, u in additions]
         # Order does not matter (registrations are kept by name), so only a changed set restarts.
         if set(current) == set(wanted):
             log(f"{inst['container']} on {inst['host']}: up to date ({len(current)} runners)")
+            if apply and pending().get(inst["container"]):
+                ok = verify_online(" ".join(current), inst, 1)
+                pending({inst["container"]: not ok})
+                status = status if ok else 1
             continue
         new = [s.split("=", 1)[0] for s in wanted if s not in current]
         gone = [s.split("=", 1)[0] for s in current if s not in wanted]
@@ -279,18 +453,34 @@ def reconcile(apply: bool) -> int:
             f" (new: {' '.join(new) or '-'}; removed: {' '.join(gone) or '-'})")
         if not apply:
             continue
-        code = update_instance(inst, settings)
+        # Pending until GitHub shows the runners online: also after a failed or cut-off update.
+        pending({inst["container"]: True})
+        code = update_instance(inst, current_settings)
         if code == 75:
             log(f"{inst['container']}: busy, will retry on the next run")
             continue
         if code != 0:
-            log(f"{inst['container']}: run.sh up failed ({code})")
+            log(f"{inst['container']}: update failed ({code}); see the lines above")
             status = 1
             continue
-        offline = check_online(runners, inst, new)
-        if offline:
-            log(f"{inst['container']}: not online yet: {' '.join(offline)}")
+        if verify_online(" ".join(wanted), inst, ONLINE_TRIES):
+            pending({inst["container"]: False})
+            log(f"{inst['container']}: updated, every repository runner online")
+        else:
+            status = 1
     return status
+
+
+def locked_reconcile(apply: bool) -> int:
+    """One run at a time (launchd and a run by hand), from reading the lists to the last update."""
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with LOCK.open("w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            log("another reconcile run is in progress: nothing done")
+            return 0
+        return reconcile(apply)
 
 
 def install_schedule() -> None:
@@ -354,7 +544,7 @@ def main() -> int:
         log("CI_RUNNER_RECONCILE=off: nothing done")
         return 0
     try:
-        return reconcile(args.apply)
+        return locked_reconcile(args.apply)
     except (RuntimeError, subprocess.SubprocessError) as error:
         log(f"error: {error}")
         return 1

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Label detection, missing-runner naming and run.sh's idle wait for local/reconcile.py (no GitHub, no host)."""
+"""Label detection, missing-runner naming and run.sh up's container swap for local/reconcile.py (no GitHub, no host)."""
 from __future__ import annotations
 
 import importlib.util
@@ -20,25 +20,37 @@ def repo(full_name: str) -> dict:
             "html_url": f"https://github.com/{full_name}"}
 
 
-class AsksForRunnerTest(unittest.TestCase):
-    def test_inline_runs_on_and_reusable_runner_input(self) -> None:
-        self.assertTrue(reconcile.asks_for_runner("jobs:\n  a:\n    runs-on: [self-hosted, linux, x64, railway]\n"))
-        self.assertTrue(reconcile.asks_for_runner("    with:\n      runner: '[\"self-hosted\",\"linux\",\"x64\",\"railway\"]'\n"))
-        self.assertTrue(reconcile.asks_for_runner("    runs-on: [self-hosted, local]\n"))
+def job(runs_on: str) -> str:
+    return f"on: push\njobs:\n  a:\n    runs-on: {runs_on}\n    steps:\n      - run: echo\n"
 
-    def test_block_list(self) -> None:
-        text = "    runs-on:\n      - self-hosted\n      - railway\n    steps:\n"
+
+class AsksForRunnerTest(unittest.TestCase):
+    def test_runs_on_forms(self) -> None:
+        for value in ("[self-hosted, linux, x64, railway]", "[self-hosted, local]",
+                      "\n      - self-hosted\n      - railway",
+                      "[self-hosted,\n      linux, railway]",
+                      "\n      labels: [self-hosted, railway]",
+                      "\n      group: homelab\n      labels: local",
+                      "[self-hosted, Railway]"):
+            with self.subTest(value=value):
+                self.assertTrue(reconcile.asks_for_runner(job(value)))
+        self.assertTrue(reconcile.asks_for_runner(
+            'jobs:\n  a:\n    "runs-on": [self-hosted, railway]\n'))
+
+    def test_reusable_workflow_runner_input(self) -> None:
+        text = ("jobs:\n  ci:\n    uses: o/r/.github/workflows/ci.yml@abc\n    with:\n"
+                "      runner: '[\"self-hosted\",\"linux\",\"x64\",\"railway\"]'\n")
         self.assertTrue(reconcile.asks_for_runner(text))
 
-    def test_hosted_runners_comments_and_lookalikes_do_not_count(self) -> None:
+    def test_other_runners_and_text_do_not_count(self) -> None:
         for text in (
-            "    runs-on: ubuntu-latest\n",
-            "    # runs-on: [self-hosted, railway]\n",
-            "    runs-on: ubuntu-latest # not railway\n",
-            "    runs-on: ${{ inputs.local }}\n",
-            "    runs-on: [self-hosted, docker]\n",
-            "    runs-on:\n      - ubuntu-latest\n    env:\n      TARGET: railway\n",
-            "    env:\n      DEPLOY: railway\n",
+            job("ubuntu-latest"),
+            job("[self-hosted, docker]"),
+            job("${{ inputs.local }}"),
+            "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          runs-on: local\n",
+            "jobs:\n  a:\n    runs-on: ubuntu-latest\n    env:\n      TARGET: railway\n",
+            "# runs-on: [self-hosted, railway]\njobs: {}\n",
+            "not: [valid",
         ):
             with self.subTest(text=text):
                 self.assertFalse(reconcile.asks_for_runner(text))
@@ -53,53 +65,161 @@ class MissingTest(unittest.TestCase):
                   repo("bookchaowalit/Sales-CRM")]
         self.assertEqual(reconcile.missing(asking, self.RUNNERS), [])
 
-    def test_new_names_are_valid_and_unique(self) -> None:
-        asking = [repo("bookchaowalit/New_Repo.Web"), repo("bookchaowalit-x/sales-crm")]
-        added = reconcile.missing(asking, self.RUNNERS)
+    def test_new_names_are_valid_unique_and_never_reuse_a_saved_or_slot_name(self) -> None:
+        asking = [repo("bookchaowalit/New_Repo.Web"), repo("bookchaowalit-x/sales-crm"),
+                  repo("bookchaowalit/old-app"), repo("bookchaowalit/slot2")]
+        added = reconcile.missing(asking, self.RUNNERS, used={"old-app"})
         self.assertEqual(added, [("new-repo-web", "https://github.com/bookchaowalit/New_Repo.Web"),
-                                 ("sales-crm-2", "https://github.com/bookchaowalit-x/sales-crm")])
+                                 ("sales-crm-2", "https://github.com/bookchaowalit-x/sales-crm"),
+                                 ("old-app-2", "https://github.com/bookchaowalit/old-app"),
+                                 ("slot2-2", "https://github.com/bookchaowalit/slot2")])
+        long = reconcile.missing([repo("bookchaowalit/" + "x" * 90)], self.RUNNERS)
+        self.assertLessEqual(len("local2-" + long[0][0] + "-99"), 64)
         for name, _ in added:
             self.assertRegex(name, reconcile.SPEC_NAME)
 
+    def test_entries_no_longer_owner_only_are_reported_not_edited(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "runners.txt"
+            path.write_text("# note\nmine=https://github.com/bookchaowalit/mine "
+                            "shared=https://github.com/BookChaowalit/shared\n"
+                            "gone=https://github.com/bookchaowalit/gone\n")
+            os.environ["CI_RUNNER_EXTRA_MANIFEST"] = str(path)
+            original = reconcile.owner_only
+            reconcile.owner_only = {"bookchaowalit/mine": True, "BookChaowalit/shared": False}.get
+            try:
+                self.assertEqual(reconcile.no_longer_owner_only(),
+                                 ["shared (BookChaowalit/shared)", "gone (bookchaowalit/gone)"])
+            finally:
+                reconcile.owner_only = original
+                del os.environ["CI_RUNNER_EXTRA_MANIFEST"]
+            self.assertNotIn("# suspended", path.read_text())
 
-class IdleWaitTest(unittest.TestCase):
-    """run.sh up with CI_RUNNER_IDLE_WAIT: exit 75 while a job runs, never removing the container."""
+    def test_append_starts_a_new_line(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "runners.txt"
+            path.write_text("a=https://github.com/bookchaowalit/a")
+            os.environ["CI_RUNNER_EXTRA_MANIFEST"] = str(path)
+            try:
+                reconcile.append_additions([("b", "https://github.com/bookchaowalit/b")])
+            finally:
+                del os.environ["CI_RUNNER_EXTRA_MANIFEST"]
+            lines = path.read_text().splitlines()
+            self.assertEqual(lines[0], "a=https://github.com/bookchaowalit/a")
+            self.assertTrue(lines[1].startswith("# "))
+            self.assertEqual(lines[2], "b=https://github.com/bookchaowalit/b")
 
-    def run_up(self, busy: bool) -> tuple[subprocess.CompletedProcess[str], str]:
+
+class RunUpTest(unittest.TestCase):
+    """run.sh up: idle wait, pause before the last look, and putting the old container back."""
+
+    def run_up(self, busy: bool = False, run_status: int = 0, restarts: int = 0, just_took: bool = False, log_lines: str = "", inspect_error: bool = False,
+               extra: dict | None = None) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
             scratch = Path(tmp)
             calls = scratch / "calls"
             bin_dir = scratch / "bin"
             bin_dir.mkdir()
-            # docker stub: build/run succeed, the saved-registration listing names every runner (so no
-            # token is needed), exec (pgrep) reports a running job when busy.
+            # The saved-registration listing names every runner, so no token is needed.
             names = " ".join(s.split("=", 1)[0] for s in reconcile.load_manifest()[0].split())
-            (bin_dir / "docker").write_text(
-                "#!/bin/sh\n"
-                f'echo "$*" >> "{calls}"\n'
-                'case "$1" in\n'
-                f'  exec) exit {0 if busy else 1} ;;\n'
-                f'  run) case "$*" in *--entrypoint*) for n in {names}; do echo "$n"; done ;; esac ;;\n'
-                "esac\nexit 0\n")
+            worker = "Runner.Worker spawnclient" if busy else ""
+            log_text = log_lines or ("Running job: build" if just_took else "")
+            # A small stateful docker: tracks whether ci-runner-local exists (renames, rm, run).
+            (bin_dir / "docker").write_text(f"""#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+with open({str(calls)!r}, "a") as f:
+    f.write(" ".join(args) + "\\n")
+mark = {str(scratch / "exists")!r}
+exists = lambda: os.path.exists(mark)
+def put(flag):
+    if flag: open(mark, "w").close()
+    elif exists(): os.remove(mark)
+if not os.path.exists(mark + ".init"):
+    open(mark + ".init", "w").close(); put(True)
+verb = args[0]
+if verb == "inspect" and {inspect_error}:
+    print("error during connect: ssh: connection reset", file=sys.stderr); sys.exit(1)
+if verb == "inspect":
+    name = args[-1]
+    if name == "ci-runner-local" and not exists():
+        print("Error: No such object: " + name, file=sys.stderr); sys.exit(1)
+    print("true false {restarts}" if "RestartCount" in " ".join(args) else "true")
+elif verb == "logs":
+    print({log_text!r})
+elif verb == "top":
+    print("PID ARGS\\n1 /bin/bash multi-runner\\n2 Runner.Listener run\\n{worker}")
+elif verb == "run":
+    joined = " ".join(args)
+    if "--entrypoint" in joined:
+        print("\\n".join({names!r}.split()))
+    elif "REGISTER_ONLY" not in joined:
+        if {run_status}: sys.exit({run_status})
+        put(True)
+elif verb == "rename":
+    if args[1] == "ci-runner-local": put(False)
+    if args[2] == "ci-runner-local": put(True)
+elif verb == "rm" and args[-1] == "ci-runner-local":
+    put(False)
+""")
             (bin_dir / "docker").chmod(0o755)
             env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}",
                    "CI_RUNNER_STATE": str(scratch / "state"), "CI_RUNNER_IDLE_WAIT": "0",
+                   "CI_RUNNER_START_CHECK": "0",
                    "DOCKER_HOST": "unix:///nonexistent/runner-test.sock",
-                   "XDG_CONFIG_HOME": str(scratch / "config")}
+                   "XDG_CONFIG_HOME": str(scratch / "config"), **(extra or {})}
             env.pop("CI_RUNNER_EXTRA_MANIFEST", None)
             result = subprocess.run(["bash", str(LOCAL / "run.sh"), "up"], env=env, text=True,
                                     capture_output=True, timeout=30, check=False)
-            return result, calls.read_text() if calls.exists() else ""
+            return result, calls.read_text().splitlines() if calls.exists() else []
 
-    def test_busy_container_is_not_replaced(self) -> None:
-        result, calls = self.run_up(busy=True)
-        self.assertEqual(result.returncode, 75, result.stderr)
-        self.assertNotIn("rm -f", calls)
+    def test_busy_container_is_left_alone(self) -> None:
+        old_done_new_taken = ("2026-12-14 03:01:22Z: Job old / a (.) completed with result: Succeeded\n"
+                              "2026-12-14 03:01:26Z: Running job: new / b (.)")
+        quick_job = ("2026-12-14 03:01:26Z: Running job: build / b (.)\n"
+                     "2026-12-14 03:01:40Z: Job build / b (.) completed with result: Succeeded")
+        for kwargs in ({"busy": True}, {"just_took": True}, {"log_lines": old_done_new_taken},
+                       {"log_lines": quick_job}):
+            with self.subTest(**kwargs):
+                result, calls = self.run_up(**kwargs)
+                self.assertEqual(result.returncode, 75, result.stderr)
+                self.assertFalse([c for c in calls if c.split()[0] in ("stop", "rename", "rm")])
+                verbs = [c.split()[0] for c in calls]
+                self.assertNotIn("pause", verbs)
+                self.assertEqual(verbs[-1], "unpause")  # the exit trap: never left paused
 
-    def test_idle_container_is_replaced(self) -> None:
-        result, calls = self.run_up(busy=False)
+    def test_a_finished_job_without_a_new_one_is_idle(self) -> None:
+        result, calls = self.run_up(log_lines="2026-12-14 03:02:56Z: Job build / b (.) completed with result: Succeeded")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("rm -f ci-runner-local", calls)
+        self.assertIn("rm ci-runner-local.previous", calls)
+
+    def test_idle_container_is_paused_then_replaced(self) -> None:
+        result, calls = self.run_up()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        verbs = [c.split()[0] for c in calls]
+        self.assertLess(verbs.index("pause"), verbs.index("stop"))
+        self.assertIn("rename ci-runner-local ci-runner-local.previous", calls)
+        self.assertEqual(calls[-1], "rm ci-runner-local.previous")
+
+    def test_failed_start_puts_the_old_container_back(self) -> None:
+        result, calls = self.run_up(run_status=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("previous container is back", result.stderr)
+        self.assertLess(calls.index("start ci-runner-local.previous"),
+                        calls.index("rename ci-runner-local.previous ci-runner-local"))
+
+    def test_unreadable_docker_changes_nothing(self) -> None:
+        result, calls = self.run_up(inspect_error=True)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("cannot read the container state", result.stderr)
+        self.assertFalse([c for c in calls if c.split()[0] in ("stop", "rename", "rm", "pause")])
+
+    def test_restarted_new_container_is_kept_and_the_run_fails(self) -> None:
+        result, calls = self.run_up(restarts=2)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("restarted; kept", result.stderr)
+        self.assertNotIn("rename ci-runner-local.previous ci-runner-local", calls)
+        self.assertNotIn("rm -f ci-runner-local", calls)
 
 
 if __name__ == "__main__":

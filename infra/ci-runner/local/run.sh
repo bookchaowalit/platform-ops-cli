@@ -68,13 +68,16 @@ api_path() {
   [[ $path == */* ]] && echo "repos/$path" || echo "orgs/$path"
 }
 
+# Extra clean-up for an early exit (up sets it while the old container is paused).
+on_exit() { :; }
+
 register() {
   local name saved token
   # Saved registrations are root-owned 0700 inside the volume, so list them from a container.
   saved=$(docker run --rm --entrypoint sh -v "$STATE/config:/c$RO" "$IMAGE" \
     -c 'for f in /c/*/.runner; do [ -f "$f" ] && basename "$(dirname "$f")"; done; true')
   envfile=$(mktemp); chmod 600 "$envfile"
-  trap 'rm -f "$envfile"' EXIT
+  trap 'rm -f "$envfile"; on_exit' EXIT
   for spec in $RUNNERS; do
     name=${spec%%=*}
     grep -qx "$name" <<<"$saved" && continue
@@ -97,13 +100,45 @@ case "$action" in
     # On a remote DOCKER_HOST the bind path must already exist there (Docker creates it root-owned otherwise).
     if [[ -z ${DOCKER_HOST:-} ]]; then mkdir -p "$STATE/config"; fi
     docker build -q -t "$IMAGE" "$here/.." >/dev/null
-    register
+    # The container's state: "true"/"false" when it exists, "" when there is none; stop on any other
+    # error, so a Docker that cannot be read is never taken for "no container".
+    state_of() {
+      local out
+      if out=$(docker inspect --type container -f "$2" "$1" 2>&1); then
+        printf '%s' "$out"
+      elif grep -qi "no such" <<<"$out"; then
+        printf ''
+      else
+        echo "$1: cannot read the container state: ${out:0:200}" >&2
+        exit 1
+      fi
+    }
+    running=$(state_of "$CONTAINER" '{{.State.Running}}')
     # CI_RUNNER_IDLE_WAIT=<seconds>: replace the container only once no job runs in it, waiting up
-    # to that long (local/reconcile.py sets it). Exit 75 if still busy; registrations are kept, so the
-    # next try only replaces. Unset: replace at once, as before.
-    if [[ -n ${CI_RUNNER_IDLE_WAIT:-} ]]; then
+    # to that long (local/reconcile.py sets it). It is paused before the last look, so no runner can
+    # take a job between the look and the stop. A runner logs "Running job" when it takes a job and
+    # starts its worker only after GitHub confirms it, so any job taken in the last 2 minutes also counts
+    # as busy (a short job only delays the swap). Exit 75 if still busy. Registration runs
+    # after this (while paused), so its :Z relabel of the config folder (SELinux) never happens under a
+    # container that keeps running. Unset: replace at once, as before.
+    if [[ -n ${CI_RUNNER_IDLE_WAIT:-} && $running == true ]]; then
       deadline=$((SECONDS + CI_RUNNER_IDLE_WAIT))
-      while docker exec "$CONTAINER" pgrep -f Runner.Worker >/dev/null 2>&1; do
+      # docker top reads the processes from the host, also while paused; a failed read counts as busy.
+      idle() {
+        local p l
+        p=$(docker top "$CONTAINER" -eo pid,args 2>/dev/null) && ! grep -q Runner.Worker <<<"$p" &&
+          l=$(docker logs --since 120s "$CONTAINER" 2>&1) && ! grep -q "Running job" <<<"$l"
+      }
+      # Never leave it paused: unpause on any exit before the stop, and undo a pause a cut-off run left.
+      on_exit() { docker unpause "$CONTAINER" >/dev/null 2>&1 || true; }
+      trap on_exit EXIT
+      docker unpause "$CONTAINER" >/dev/null 2>&1 || true
+      while :; do
+        if idle; then
+          docker pause "$CONTAINER" >/dev/null
+          idle && break
+          docker unpause "$CONTAINER" >/dev/null
+        fi
         if (( SECONDS >= deadline )); then
           echo "$CONTAINER: a job is still running; container not replaced" >&2
           exit 75
@@ -111,7 +146,47 @@ case "$action" in
         sleep 15
       done
     fi
-    docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
+    register
+    # Keep the old container (stopped, renamed) until the new one runs, and put it back if it does not.
+    # Renamed first, then stopped: a run cut off after the rename leaves <container>.previous and no
+    # <container>, which reconcile.py puts back on its next run.
+    previous=""
+    if [[ -n $running ]]; then
+      docker rm -f "$CONTAINER.previous" >/dev/null 2>&1 || true
+      docker rename "$CONTAINER" "$CONTAINER.previous"
+      previous=$CONTAINER.previous
+      on_exit() { docker unpause "$previous" >/dev/null 2>&1 || true; }
+      trap on_exit EXIT
+      docker stop "$previous" >/dev/null
+      on_exit() { :; }
+      trap - EXIT
+    fi
+    restore() {
+      # The new container runs no job (not created, stopped, or between restarts). Stop its restarts and
+      # remove it without force; if it came back up meanwhile, keep it and the stopped old one.
+      if [[ -n $(state_of "$CONTAINER" '{{.State.Running}}') ]]; then
+        docker update --restart no "$CONTAINER" >/dev/null 2>&1 || true
+        for _ in 1 2 3 4 5 6; do
+          [[ $(state_of "$CONTAINER" '{{.State.Running}}') == true ]] || break
+          sleep 5
+        done
+        if ! docker rm "$CONTAINER" >/dev/null 2>&1; then
+          docker update --restart unless-stopped "$CONTAINER" >/dev/null 2>&1 || true
+          echo "$CONTAINER: $1; the new container came back up: kept, the old one stays as ${previous:-none}" >&2
+          exit 1
+        fi
+      fi
+      if [[ -z $previous ]]; then
+        echo "$CONTAINER: $1" >&2
+      # Started before the rename back: if the start fails, <container>.previous stays for reconcile.py.
+      elif docker start "$previous" >/dev/null && docker rename "$previous" "$CONTAINER" &&
+          [[ $(docker inspect --type container -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null) == true ]]; then
+        echo "$CONTAINER: $1; the previous container is back" >&2
+      else
+        echo "$CONTAINER: $1; PUTTING THE PREVIOUS CONTAINER BACK FAILED: no runners run here" >&2
+      fi
+      exit 1
+    }
     # Limits keep a heavy job from starving the desktop; no Docker socket and no home mount, so
     # jobs cannot reach this machine's credentials.
     work=()
@@ -121,8 +196,28 @@ case "$action" in
         work+=(-v "$STATE/temp/${spec%%=*}:/_work/${spec%%=*}/_temp$RW")
       done
     fi
-    docker run -d --name "$CONTAINER" --restart unless-stopped --memory "$MEMORY" --cpus "$CPUS" \
-      "${work[@]}" "${common[@]}" "$IMAGE" >/dev/null
+    if ! out=$(docker run -d --name "$CONTAINER" --restart unless-stopped --memory "$MEMORY" --cpus "$CPUS" \
+        "${work[@]}" "${common[@]}" "$IMAGE" 2>&1); then
+      # Put the old one back only when the new one does not exist or is not running (no jobs to lose).
+      created=$(state_of "$CONTAINER" '{{.State.Running}}')
+      if [[ $created == true ]]; then
+        echo "$CONTAINER: docker run failed but the new container runs; kept: ${out:0:200}" >&2
+        exit 1
+      fi
+      restore "the new container did not start: ${out:0:200}"
+    fi
+    # multi-runner.sh exits when any runner stops, so a stop or restart within this time means a broken
+    # runner. Stopped: no job can be lost, so the old one is put back. Running again after a restart:
+    # its runners may hold jobs, so it stays, the old one is kept stopped, and the run fails.
+    sleep "${CI_RUNNER_START_CHECK:-30}"
+    state=$(state_of "$CONTAINER" '{{.State.Running}} {{.State.Restarting}} {{.RestartCount}}')
+    # Restarting (between two crashes) runs no job either.
+    [[ $state == "true false "* ]] || restore "the new container stopped or keeps restarting"
+    if [[ $state != "true false 0" ]]; then
+      echo "$CONTAINER: the new container restarted; kept, the previous one stays stopped as ${previous:-none}" >&2
+      exit 1
+    fi
+    [[ -z $previous ]] || docker rm "$previous" >/dev/null
     echo "started $CONTAINER with $RUNNER_TOTAL runners"
     ;;
   down) docker stop "$CONTAINER" ;;

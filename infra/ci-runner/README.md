@@ -135,15 +135,45 @@ For repositories that also use the Railway fallback, maintain the corresponding 
 ### Automatic: new repositories get runners on both instances (2026-12-14)
 
 `local/reconcile.py` does the steps above for the two standard instances without anyone acting. It
-looks at every private, non-archived repository of `bookchaowalit` and the `bookchaowalit-*`
-organizations (no other owner), and counts a repository as asking for the runners when a workflow on its
-default branch or on an open pull request's head names the `railway` or `local` label in `runs-on:` or in
-a reusable workflow's `runner:` input. A repository that no entry covers (its own, or its organization's
-org runner) is appended to the private additions file with a name made from the repository name. Then
-each instance whose running container has another set of `RUNNERS` than the manifest gets `run.sh up`
-with the settings read from that container (memory, CPUs, `/_work` tmpfs, state folder, SELinux), so a
-run never changes them. `CI_RUNNER_IDLE_WAIT=1800` makes `run.sh up` replace the container only once no
-job runs in it (up to 30 min, then exit 75 and the next run tries again; new registrations are kept).
+looks at every private, non-archived repository of `bookchaowalit` and of the organizations that already
+have an org runner in the lists (no other owner; a new organization is added by hand, see below), and counts a repository as asking for the runners when a workflow (read as
+YAML) on its default branch, or on the head of an open pull request the owner opened from that repository,
+names the `railway` or `local` label (any case) in a job's `runs-on` or in the `runner` input it passes to a reusable
+workflow. Pull requests by anyone else do not count, and a personal repository shared with anyone
+(a collaborator, a pending invitation, or a deploy key that can write) is skipped. GitHub Apps are
+not checked: the owner installs them account-wide, so they reach every runner repository alike and a
+new repository adds no new writer: jobs in the shared container can read every runner's
+registration, so only repositories that only the owner can push to get one on their own. Every run checks
+the personal-repository entries of the additions file again: one that is no longer private and owner-only
+(shared, public, archived or gone) is named in an `ACTION NEEDED` line, no instance is updated or put back, and every
+run fails until the owner removes it (from the file, or the runner in the repository's settings to cut it off at once). The file is
+never edited for this on its own: a GitHub hiccup must not take runners away. A repository that no entry covers (its own, or its organization's org runner) is appended to the
+private additions file with a name made from the repository name; a name that already has a saved
+registration on either host (also of a retired runner) or looks like an image slot (`slot<N>`) gets a
+number added; while an instance is not running, nothing is added. Then each instance whose running container has another set of `RUNNERS` than the manifest
+gets `run.sh up` with the settings read from that container (memory, CPUs, `/_work` tmpfs, state folder,
+SELinux), so a run never changes them. After an update it waits up to 3 min for GitHub to show every
+repository runner of that instance online; if not, the run fails (so `job_autorepair` hears of it) and
+every later run checks again until they are (`~/.local/state/ci-runner-reconcile-verify.json`). Org
+runners are not part of that check: the `gh` login cannot list them (needs `admin:org`). One run at a
+time (a lock in `~/.local/state`).
+
+`run.sh up` with `CI_RUNNER_IDLE_WAIT=1800` (set by the reconciler) replaces the container only once no
+job runs in it: it pauses the container before the last look, so no runner can take a job between the
+look and the stop. A runner logs "Running job" when it takes a job and starts its worker only after GitHub
+confirms it, so any job taken in the last 2 minutes also counts as busy (a short job only delays the swap). A
+pause is always undone if the script stops early, and a pause left by a cut-off run is undone first (by run.sh, and by reconcile.py before it compares runner lists).
+Registration runs only after that wait, so its `:Z` relabel (SELinux) never happens under a container that
+keeps running. A Docker that cannot be read (not "no such container") stops the run with nothing changed. Up to
+30 min, then exit 75 and the next run tries again; new registrations are kept).
+For every `up`, the old container is stopped and kept as `<container>.previous` until the new one has run
+for `CI_RUNNER_START_CHECK` seconds (default 30) without a restart. If the new one does not start or is
+stopped then (no job can be lost), the old one is put back (and the run says so loudly if even that fails);
+if it restarted once but runs (not restarting), it stays (its runners may hold jobs) and the run fails. The old container is renamed
+before it is stopped (`multi-runner.sh` passes the stop on to every runner, so each ends its GitHub
+session cleanly and takes no new job), so a run cut off after the rename leaves `<container>.previous` and no `<container>`:
+the next reconcile run puts it back (also when the new one was created but never started). An instance stays on the to-verify list from before its update until
+GitHub shows its runners online.
 
 - Dry run (default): `python3 local/reconcile.py`. Apply: `--apply`.
 - It runs on the Mac mini every 30 minutes as launchd job `com.bookchaowalit.ci-runner-reconcile`
