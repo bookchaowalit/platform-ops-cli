@@ -347,6 +347,8 @@ def verify_online(runners: str, inst: dict, tries: int) -> bool:
     """Wait for GitHub to show the instance's repository runners online. A container updated in a run
     that could not confirm this stays on the pending list and is checked again on the next runs."""
     offline: list[str] = []
+    # One deadline over the GitHub calls and the pauses (a slow API cannot stretch the wait).
+    deadline = time.monotonic() + tries * ONLINE_PAUSE + 60
     for attempt in range(tries):
         try:
             offline = check_online(runners, inst)
@@ -355,6 +357,8 @@ def verify_online(runners: str, inst: dict, tries: int) -> bool:
         if not offline:
             return True
         if attempt + 1 < tries:
+            if time.monotonic() + ONLINE_PAUSE > deadline:
+                break
             time.sleep(ONLINE_PAUSE)
     log(f"{inst['container']}: not online: {' '.join(offline)[:300]}")
     return False

@@ -128,6 +128,12 @@ case "$action" in
     # as busy (a short job only delays the swap). Exit 75 if still busy. Registration runs
     # after this (while paused), so its :Z relabel of the config folder (SELinux) never happens under a
     # container that keeps running. Unset: replace at once, as before.
+    # Automatic mode (CI_RUNNER_IDLE_WAIT set) only replaces a running container: one stopped meanwhile
+    # (for example to move the runners to another host) is left alone.
+    if [[ -n ${CI_RUNNER_IDLE_WAIT:-} && $running != true ]]; then
+      echo "$CONTAINER: not running (stopped by someone?); not replaced" >&2
+      exit 1
+    fi
     if [[ -n ${CI_RUNNER_IDLE_WAIT:-} && $running == true ]]; then
       deadline=$((SECONDS + CI_RUNNER_IDLE_WAIT))
       # docker top reads the processes from the host, also while paused; a failed read counts as busy.
