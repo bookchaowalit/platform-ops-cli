@@ -123,7 +123,8 @@ case "$action" in
       -e DISABLE_AUTOMATIC_DEREGISTRATION=true -v "$STATE/config:/runner-config$RW")
     # On a remote DOCKER_HOST the bind path must already exist there (Docker creates it root-owned otherwise).
     if [[ -z ${DOCKER_HOST:-} ]]; then mkdir -p "$STATE/config"; fi
-    docker build -q -t "$IMAGE" "$here/.." >/dev/null
+    # The ID of this build is used from here on: another checkout's build may move the tag meanwhile.
+    IMAGE=$(docker build -q -t "$IMAGE" "$here/..")
     take_lock
     trap drop_lock EXIT
     # The container's state: "true"/"false" when it exists, "" when there is none; stop on any other
@@ -239,6 +240,15 @@ case "$action" in
       on_exit() { :; }
       trap drop_lock EXIT
     fi
+    # The pre-check on the old container's own list; a list that cannot be read does not pass.
+    old_list_passes() {
+      [[ -n ${CI_RUNNER_PRECHECK:-} ]] || return 0
+      local env list
+      env=$(docker inspect --type container -f '{{range .Config.Env}}{{println .}}{{end}}' "$previous") ||
+        return 1
+      list=$(sed -n 's/^RUNNERS=//p' <<<"$env")
+      [[ -n $list ]] && RUNNERS="$list" bash -c "$CI_RUNNER_PRECHECK"
+    }
     restore() {
       # The new container runs no job (not created, stopped, or between restarts). Stop its restarts and
       # remove it without force; if it came back up meanwhile, keep it and the stopped old one.
@@ -261,9 +271,7 @@ case "$action" in
       fi
       if [[ -z $previous ]]; then
         echo "$CONTAINER: $1" >&2
-      elif [[ $running != true ]] || { [[ -n ${CI_RUNNER_PRECHECK:-} ]] && ! RUNNERS="$(docker inspect \
-          --type container -f '{{range .Config.Env}}{{println .}}{{end}}' "$previous" |
-          sed -n 's/^RUNNERS=//p')" bash -c "$CI_RUNNER_PRECHECK"; }; then
+      elif [[ $running != true ]] || ! old_list_passes; then
         # Stopped before this run (perhaps on purpose), or its own list no longer passes the pre-check
         # (a repository was shared and taken off): put back stopped, for the owner to decide.
         docker rename "$previous" "$CONTAINER" &&
