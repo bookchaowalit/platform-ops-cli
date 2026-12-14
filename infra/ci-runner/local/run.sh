@@ -113,7 +113,7 @@ case "$action" in
         exit 1
       fi
     }
-    running=$(state_of "$CONTAINER" '{{.State.Running}}')
+    running=$(state_of "$CONTAINER" '{{.State.Running}}') || exit 1
     # CI_RUNNER_IDLE_WAIT=<seconds>: replace the container only once no job runs in it, waiting up
     # to that long (local/reconcile.py sets it). It is paused before the last look, so no runner can
     # take a job between the look and the stop. A runner logs "Running job" when it takes a job and
@@ -149,7 +149,7 @@ case "$action" in
     register
     # Keep the old container (stopped, renamed) until the new one runs, and put it back if it does not.
     # Renamed first, then stopped: a run cut off after the rename leaves <container>.previous and no
-    # <container>, which reconcile.py puts back on its next run.
+    # <container>, which reconcile.py reports (ACTION NEEDED) and leaves to the owner.
     previous=""
     if [[ -n $running ]]; then
       docker rm -f "$CONTAINER.previous" >/dev/null 2>&1 || true
@@ -164,10 +164,15 @@ case "$action" in
     restore() {
       # The new container runs no job (not created, stopped, or between restarts). Stop its restarts and
       # remove it without force; if it came back up meanwhile, keep it and the stopped old one.
-      if [[ -n $(state_of "$CONTAINER" '{{.State.Running}}') ]]; then
+      # An unreadable state stops here (state_of exits 1): nothing is started next to a container
+      # that may be running.
+      local now
+      now=$(state_of "$CONTAINER" '{{.State.Running}}') || exit 1
+      if [[ -n $now ]]; then
         docker update --restart no "$CONTAINER" >/dev/null 2>&1 || true
         for _ in 1 2 3 4 5 6; do
-          [[ $(state_of "$CONTAINER" '{{.State.Running}}') == true ]] || break
+          now=$(state_of "$CONTAINER" '{{.State.Running}}') || exit 1
+          [[ $now == true ]] || break
           sleep 5
         done
         if ! docker rm "$CONTAINER" >/dev/null 2>&1; then
@@ -178,7 +183,7 @@ case "$action" in
       fi
       if [[ -z $previous ]]; then
         echo "$CONTAINER: $1" >&2
-      # Started before the rename back: if the start fails, <container>.previous stays for reconcile.py.
+      # Started before the rename back: if the start fails, <container>.previous stays (reconcile.py reports it).
       elif docker start "$previous" >/dev/null && docker rename "$previous" "$CONTAINER" &&
           [[ $(docker inspect --type container -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null) == true ]]; then
         echo "$CONTAINER: $1; the previous container is back" >&2
@@ -199,7 +204,7 @@ case "$action" in
     if ! out=$(docker run -d --name "$CONTAINER" --restart unless-stopped --memory "$MEMORY" --cpus "$CPUS" \
         "${work[@]}" "${common[@]}" "$IMAGE" 2>&1); then
       # Put the old one back only when the new one does not exist or is not running (no jobs to lose).
-      created=$(state_of "$CONTAINER" '{{.State.Running}}')
+      created=$(state_of "$CONTAINER" '{{.State.Running}}') || exit 1
       if [[ $created == true ]]; then
         echo "$CONTAINER: docker run failed but the new container runs; kept: ${out:0:200}" >&2
         exit 1
@@ -210,7 +215,7 @@ case "$action" in
     # runner. Stopped: no job can be lost, so the old one is put back. Running again after a restart:
     # its runners may hold jobs, so it stays, the old one is kept stopped, and the run fails.
     sleep "${CI_RUNNER_START_CHECK:-30}"
-    state=$(state_of "$CONTAINER" '{{.State.Running}} {{.State.Restarting}} {{.RestartCount}}')
+    state=$(state_of "$CONTAINER" '{{.State.Running}} {{.State.Restarting}} {{.RestartCount}}') || exit 1
     # Restarting (between two crashes) runs no job either.
     [[ $state == "true false "* ]] || restore "the new container stopped or keeps restarting"
     if [[ $state != "true false 0" ]]; then

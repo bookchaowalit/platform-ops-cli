@@ -110,6 +110,25 @@ class MissingTest(unittest.TestCase):
             self.assertEqual(lines[2], "b=https://github.com/bookchaowalit/b")
 
 
+class LeftoverTest(unittest.TestCase):
+    """A cut-off update is reported, never swapped back by the automatic run."""
+
+    def _found(self, stdout: str, code: int = 0) -> str | None:
+        real = reconcile.subprocess.run
+        reconcile.subprocess.run = lambda *a, **k: subprocess.CompletedProcess(a, code, stdout, "")
+        try:
+            return reconcile.leftover({"container": "c", "host": "h"})
+        finally:
+            reconcile.subprocess.run = real
+
+    def test_reports_previous_paused_and_unreadable(self) -> None:
+        self.assertIn("c.previous", self._found("previous\n"))
+        self.assertIn("docker unpause c", self._found("paused\n"))
+        self.assertIn("cannot be read", self._found("unreadable\n"))
+        self.assertIn("cannot be read", self._found("", code=255))  # ssh failed
+        self.assertIsNone(self._found("none\n"))
+
+
 class RunUpTest(unittest.TestCase):
     """run.sh up: idle wait, pause before the last look, and putting the old container back."""
 

@@ -246,44 +246,24 @@ def no_longer_owner_only() -> list[str]:
     return found
 
 
-def restore_cut_off_swap(inst: dict, apply: bool) -> None:
-    """A run.sh up cut off after renaming the old container leaves <container>.previous and no
-    <container>: put it back (only that case; a container someone stopped is left alone). One cut off
-    while the container was paused for the idle check leaves it paused: unpause it."""
+def leftover(inst: dict) -> str | None:
+    """What a cut-off run.sh up left behind (<container>.previous, or a paused container), or a Docker
+    state that cannot be read. Only reported: whether to keep the new or the previous container is the
+    owner's call, and the instance is left alone until it is cleared."""
     c = inst["container"]
-    # previous: only <c>.previous; stopped-new: <c> exists, not running, and <c>.previous exists
-    # (docker run was cut off). A <c> stopped without a <c>.previous is someone's choice: left alone.
-    check = ("p=; docker inspect --type container " + c + ".previous >/dev/null 2>&1 && p=1; "
-             # Only Docker's own "No such container" counts as missing; any other error changes nothing.
-             "r=$(docker inspect --type container -f '{{.State.Running}}-{{.State.Restarting}}-{{.State.Paused}}' "
-             + c + " 2>&1) || case $r in *'No such container'*) r=none ;; *) echo error; exit 0 ;; esac; "
-             "[ -n \"$p\" ] || { case $r in *-true) echo paused ;; *) echo none ;; esac; exit 0; }; "
-             "case $r in none) echo previous ;; false-*|true-true-*) echo stopped-new ;; *) echo has ;; esac")
-    found = subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"], check], capture_output=True,
-                           text=True, timeout=60).stdout.strip()
-    if found == "paused":
-        log(f"{c} on {inst['host']}: {'unpausing' if apply else 'would unpause'} (left paused by a cut-off update)")
-        if apply:
-            subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"], f"docker unpause {c}"],
-                           capture_output=True, text=True, timeout=60)
-        return
-    if found not in ("previous", "stopped-new"):
-        return
-    log(f"{c} on {inst['host']}: {'putting back' if apply else 'would put back'} {c}.previous "
-        "left by a cut-off update")
-    if apply:
-        # A new container that keeps restarting runs no job: stop its restarts, wait for it to stop, and
-        # remove it without force (a removal fails, and nothing changes, if it came back up meanwhile).
-        drop = (f"docker update --restart no {c} >/dev/null && "
-                f"for i in 1 2 3 4 5 6; do [ \"$(docker inspect --type container -f '{{{{.State.Running}}}}' {c})\" = false ] && break; "
-                f"sleep 5; done; {{ docker rm {c} >/dev/null || "
-                # It came back up: keep it, with its restart policy back.
-                f"{{ docker update --restart unless-stopped {c} >/dev/null; false; }}; }} && ") if found == "stopped-new" else ""
-        subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"],
-                        # Started before the rename back: if the start fails, .previous stays for next time.
-                        f"{drop}{{ docker unpause {c}.previous >/dev/null 2>&1; docker start {c}.previous "
-                        f">/dev/null; }} && docker rename {c}.previous {c}"],
-                       capture_output=True, text=True, timeout=120)
+    check = ("docker inspect --type container " + c + ".previous >/dev/null 2>&1 && echo previous && exit 0; "
+             "r=$(docker inspect --type container -f '{{.State.Paused}}' " + c + " 2>&1) || "
+             "case $r in *'No such container'*) echo none; exit 0 ;; *) echo unreadable; exit 0 ;; esac; "
+             "[ \"$r\" = true ] && echo paused || echo none")
+    result = subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"], check], capture_output=True,
+                            text=True, timeout=60)
+    found = result.stdout.strip() if result.returncode == 0 else "unreadable"
+    return {
+        "previous": f"{c}.previous is left from a cut-off update: keep one (run.sh up again, or "
+                    f"docker rm {c} && docker rename {c}.previous {c} && docker start {c})",
+        "paused": f"{c} is paused (an update was cut off during its idle check): docker unpause {c}",
+        "unreadable": "the Docker state cannot be read",
+    }.get(found)
 
 
 def container_settings(inst: dict) -> dict | None:
@@ -406,9 +386,17 @@ def reconcile(apply: bool) -> int:
             log("no instance is updated while an entry needs action")
             return 1
     runners, slots = load_manifest()
+    settings: dict[str, dict | None] = {}
+    blocked: set[str] = set()
     for inst in INSTANCES:
-        restore_cut_off_swap(inst, apply)
-    settings = {inst["container"]: container_settings(inst) for inst in INSTANCES}
+        problem = leftover(inst)
+        if problem:
+            # Left alone (no swap, no unpause): a run.sh up may still be running by hand.
+            log(f"ACTION NEEDED: {inst['container']} on {inst['host']}: {problem}; skipped until then")
+            blocked.add(inst["container"])
+            settings[inst["container"]] = None
+        else:
+            settings[inst["container"]] = container_settings(inst)
     used: set[str] = set()
     for inst in INSTANCES:
         if settings[inst["container"]]:
@@ -434,7 +422,8 @@ def reconcile(apply: bool) -> int:
     for inst in INSTANCES:
         current_settings = settings[inst["container"]]
         if current_settings is None:
-            log(f"{inst['container']} is not running on {inst['host']}: skipped")
+            if inst["container"] not in blocked:
+                log(f"{inst['container']} is not running on {inst['host']}: skipped")
             status = 1
             continue
         current = current_settings["runners"].split()

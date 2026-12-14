@@ -145,7 +145,7 @@ not checked: the owner installs them account-wide, so they reach every runner re
 new repository adds no new writer: jobs in the shared container can read every runner's
 registration, so only repositories that only the owner can push to get one on their own. Every run checks
 the personal-repository entries of the additions file again: one that is no longer private and owner-only
-(shared, public, archived or gone) is named in an `ACTION NEEDED` line, no instance is updated or put back, and every
+(shared, public, archived or gone) is named in an `ACTION NEEDED` line, no instance is updated, and every
 run fails until the owner removes it (from the file, or the runner in the repository's settings to cut it off at once). The file is
 never edited for this on its own: a GitHub hiccup must not take runners away. A repository that no entry covers (its own, or its organization's org runner) is appended to the
 private additions file with a name made from the repository name; a name that already has a saved
@@ -162,7 +162,7 @@ time (a lock in `~/.local/state`).
 job runs in it: it pauses the container before the last look, so no runner can take a job between the
 look and the stop. A runner logs "Running job" when it takes a job and starts its worker only after GitHub
 confirms it, so any job taken in the last 2 minutes also counts as busy (a short job only delays the swap). A
-pause is always undone if the script stops early, and a pause left by a cut-off run is undone first (by run.sh, and by reconcile.py before it compares runner lists).
+pause is always undone if the script stops early, and a pause left by a cut-off run is undone by the next `run.sh up` (reconcile.py only reports it).
 Registration runs only after that wait, so its `:Z` relabel (SELinux) never happens under a container that
 keeps running. A Docker that cannot be read (not "no such container") stops the run with nothing changed. Up to
 30 min, then exit 75 and the next run tries again; new registrations are kept).
@@ -172,7 +172,9 @@ stopped then (no job can be lost), the old one is put back (and the run says so 
 if it restarted once but runs (not restarting), it stays (its runners may hold jobs) and the run fails. The old container is renamed
 before it is stopped (`multi-runner.sh` passes the stop on to every runner, so each ends its GitHub
 session cleanly and takes no new job), so a run cut off after the rename leaves `<container>.previous` and no `<container>`:
-the next reconcile run puts it back (also when the new one was created but never started). An instance stays on the to-verify list from before its update until
+the next reconcile run names it in an `ACTION NEEDED` line with the commands to keep one, and leaves that
+instance alone until it is cleared (it never swaps containers itself: a stop or a `run.sh up` by hand
+looks the same). A container left paused, or a Docker state it cannot read, is handled the same way. An instance stays on the to-verify list from before its update until
 GitHub shows its runners online.
 
 - Dry run (default): `python3 local/reconcile.py`. Apply: `--apply`.
