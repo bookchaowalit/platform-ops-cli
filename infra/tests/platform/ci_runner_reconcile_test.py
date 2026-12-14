@@ -162,7 +162,7 @@ if verb == "inspect" and {inspect_error}:
 if verb == "inspect":
     name = args[-1]
     if name == "ci-runner-local" and not exists():
-        print("Error: No such object: " + name, file=sys.stderr); sys.exit(1)
+        print("Error: No such container: " + name, file=sys.stderr); sys.exit(1)
     print("true false {restarts}" if "RestartCount" in " ".join(args) else "true")
 elif verb == "logs":
     print({log_text!r})

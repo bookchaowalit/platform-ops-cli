@@ -106,7 +106,7 @@ case "$action" in
       local out
       if out=$(docker inspect --type container -f "$2" "$1" 2>&1); then
         printf '%s' "$out"
-      elif grep -qi "no such" <<<"$out"; then
+      elif grep -q "No such container" <<<"$out"; then
         printf ''
       else
         echo "$1: cannot read the container state: ${out:0:200}" >&2

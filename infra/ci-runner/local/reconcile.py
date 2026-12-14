@@ -32,6 +32,7 @@ import sys
 import time
 import urllib.parse
 from pathlib import Path
+from xml.sax.saxutils import escape
 
 import yaml
 
@@ -260,7 +261,7 @@ def leftover(inst: dict) -> str | None:
     found = result.stdout.strip() if result.returncode == 0 else "unreadable"
     return {
         "previous": f"{c}.previous is left from a cut-off update: keep one (run.sh up again, or "
-                    f"docker rm {c} && docker rename {c}.previous {c} && docker start {c})",
+                    f"docker rm {c} 2>/dev/null; docker rename {c}.previous {c} && docker start {c})",
         "paused": f"{c} is paused (an update was cut off during its idle check): docker unpause {c}",
         "unreadable": "the Docker state cannot be read",
     }.get(found)
@@ -288,8 +289,9 @@ def container_settings(inst: dict) -> dict | None:
     return {
         "runners": runners,
         "state": str(Path(config["Source"]).parent),
-        "memory": f"{host['Memory'] // 2**20}m" if host.get("Memory") else "",
-        "cpus": f"{host['NanoCpus'] / 1e9:g}" if host.get("NanoCpus") else "",
+        # 0 is Docker's "no limit": kept as 0, so run.sh does not fall back to its own defaults.
+        "memory": f"{host['Memory'] // 2**20}m" if host.get("Memory") else "0",
+        "cpus": f"{host['NanoCpus'] / 1e9:g}" if host.get("NanoCpus") else "0",
         "tmpfs": size.group(1) if size else "",
         "selinux": "1" if re.search(r":[^:]*[zZ][^:]*$", bind) else "",
     }
@@ -442,6 +444,12 @@ def reconcile(apply: bool) -> int:
             f" (new: {' '.join(new) or '-'}; removed: {' '.join(gone) or '-'})")
         if not apply:
             continue
+        # Checked again just before each update: a repository shared since the start of the run
+        # gets no runner.
+        flagged = no_longer_owner_only()
+        if flagged:
+            log(f"ACTION NEEDED: no longer private and owner-only: {', '.join(flagged)}; no update")
+            return 1
         # Pending until GitHub shows the runners online: also after a failed or cut-off update.
         pending({inst["container"]: True})
         code = update_instance(inst, current_settings)
@@ -489,6 +497,8 @@ def install_schedule() -> None:
 	<dict>
 		<key>PATH</key>
 		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+		<key>CI_RUNNER_EXTRA_MANIFEST</key>
+		<string>{escape(str(extra_manifest()))}</string>
 	</dict>
 	<key>Label</key>
 	<string>{LAUNCH_LABEL}</string>
