@@ -544,7 +544,9 @@ def reconcile(apply: bool) -> int:
             status = 1
             continue
         current = current_settings["runners"].split()
-        wanted = runners.split() if apply else runners.split() + [f"{n}={u}" for n, u in additions]
+        # A dry run shows the instances as --apply would leave them (taken-off entries out).
+        wanted = runners.split() if apply else [s for s in runners.split() if s not in flagged] + [
+            f"{n}={u}" for n, u in additions]
         # Order does not matter (registrations are kept by name), so only a changed set restarts.
         if set(current) == set(wanted):
             log(f"{inst['container']} on {inst['host']}: up to date ({len(current)} runners)")

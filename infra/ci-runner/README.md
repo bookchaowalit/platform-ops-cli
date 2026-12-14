@@ -149,7 +149,9 @@ the personal-repository entries of the additions file again: one that is no long
 (shared, public, archived or gone), as GitHub confirms it, is commented out of the file
 (`# suspended <date> ...: name=url`; delete that prefix to put it back) and the update that follows takes
 its runner off; the run says so in an `ACTION NEEDED` line and fails, so the owner hears of it. A GitHub
-error stops the run with nothing changed. A repository that no entry covers (its own, or its organization's org runner) is appended to the
+error stops the run with nothing changed. The runner comes off at the next swap, which waits for the
+instance to be idle like any update; to cut it off at once, remove the runner in the repository's
+settings (Actions > Runners). A repository that no entry covers (its own, or its organization's org runner) is appended to the
 private additions file with a name made from the repository name; a name that already has a saved
 registration on either host (also of a retired runner) or looks like an image slot (`slot<N>`) gets a
 number added; while an instance is not running, nothing is added. Then each instance whose running container has another set of `RUNNERS` than the manifest
