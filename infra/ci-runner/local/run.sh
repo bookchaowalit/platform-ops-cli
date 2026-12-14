@@ -176,13 +176,22 @@ case "$action" in
     if [[ -n ${CI_RUNNER_IDLE_WAIT:-} && $running == true ]]; then
       deadline=$((SECONDS + CI_RUNNER_IDLE_WAIT))
       # docker top reads the processes from the host, also while paused; a failed read counts as busy.
+      # 0 idle, 1 busy, 2 Docker could not be read (counted as busy, but reported apart at the end).
+      unreadable=""
       idle() {
         local p l
-        p=$(docker top "$CONTAINER" -eo pid,args 2>/dev/null) && ! grep -q Runner.Worker <<<"$p" &&
-          l=$(docker logs --since 120s "$CONTAINER" 2>&1) && ! grep -q "Running job" <<<"$l"
+        if ! p=$(docker top "$CONTAINER" -eo pid,args 2>/dev/null) ||
+            ! l=$(docker logs --since 120s "$CONTAINER" 2>&1); then
+          unreadable=1
+          return 2
+        fi
+        unreadable=""
+        ! grep -q Runner.Worker <<<"$p" && ! grep -q "Running job" <<<"$l"
       }
       # Never leave it paused: unpause on any exit before the stop, and undo a pause a cut-off run left.
-      on_exit() { docker unpause "$CONTAINER" >/dev/null 2>&1 || true; }
+      # By ID, which a rename does not change (a TERM just after the rename still finds it).
+      cid=$(state_of "$CONTAINER" '{{.Id}}') || exit 1
+      on_exit() { docker unpause "$cid" >/dev/null 2>&1 || true; }
       trap 'on_exit; drop_lock' EXIT
       docker unpause "$CONTAINER" >/dev/null 2>&1 || true
       while :; do
@@ -194,6 +203,10 @@ case "$action" in
           prechecked=""  # a job came in: the next try checks again (it may be much later)
         fi
         if (( SECONDS >= deadline )); then
+          if [[ -n $unreadable ]]; then
+            echo "$CONTAINER: cannot read its processes or logs; container not replaced" >&2
+            exit 1
+          fi
           echo "$CONTAINER: a job is still running; container not replaced" >&2
           exit 75
         fi

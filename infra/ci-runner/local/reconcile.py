@@ -472,6 +472,9 @@ def reconcile(apply: bool) -> int:
         for name, url in additions:
             log(f"{'add' if apply else 'would add'} {name}={url}")
         if apply:
+            # Read again just before writing: an entry added by hand meanwhile is not written twice.
+            runners, _ = load_manifest()
+            additions = missing(asking, runners, used)
             append_additions(additions)
             runners, _ = load_manifest()
     status = 1 if flagged else 0
