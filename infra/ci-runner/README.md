@@ -162,7 +162,10 @@ time (a lock in `~/.local/state`).
 job runs in it: it pauses the container before the last look, so no runner can take a job between the
 look and the stop. A runner logs "Running job" when it takes a job and starts its worker only after GitHub
 confirms it, so any job taken in the last 2 minutes also counts as busy (a short job only delays the swap). A
-pause is always undone if the script stops early, and a pause left by a cut-off run is undone by the next `run.sh up` (reconcile.py only reports it).
+pause is always undone if the script stops early, and a pause left by a cut-off run is undone by the next `run.sh up` (reconcile.py only reports it). Just before
+registering, run.sh runs `CI_RUNNER_PRECHECK` (reconcile.py: the owner-only check again) and stops if it
+fails. Known limit: Docker resumes the container to deliver the stop, and a runner could take a queued
+job in that instant; the job then fails and needs a re-run.
 Registration runs only after that wait, so its `:Z` relabel (SELinux) never happens under a container that
 keeps running. A Docker that cannot be read (not "no such container") stops the run with nothing changed. Up to
 30 min, then exit 75 and the next run tries again; new registrations are kept).

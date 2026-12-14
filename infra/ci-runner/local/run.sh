@@ -114,6 +114,13 @@ case "$action" in
       fi
     }
     running=$(state_of "$CONTAINER" '{{.State.Running}}') || exit 1
+    # A <container>.previous left by a cut-off run is the owner's to settle first (keep the old one or
+    # the new one): starting another container next to it could run the same registrations twice.
+    leftover=$(state_of "$CONTAINER.previous" '{{.State.Running}}') || exit 1
+    if [[ -n $leftover ]]; then
+      echo "$CONTAINER.previous exists (a cut-off update): remove it or rename it back first" >&2
+      exit 1
+    fi
     # CI_RUNNER_IDLE_WAIT=<seconds>: replace the container only once no job runs in it, waiting up
     # to that long (local/reconcile.py sets it). It is paused before the last look, so no runner can
     # take a job between the look and the stop. A runner logs "Running job" when it takes a job and
@@ -145,6 +152,12 @@ case "$action" in
         fi
         sleep 15
       done
+    fi
+    # CI_RUNNER_PRECHECK: a command run now, after the wait and before registering; non-zero stops here
+    # (reconcile.py checks again that every repository is still owner-only).
+    if [[ -n ${CI_RUNNER_PRECHECK:-} ]] && ! bash -c "$CI_RUNNER_PRECHECK"; then
+      echo "$CONTAINER: the pre-check failed; container not replaced" >&2
+      exit 1
     fi
     register
     # Keep the old container (stopped, renamed) until the new one runs, and put it back if it does not.

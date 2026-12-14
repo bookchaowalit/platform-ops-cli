@@ -26,6 +26,7 @@ import fcntl
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -260,8 +261,9 @@ def leftover(inst: dict) -> str | None:
                             text=True, timeout=60)
     found = result.stdout.strip() if result.returncode == 0 else "unreadable"
     return {
-        "previous": f"{c}.previous is left from a cut-off update: keep one (run.sh up again, or "
-                    f"docker rm {c} 2>/dev/null; docker rename {c}.previous {c} && docker start {c})",
+        "previous": f"{c}.previous is left from a cut-off update: keep the old one (docker rm {c} "
+                    f"2>/dev/null; docker rename {c}.previous {c} && docker start {c}) or the new one "
+                    f"(docker rm {c}.previous)",
         "paused": f"{c} is paused (an update was cut off during its idle check): docker unpause {c}",
         "unreadable": "the Docker state cannot be read",
     }.get(found)
@@ -319,6 +321,8 @@ def update_instance(inst: dict, settings: dict) -> int:
         env.pop(var, None)
     if inst["instance"]:
         env["CI_RUNNER_INSTANCE"] = inst["instance"]
+    # Run by run.sh after the idle wait, just before registering: the owner-only check again.
+    env["CI_RUNNER_PRECHECK"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} --check-owner-only"
     for key, var in (("memory", "CI_RUNNER_MEMORY"), ("cpus", "CI_RUNNER_CPUS"),
                      ("tmpfs", "CI_RUNNER_WORK_TMPFS"), ("selinux", "CI_RUNNER_SELINUX")):
         env.pop(var, None)
@@ -524,6 +528,11 @@ def install_schedule() -> None:
 </plist>
 """
     target = Path.home() / f"Library/LaunchAgents/{LAUNCH_LABEL}.plist"
+    # The job is given this file by path, so it must exist (an empty one adds nothing).
+    extra = extra_manifest()
+    if not extra.exists():
+        extra.parent.mkdir(parents=True, exist_ok=True)
+        extra.touch(mode=0o600)
     target.write_text(plist)
     uid = os.getuid()
     subprocess.run(["launchctl", "bootout", f"gui/{uid}/{LAUNCH_LABEL}"], capture_output=True)
@@ -535,7 +544,14 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--apply", action="store_true", help="add missing runners and update instances")
     parser.add_argument("--install-schedule", action="store_true", help="install the macOS launchd job")
+    parser.add_argument("--check-owner-only", action="store_true",
+                        help="exit 1 if a personal entry of the additions file is no longer owner-only")
     args = parser.parse_args()
+    if args.check_owner_only:
+        flagged = no_longer_owner_only()
+        if flagged:
+            log(f"no longer private and owner-only: {', '.join(flagged)}")
+        return 1 if flagged else 0
     if args.install_schedule:
         install_schedule()
         return 0
