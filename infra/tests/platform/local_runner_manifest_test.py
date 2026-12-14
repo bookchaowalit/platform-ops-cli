@@ -131,8 +131,9 @@ class LocalRunnerManifestTest(unittest.TestCase):
             with self.subTest(script=script):
                 result = self.run_script(script, "down")
                 self.assertEqual(result.returncode, 97, result.stderr)
+        # run.sh calls docker more than once (the up/down lock, then stop); each tool in order.
         self.assertEqual(
-            [Path(line).name for line in self.contact.read_text().splitlines()],
+            list(dict.fromkeys(Path(line).name for line in self.contact.read_text().splitlines())),
             ["docker", "ssh"],
         )
 

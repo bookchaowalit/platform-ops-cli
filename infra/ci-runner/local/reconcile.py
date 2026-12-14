@@ -473,9 +473,15 @@ def reconcile(apply: bool) -> int:
             log(f"{'add' if apply else 'would add'} {name}={url}")
         if apply:
             # Read again just before writing: an entry added by hand meanwhile is not written twice.
-            runners, _ = load_manifest()
+            runners, slots = load_manifest()
             additions = missing(asking, runners, used)
-            append_additions(additions)
+            if len(runners.split()) + len(additions) > slots:
+                log(f"ACTION NEEDED: no room in the image's {slots} slots; not added: "
+                    f"{' '.join(n for n, _ in additions)}")
+                additions = []
+                flagged = flagged or ["slots"]
+            if additions:
+                append_additions(additions)
             runners, _ = load_manifest()
     status = 1 if flagged else 0
     for inst in INSTANCES:
@@ -517,7 +523,9 @@ def reconcile(apply: bool) -> int:
             log(f"{inst['container']}: update failed ({code}); see the lines above")
             status = 1
             continue
-        if verify_online(" ".join(wanted), inst, ONLINE_TRIES):
+        # What the new container really runs (the list may have changed since `wanted` was read).
+        started = container_settings(inst)
+        if verify_online(started["runners"] if started else " ".join(wanted), inst, ONLINE_TRIES):
             pending({inst["container"]: False})
             log(f"{inst['container']}: updated, every repository runner online")
         else:

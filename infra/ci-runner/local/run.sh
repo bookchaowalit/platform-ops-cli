@@ -82,6 +82,12 @@ take_lock() {
   # The image of the container itself when there is one (its tag may be gone), else the tag.
   image=$(docker inspect --type container -f '{{.Image}}' "$CONTAINER" 2>/dev/null) || image=$IMAGE
   if ! out=$(docker create --name "$LOCK" --label ci-runner-lock=1 "$image" true 2>&1); then
+    # `down` (soft) still stops when the lock cannot be made for another reason (no image, say):
+    # stopping must always work. Only a lock someone holds stops it.
+    if [[ ${1:-} == soft && $out != *"already in use"* ]]; then
+      echo "$CONTAINER: no lock (${out:0:120}); stopping anyway" >&2
+      return 0
+    fi
     echo "$CONTAINER: another up or down holds $LOCK (if none runs, docker rm $LOCK): ${out:0:200}" >&2
     exit 1
   fi
@@ -302,7 +308,7 @@ case "$action" in
     echo "started $CONTAINER with $RUNNER_TOTAL runners"
     ;;
   down)
-    take_lock
+    take_lock soft
     trap drop_lock EXIT
     docker stop "$CONTAINER"
     ;;
