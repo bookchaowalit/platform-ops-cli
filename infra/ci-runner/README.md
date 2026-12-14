@@ -167,7 +167,9 @@ registering, run.sh runs `CI_RUNNER_PRECHECK` (reconcile.py: the owner-only chec
 fails. Known limit: Docker resumes the container to deliver the stop, and a runner could take a queued
 job in that instant; the job then fails and needs a re-run. The first update after this change stops a
 container whose `multi-runner.sh` does not yet pass the stop on, so Docker waits its 10 s before killing
-it and that window is longer, once. In automatic mode `up` replaces only a running container: one
+it and that window is longer, once. `up` and `down` hold a lock while they run (a container named `<container>.lock`; creating a name
+is atomic in Docker, so it works from any machine); one left by a cut-off run is named in the error:
+`docker rm <container>.lock`. In automatic mode `up` replaces only a running container: one
 stopped meanwhile (to move the runners elsewhere) is left alone.
 Registration runs only after that wait, so its `:Z` relabel (SELinux) never happens under a container that
 keeps running. A Docker that cannot be read (not "no such container") stops the run with nothing changed. Up to

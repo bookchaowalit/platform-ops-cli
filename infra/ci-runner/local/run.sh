@@ -70,6 +70,20 @@ api_path() {
 
 # Extra clean-up for an early exit (up sets it while the old container is paused).
 on_exit() { :; }
+# One `up` or `down` at a time per instance, from any machine: a container named <container>.lock is the
+# lock (creating a name is atomic in Docker). Released on exit; one left by a cut-off run is named in
+# the error and removed by hand (docker rm <container>.lock).
+LOCK=$CONTAINER.lock
+lock_held=""
+take_lock() {
+  local out
+  if ! out=$(docker create --name "$LOCK" --label ci-runner-lock=1 "$IMAGE" true 2>&1); then
+    echo "$CONTAINER: another up or down holds $LOCK (if none runs, docker rm $LOCK): ${out:0:200}" >&2
+    exit 1
+  fi
+  lock_held=1
+}
+drop_lock() { [[ -z $lock_held ]] || docker rm "$LOCK" >/dev/null 2>&1 || true; }
 
 register() {
   local name saved token
@@ -77,7 +91,7 @@ register() {
   saved=$(docker run --rm --entrypoint sh -v "$STATE/config:/c$RO" "$IMAGE" \
     -c 'for f in /c/*/.runner; do [ -f "$f" ] && basename "$(dirname "$f")"; done; true')
   envfile=$(mktemp); chmod 600 "$envfile"
-  trap 'rm -f "$envfile"; on_exit' EXIT
+  trap 'rm -f "$envfile"; on_exit; drop_lock' EXIT
   for spec in $RUNNERS; do
     name=${spec%%=*}
     grep -qx "$name" <<<"$saved" && continue
@@ -100,6 +114,8 @@ case "$action" in
     # On a remote DOCKER_HOST the bind path must already exist there (Docker creates it root-owned otherwise).
     if [[ -z ${DOCKER_HOST:-} ]]; then mkdir -p "$STATE/config"; fi
     docker build -q -t "$IMAGE" "$here/.." >/dev/null
+    take_lock
+    trap drop_lock EXIT
     # The container's state: "true"/"false" when it exists, "" when there is none; stop on any other
     # error, so a Docker that cannot be read is never taken for "no container".
     state_of() {
@@ -114,6 +130,18 @@ case "$action" in
       fi
     }
     running=$(state_of "$CONTAINER" '{{.State.Running}}') || exit 1
+    # CI_RUNNER_PRECHECK: a command run once, after the idle wait and before the container is paused
+    # for the swap (so a slow check never holds the runners); non-zero stops here. reconcile.py checks
+    # again that every repository is still owner-only. It is given the exact list as RUNNERS.
+    prechecked=""
+    precheck() {
+      [[ -z $prechecked && -n ${CI_RUNNER_PRECHECK:-} ]] || return 0
+      if ! RUNNERS="$RUNNERS" bash -c "$CI_RUNNER_PRECHECK"; then
+        echo "$CONTAINER: the pre-check failed; container not replaced" >&2
+        exit 1
+      fi
+      prechecked=1
+    }
     # A <container>.previous left by a cut-off run is the owner's to settle first (keep the old one or
     # the new one): starting another container next to it could run the same registrations twice.
     leftover=$(state_of "$CONTAINER.previous" '{{.State.Running}}') || exit 1
@@ -144,10 +172,11 @@ case "$action" in
       }
       # Never leave it paused: unpause on any exit before the stop, and undo a pause a cut-off run left.
       on_exit() { docker unpause "$CONTAINER" >/dev/null 2>&1 || true; }
-      trap on_exit EXIT
+      trap 'on_exit; drop_lock' EXIT
       docker unpause "$CONTAINER" >/dev/null 2>&1 || true
       while :; do
         if idle; then
+          precheck
           docker pause "$CONTAINER" >/dev/null
           idle && break
           docker unpause "$CONTAINER" >/dev/null
@@ -159,13 +188,7 @@ case "$action" in
         sleep 15
       done
     fi
-    # CI_RUNNER_PRECHECK: a command run now, after the wait and before registering; non-zero stops here
-    # (reconcile.py checks again that every repository is still owner-only).
-    # It is given the exact list about to be registered as RUNNERS.
-    if [[ -n ${CI_RUNNER_PRECHECK:-} ]] && ! RUNNERS="$RUNNERS" bash -c "$CI_RUNNER_PRECHECK"; then
-      echo "$CONTAINER: the pre-check failed; container not replaced" >&2
-      exit 1
-    fi
+    precheck
     register
     # Keep the old container (stopped, renamed) until the new one runs, and put it back if it does not.
     # Renamed first, then stopped: a run cut off after the rename leaves <container>.previous and no
@@ -180,10 +203,10 @@ case "$action" in
       fi
       previous=$CONTAINER.previous
       on_exit() { docker unpause "$previous" >/dev/null 2>&1 || true; }
-      trap on_exit EXIT
+      trap 'on_exit; drop_lock' EXIT
       docker stop "$previous" >/dev/null
       on_exit() { :; }
-      trap - EXIT
+      trap drop_lock EXIT
     fi
     restore() {
       # The new container runs no job (not created, stopped, or between restarts). Stop its restarts and
@@ -249,7 +272,11 @@ case "$action" in
     [[ -z $previous ]] || docker rm "$previous" >/dev/null
     echo "started $CONTAINER with $RUNNER_TOTAL runners"
     ;;
-  down) docker stop "$CONTAINER" ;;
+  down)
+    take_lock
+    trap drop_lock EXIT
+    docker stop "$CONTAINER"
+    ;;
   status)
     docker ps -a --filter "name=^$CONTAINER\$" --format '{{.Names}} {{.Status}}'
     for spec in $RUNNERS; do

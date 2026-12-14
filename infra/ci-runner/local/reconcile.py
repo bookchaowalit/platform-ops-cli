@@ -61,9 +61,9 @@ def log(message: str) -> None:
     print(f"{dt.datetime.now().strftime('%Y-%m-%d %H:%M:%S')} {message}", flush=True)
 
 
-def gh_json(path: str) -> object:
+def gh_json(path: str, timeout: float = 60) -> object:
     """GET a GitHub API path with the local gh login; None on 404."""
-    result = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=60)
+    result = subprocess.run(["gh", "api", path], capture_output=True, text=True, timeout=max(1, timeout))
     if result.returncode != 0:
         if "HTTP 404" in result.stderr:
             return None
@@ -351,8 +351,8 @@ def verify_online(runners: str, inst: dict, tries: int) -> bool:
     deadline = time.monotonic() + tries * ONLINE_PAUSE + 60
     for attempt in range(tries):
         try:
-            offline = check_online(runners, inst)
-        except RuntimeError as error:
+            offline = check_online(runners, inst, deadline)
+        except (RuntimeError, subprocess.TimeoutExpired) as error:
             offline = [str(error)]
         if not offline:
             return True
@@ -376,7 +376,7 @@ def pending(update: dict | None = None) -> dict:
     return data
 
 
-def check_online(runners: str, inst: dict) -> list[str]:
+def check_online(runners: str, inst: dict, deadline: float | None = None) -> list[str]:
     """Runners of this instance that GitHub does not show online. Org runners are left out: the gh
     login cannot list them (admin:org), and they share the container with the repository runners."""
     prefix = f"local{inst['instance']}-"
@@ -386,7 +386,10 @@ def check_online(runners: str, inst: dict) -> list[str]:
         path = url.removeprefix("https://github.com/")
         if "/" not in path:
             continue
-        data = gh_json(f"repos/{path}/actions/runners?per_page=100") or {}
+        left = 60 if deadline is None else min(60, deadline - time.monotonic())
+        if left <= 0:
+            raise RuntimeError("online check: out of time")
+        data = gh_json(f"repos/{path}/actions/runners?per_page=100", left) or {}
         if not any(r["name"] == prefix + name and r["status"] == "online" for r in data.get("runners", [])):
             offline.append(prefix + name)
     return offline

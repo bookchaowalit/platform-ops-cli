@@ -133,7 +133,7 @@ class RunUpTest(unittest.TestCase):
     """run.sh up: idle wait, pause before the last look, and putting the old container back."""
 
     def run_up(self, busy: bool = False, run_status: int = 0, restarts: int = 0, just_took: bool = False, log_lines: str = "", inspect_error: bool = False,
-               extra: dict | None = None, previous: bool = False) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+               extra: dict | None = None, previous: bool = False, locked: bool = False) -> tuple[subprocess.CompletedProcess[str], list[str]]:
         with tempfile.TemporaryDirectory() as tmp:
             scratch = Path(tmp)
             calls = scratch / "calls"
@@ -161,6 +161,8 @@ def put_prev(flag):
 if not os.path.exists(mark + ".init"):
     open(mark + ".init", "w").close(); put(True); put_prev({previous})
 verb = args[0]
+if verb == "create" and {locked}:
+    print("Conflict. The container name is already in use", file=sys.stderr); sys.exit(1)
 if verb == "inspect" and {inspect_error}:
     print("error during connect: ssh: connection reset", file=sys.stderr); sys.exit(1)
 if verb == "inspect":
@@ -199,7 +201,22 @@ elif verb == "rm" and args[-1] == "ci-runner-local.previous":
             env.pop("CI_RUNNER_EXTRA_MANIFEST", None)
             result = subprocess.run(["bash", str(LOCAL / "run.sh"), "up"], env=env, text=True,
                                     capture_output=True, timeout=30, check=False)
-            return result, calls.read_text().splitlines() if calls.exists() else []
+            lines = calls.read_text().splitlines() if calls.exists() else []
+            # The lock is checked on its own (test_lock_*); the other tests look at the rest.
+            self.lock_calls = [c for c in lines if ".lock" in c]
+            return result, [c for c in lines if ".lock" not in c]
+
+    def test_lock_is_taken_and_released(self) -> None:
+        result, _ = self.run_up()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([c.split()[0] for c in self.lock_calls], ["create", "rm"])
+
+    def test_lock_held_elsewhere_stops_up(self) -> None:
+        result, calls = self.run_up(locked=True)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("holds ci-runner-local.lock", result.stderr)
+        self.assertFalse([c for c in calls if c.split()[0] in ("pause", "rename", "stop", "rm", "run")])
+        self.assertEqual([c.split()[0] for c in self.lock_calls], ["create"])  # not removed: not ours
 
     def test_a_left_previous_stops_before_anything_changes(self) -> None:
         result, calls = self.run_up(previous=True)
@@ -211,8 +228,7 @@ elif verb == "rm" and args[-1] == "ci-runner-local.previous":
         result, calls = self.run_up(extra={"CI_RUNNER_PRECHECK": "exit 1"})
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn("pre-check failed", result.stderr)
-        self.assertFalse([c for c in calls if c.split()[0] in ("rename", "stop") or "REGISTER_ONLY" in c])
-        self.assertEqual(calls[-1].split()[0], "unpause")
+        self.assertFalse([c for c in calls if c.split()[0] in ("pause", "rename", "stop") or "REGISTER_ONLY" in c])
 
     def test_busy_container_is_left_alone(self) -> None:
         old_done_new_taken = ("2026-12-14 03:01:22Z: Job old / a (.) completed with result: Succeeded\n"
