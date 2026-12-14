@@ -249,23 +249,63 @@ def _specs(path: Path) -> list[str]:
             for spec in line.split()]
 
 
+def not_owner_only(specs: list[str]) -> list[str]:
+    """The entries among specs for a personal repository that GitHub confirms is no longer private and
+    owner-only, or gone. A GitHub error raises (the run stops, nothing is changed)."""
+    found = []
+    for spec in specs:
+        _, _, url = spec.partition("=")
+        repo = url.removeprefix("https://github.com/")
+        if "/" in repo and repo.split("/")[0].lower() == OWNER and owner_only(repo) is not True:
+            found.append(spec)
+    return found
+
+
 def no_longer_owner_only(runners: str | None = None) -> list[str]:
-    """Entries for a personal repository that is no longer private and owner-only, or is gone: those of
-    the additions file, or (given a RUNNERS list, as run.sh passes it just before registering) every
-    entry of that list not in the shipped runners.txt. Entries are added only while owner-only; this
-    only reports them (every run fails until the owner removes them), it never edits the file."""
+    """Labels of the entries no longer owner-only: those of the additions file, or (given a RUNNERS
+    list, as run.sh passes it just before registering) every entry of that list not in runners.txt."""
     if runners is None:
         specs = _specs(extra_manifest())
     else:
         shipped = set(_specs(HERE / "runners.txt"))
         specs = [spec for spec in runners.split() if spec not in shipped]
-    found = []
-    for spec in specs:
-        name, _, url = spec.partition("=")
-        repo = url.removeprefix("https://github.com/")
-        if "/" in repo and repo.split("/")[0].lower() == OWNER and owner_only(repo) is not True:
-            found.append(f"{name} ({repo})")
-    return found
+    return [f"{s.split('=', 1)[0]} ({s.split('=', 1)[1].removeprefix('https://github.com/')})"
+            for s in not_owner_only(specs)]
+
+
+def suspend(specs: list[str]) -> None:
+    """Comment the entries out of the additions file (reversible: delete the comment prefix to put one
+    back), so the next update takes their runners off. Written atomically, owner-only."""
+    path = extra_manifest()
+    stamp = dt.date.today().isoformat()
+    out = []
+    for line in path.read_text().splitlines():
+        if re.match(r"^\s*(#|$)", line):
+            out.append(line)
+            continue
+        kept = [spec for spec in line.split() if spec not in specs]
+        out += [f"# suspended {stamp} (no longer private and owner-only): {spec}"
+                for spec in line.split() if spec in specs]
+        if kept:
+            out.append(" ".join(kept))
+    tmp = path.with_name(path.name + ".tmp")
+    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as handle:
+        handle.write("\n".join(out) + "\n")
+    os.replace(tmp, path)
+
+
+def take_off_shared(apply: bool) -> list[str]:
+    """Entries of the additions file no longer owner-only: taken off (apply) or named (dry run)."""
+    bad = not_owner_only(_specs(extra_manifest()))
+    if bad:
+        names = ", ".join(s.split("=", 1)[0] for s in bad)
+        if apply:
+            suspend(bad)
+            log(f"ACTION NEEDED: no longer private and owner-only, runners taken off: {names} (commented "
+                f"out in {extra_manifest()}; delete the '# suspended ...: ' prefix to put one back)")
+        else:
+            log(f"would take off (no longer private and owner-only): {names}")
+    return bad
 
 
 def leftover(inst: dict) -> str | None:
@@ -385,7 +425,7 @@ def update_instance(inst: dict, settings: dict) -> int:
         env.pop(var, None)
         if settings[key]:
             env[var] = settings[key]
-    result = run_sh(inst, env, "up", IDLE_WAIT + 3600)
+    result = run_sh(inst, env, "up", IDLE_WAIT + 1200)
     for line in (result.stdout + result.stderr).splitlines()[-5:]:
         log(f"  {inst['container']}: {line}")
     return result.returncode
@@ -447,14 +487,8 @@ def reconcile(apply: bool) -> int:
     if shutil.which("bash") is None or subprocess.run(
             ["bash", "-c", "((BASH_VERSINFO[0] >= 4))"]).returncode != 0:
         raise RuntimeError("needs bash 4 or newer first on PATH (macOS: brew install bash)")
-    flagged = no_longer_owner_only()
-    if flagged:
-        log("ACTION NEEDED: no longer private and owner-only (shared, public, archived or gone); remove from "
-            f"{extra_manifest()} or the repository's runner settings: {', '.join(flagged)}")
-        if apply:
-            # Nothing is started or put back while an entry needs action (a .previous may hold it).
-            log("no instance is updated while an entry needs action")
-            return 1
+    # Only when GitHub confirms it (an error stops the run with nothing changed).
+    flagged = take_off_shared(apply)
     runners, slots = load_manifest()
     settings: dict[str, dict | None] = {}
     blocked: set[str] = set()
@@ -526,11 +560,14 @@ def reconcile(apply: bool) -> int:
         if not apply:
             continue
         # Checked again just before each update: a repository shared since the start of the run
-        # gets no runner.
-        flagged = no_longer_owner_only()
-        if flagged:
-            log(f"ACTION NEEDED: no longer private and owner-only: {', '.join(flagged)}; no update")
-            return 1
+        # is taken off before this update.
+        if take_off_shared(apply):
+            status = 1
+            runners, _ = load_manifest()
+            wanted = runners.split()
+            if set(current) == set(wanted):
+                log(f"{inst['container']} on {inst['host']}: up to date ({len(current)} runners)")
+                continue
         # Pending until GitHub shows the runners online: also after a failed or cut-off update.
         pending({inst["container"]: True})
         code = update_instance(inst, current_settings)

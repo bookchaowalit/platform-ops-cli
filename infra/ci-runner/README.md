@@ -146,9 +146,10 @@ not checked: the owner installs them account-wide, so they reach every runner re
 new repository adds no new writer: jobs in the shared container can read every runner's
 registration, so only repositories that only the owner can push to get one on their own. Every run checks
 the personal-repository entries of the additions file again: one that is no longer private and owner-only
-(shared, public, archived or gone) is named in an `ACTION NEEDED` line, no instance is updated, and every
-run fails until the owner removes it (from the file, or the runner in the repository's settings to cut it off at once). The file is
-never edited for this on its own: a GitHub hiccup must not take runners away. A repository that no entry covers (its own, or its organization's org runner) is appended to the
+(shared, public, archived or gone), as GitHub confirms it, is commented out of the file
+(`# suspended <date> ...: name=url`; delete that prefix to put it back) and the update that follows takes
+its runner off; the run says so in an `ACTION NEEDED` line and fails, so the owner hears of it. A GitHub
+error stops the run with nothing changed. A repository that no entry covers (its own, or its organization's org runner) is appended to the
 private additions file with a name made from the repository name; a name that already has a saved
 registration on either host (also of a retired runner) or looks like an image slot (`slot<N>`) gets a
 number added; while an instance is not running, nothing is added. Then each instance whose running container has another set of `RUNNERS` than the manifest

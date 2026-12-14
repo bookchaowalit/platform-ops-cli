@@ -78,7 +78,7 @@ class MissingTest(unittest.TestCase):
         for name, _ in added:
             self.assertRegex(name, reconcile.SPEC_NAME)
 
-    def test_entries_no_longer_owner_only_are_reported_not_edited(self) -> None:
+    def test_entries_no_longer_owner_only_are_found_then_commented_out(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "runners.txt"
             path.write_text("# note\nmine=https://github.com/bookchaowalit/mine "
@@ -90,10 +90,14 @@ class MissingTest(unittest.TestCase):
             try:
                 self.assertEqual(reconcile.no_longer_owner_only(),
                                  ["shared (BookChaowalit/shared)", "gone (bookchaowalit/gone)"])
+                self.assertNotIn("# suspended", path.read_text())  # finding them changes nothing
+                self.assertEqual(len(reconcile.take_off_shared(True)), 2)
+                self.assertEqual(reconcile._specs(path), ["mine=https://github.com/bookchaowalit/mine"])
+                self.assertEqual(path.read_text().count("# suspended "), 2)
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             finally:
                 reconcile.owner_only = original
                 del os.environ["CI_RUNNER_EXTRA_MANIFEST"]
-            self.assertNotIn("# suspended", path.read_text())
 
     def test_append_starts_a_new_line(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
