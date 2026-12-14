@@ -229,22 +229,30 @@ def append_additions(additions: list[tuple[str, str]]) -> None:
     path.chmod(0o600)
 
 
-def no_longer_owner_only() -> list[str]:
-    """Entries of the additions file (parsed like runner-manifest.sh) for a personal repository that is no
-    longer private and owner-only, or is gone. Entries are added only while owner-only; this only reports
-    them (every run fails until the owner removes them), it never edits the file on its own."""
-    path = extra_manifest()
+def _specs(path: Path) -> list[str]:
+    """name=url entries of a manifest file (parsed like runner-manifest.sh)."""
     if not path.exists():
         return []
+    return [spec for line in path.read_text().splitlines() if not re.match(r"^\s*(#|$)", line)
+            for spec in line.split()]
+
+
+def no_longer_owner_only(runners: str | None = None) -> list[str]:
+    """Entries for a personal repository that is no longer private and owner-only, or is gone: those of
+    the additions file, or (given a RUNNERS list, as run.sh passes it just before registering) every
+    entry of that list not in the shipped runners.txt. Entries are added only while owner-only; this
+    only reports them (every run fails until the owner removes them), it never edits the file."""
+    if runners is None:
+        specs = _specs(extra_manifest())
+    else:
+        shipped = set(_specs(HERE / "runners.txt"))
+        specs = [spec for spec in runners.split() if spec not in shipped]
     found = []
-    for line in path.read_text().splitlines():
-        if re.match(r"^\s*(#|$)", line):
-            continue
-        for spec in line.split():
-            name, _, url = spec.partition("=")
-            repo = url.removeprefix("https://github.com/")
-            if "/" in repo and repo.split("/")[0].lower() == OWNER and owner_only(repo) is not True:
-                found.append(f"{name} ({repo})")
+    for spec in specs:
+        name, _, url = spec.partition("=")
+        repo = url.removeprefix("https://github.com/")
+        if "/" in repo and repo.split("/")[0].lower() == OWNER and owner_only(repo) is not True:
+            found.append(f"{name} ({repo})")
     return found
 
 
@@ -271,14 +279,15 @@ def leftover(inst: dict) -> str | None:
 
 def container_settings(inst: dict) -> dict | None:
     """The running container's RUNNERS and resource settings; None if it is not running there."""
-    fmt = "{{json .State.Running}}\t{{json .Config.Env}}\t{{json .HostConfig}}\t{{json .Mounts}}"
+    fmt = "{{json .State.Running}}\t{{json .State.Restarting}}\t{{json .Config.Env}}\t{{json .HostConfig}}\t{{json .Mounts}}"
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"], "docker", "inspect",
                              "--type", "container", "--format", f"'{fmt}'", inst["container"]],
                             capture_output=True, text=True, timeout=60)
     if result.returncode != 0:
         return None
-    running, env, host, mounts = (json.loads(part) for part in result.stdout.strip().split("\t"))
-    if not running:
+    running, restarting, env, host, mounts = (json.loads(part) for part in result.stdout.strip().split("\t"))
+    # A container between restarts runs no job: counted as not running (the run fails and says so).
+    if not running or restarting:
         return None
     # Only RUNNERS is read from the environment; nothing else from it is kept or printed.
     runners = next((e.split("=", 1)[1] for e in env if e.startswith("RUNNERS=")), "")
@@ -417,8 +426,12 @@ def reconcile(apply: bool) -> int:
     if additions:
         total = len(runners.split()) + len(additions)
         if total > slots:
-            raise RuntimeError(f"{total} runners would exceed the image's {slots} slots (raise "
-                               "ARG RUNNER_SLOTS in the Dockerfile)")
+            # Only the new entries wait; the instances still follow the current list.
+            log(f"ACTION NEEDED: {total} runners would exceed the image's {slots} slots (raise ARG "
+                f"RUNNER_SLOTS in the Dockerfile); not added: {' '.join(n for n, _ in additions)}")
+            additions = []
+            flagged = flagged or ["slots"]
+    if additions:
         for name, url in additions:
             log(f"{'add' if apply else 'would add'} {name}={url}")
         if apply:
@@ -548,7 +561,7 @@ def main() -> int:
                         help="exit 1 if a personal entry of the additions file is no longer owner-only")
     args = parser.parse_args()
     if args.check_owner_only:
-        flagged = no_longer_owner_only()
+        flagged = no_longer_owner_only(os.environ.get("RUNNERS"))
         if flagged:
             log(f"no longer private and owner-only: {', '.join(flagged)}")
         return 1 if flagged else 0

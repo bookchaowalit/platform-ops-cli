@@ -155,7 +155,8 @@ case "$action" in
     fi
     # CI_RUNNER_PRECHECK: a command run now, after the wait and before registering; non-zero stops here
     # (reconcile.py checks again that every repository is still owner-only).
-    if [[ -n ${CI_RUNNER_PRECHECK:-} ]] && ! bash -c "$CI_RUNNER_PRECHECK"; then
+    # It is given the exact list about to be registered as RUNNERS.
+    if [[ -n ${CI_RUNNER_PRECHECK:-} ]] && ! RUNNERS="$RUNNERS" bash -c "$CI_RUNNER_PRECHECK"; then
       echo "$CONTAINER: the pre-check failed; container not replaced" >&2
       exit 1
     fi
@@ -165,8 +166,12 @@ case "$action" in
     # <container>, which reconcile.py reports (ACTION NEEDED) and leaves to the owner.
     previous=""
     if [[ -n $running ]]; then
-      docker rm -f "$CONTAINER.previous" >/dev/null 2>&1 || true
-      docker rename "$CONTAINER" "$CONTAINER.previous"
+      # Never removed here: a .previous that appeared since the check above belongs to another update
+      # running at the same time, so the rename fails and this one stops.
+      if ! docker rename "$CONTAINER" "$CONTAINER.previous"; then
+        echo "$CONTAINER: cannot rename to $CONTAINER.previous (another update running?); not replaced" >&2
+        exit 1
+      fi
       previous=$CONTAINER.previous
       on_exit() { docker unpause "$previous" >/dev/null 2>&1 || true; }
       trap on_exit EXIT
