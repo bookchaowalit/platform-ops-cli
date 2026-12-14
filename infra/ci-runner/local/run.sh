@@ -18,6 +18,8 @@
 # $HOME/STATE is resolved on the workstation; the user name and home path are the same on Fedora
 # (on ci-s14 they are not, hence CI_RUNNER_STATE). The workstation needs the docker CLI for this.
 # Never start it on two hosts at once: both would use the same registrations.
+# Since 2026-12-14 local/reconcile.py runs `up` for both instances on its own when a private repository
+# asks for these runners and has none (see README); run it by hand with the same settings as above.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 IMAGE=ci-runner-local
@@ -96,6 +98,19 @@ case "$action" in
     if [[ -z ${DOCKER_HOST:-} ]]; then mkdir -p "$STATE/config"; fi
     docker build -q -t "$IMAGE" "$here/.." >/dev/null
     register
+    # CI_RUNNER_IDLE_WAIT=<seconds>: replace the container only once no job runs in it, waiting up
+    # to that long (local/reconcile.py sets it). Exit 75 if still busy; registrations are kept, so the
+    # next try only replaces. Unset: replace at once, as before.
+    if [[ -n ${CI_RUNNER_IDLE_WAIT:-} ]]; then
+      deadline=$((SECONDS + CI_RUNNER_IDLE_WAIT))
+      while docker exec "$CONTAINER" pgrep -f Runner.Worker >/dev/null 2>&1; do
+        if (( SECONDS >= deadline )); then
+          echo "$CONTAINER: a job is still running; container not replaced" >&2
+          exit 75
+        fi
+        sleep 15
+      done
+    fi
     docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
     # Limits keep a heavy job from starving the desktop; no Docker socket and no home mount, so
     # jobs cannot reach this machine's credentials.

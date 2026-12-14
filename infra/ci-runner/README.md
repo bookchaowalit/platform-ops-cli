@@ -132,6 +132,34 @@ above. Validate the repository's GitHub runner assignments and labels before ret
 For repositories that also use the Railway fallback, maintain the corresponding registrations and
 `RUNNERS` entries separately there. The local additions files apply to the homelab only.
 
+### Automatic: new repositories get runners on both instances (2026-12-14)
+
+`local/reconcile.py` does the steps above for the two standard instances without anyone acting. It
+looks at every private, non-archived repository of `bookchaowalit` and the `bookchaowalit-*`
+organizations (no other owner), and counts a repository as asking for the runners when a workflow on its
+default branch or on an open pull request's head names the `railway` or `local` label in `runs-on:` or in
+a reusable workflow's `runner:` input. A repository that no entry covers (its own, or its organization's
+org runner) is appended to the private additions file with a name made from the repository name. Then
+each instance whose running container has another set of `RUNNERS` than the manifest gets `run.sh up`
+with the settings read from that container (memory, CPUs, `/_work` tmpfs, state folder, SELinux), so a
+run never changes them. `CI_RUNNER_IDLE_WAIT=1800` makes `run.sh up` replace the container only once no
+job runs in it (up to 30 min, then exit 75 and the next run tries again; new registrations are kept).
+
+- Dry run (default): `python3 local/reconcile.py`. Apply: `--apply`.
+- It runs on the Mac mini every 30 minutes as launchd job `com.bookchaowalit.ci-runner-reconcile`
+  (install with `python3 local/reconcile.py --install-schedule`), from a main-only copy of this repository
+  at `~/.local/share/bookchaowalit/platform-ops-cli` that it updates before each run. Log:
+  `~/Library/Logs/ci-runner-reconcile.log`. A failed run (a container not running, `run.sh up` failing)
+  exits 1, which `job_autorepair` picks up. Off: `CI_RUNNER_RECONCILE=off`, or
+  `launchctl bootout gui/$(id -u)/com.bookchaowalit.ci-runner-reconcile`.
+- It needs bash 4+ first on `PATH` (Homebrew bash), the `gh` login, the docker CLI and the SSH aliases
+  `fedora` and `ci-s14`. Repository registration tokens come from the `gh` login and are never printed.
+  A new organization (org runner) still needs the Infisical PAT and a hand edit of `local/runners.txt`.
+- It refuses to go past the image's `RUNNER_SLOTS`; raise the slot count then.
+- Removing runners stays manual: an entry dropped from a list is removed from the containers on the next
+  run, but the reconciler never drops entries itself.
+- The Docker-capable set (`run-docker.sh`, label `docker`) is not reconciled.
+
 ## Registration and credentials
 
 No long-lived GitHub token is stored on Railway. Each service gets a one-hour registration
