@@ -194,6 +194,16 @@ def extra_manifest() -> Path:
     return config / "platform-ops-cli/ci-runner/runners.txt"
 
 
+def skipped() -> set[str]:
+    """Repository URLs the owner keeps off the runners (skip.txt beside the additions file, one
+    owner/name or URL a line), so removing an added entry is not undone by the next run."""
+    path = extra_manifest().with_name("skip.txt")
+    if not path.exists():
+        return set()
+    return {("https://github.com/" + line.strip().removeprefix("https://github.com/")).lower()
+            for line in path.read_text().splitlines() if line.strip() and not line.lstrip().startswith("#")}
+
+
 def missing(asking: list[dict], runners: str, used: set[str] = frozenset()) -> list[tuple[str, str]]:
     """Repositories no entry covers, each with a new runner name. `used` = names saved on the hosts:
     a saved registration is reused by name, so a name once used for another target is never given again."""
@@ -204,7 +214,7 @@ def missing(asking: list[dict], runners: str, used: set[str] = frozenset()) -> l
     for repo in asking:
         url = repo["html_url"]
         org_url = url.rsplit("/", 1)[0]
-        if url.lower() in covered or org_url.lower() in covered:
+        if url.lower() in covered or org_url.lower() in covered or url.lower() in skipped():
             continue
         # GitHub runner names are at most 64 characters: room for "local2-" and a "-<n>" suffix.
         base = re.sub(r"[^a-z0-9-]+", "-", repo["name"].lower())[:45].strip("-") or "repo"

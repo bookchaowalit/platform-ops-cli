@@ -191,6 +191,7 @@ case "$action" in
           docker pause "$CONTAINER" >/dev/null
           idle && break
           docker unpause "$CONTAINER" >/dev/null
+          prechecked=""  # a job came in: the next try checks again (it may be much later)
         fi
         if (( SECONDS >= deadline )); then
           echo "$CONTAINER: a job is still running; container not replaced" >&2

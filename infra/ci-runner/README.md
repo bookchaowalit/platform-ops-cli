@@ -169,7 +169,8 @@ job in that instant; the job then fails and needs a re-run. The first update aft
 container whose `multi-runner.sh` does not yet pass the stop on, so Docker waits its 10 s before killing
 it and that window is longer, once. Known limit, as before this change: on SELinux (fedora) `register` relabels the config folder (`:Z`)
 while the old container is paused; if registering then fails, the old container may need `run.sh up`
-again. `up` and `down` hold a lock while they run (a container named `<container>.lock`; creating a name
+again. To take a repository off for good (it still asks for the runners), remove its line from the additions
+file and put `owner/name` in `skip.txt` beside it. `up` and `down` hold a lock while they run (a container named `<container>.lock`; creating a name
 is atomic in Docker, so it works from any machine); one left by a cut-off run is named in the error:
 `docker rm <container>.lock`. In automatic mode `up` replaces only a running container: one
 stopped meanwhile (to move the runners elsewhere) is left alone.
