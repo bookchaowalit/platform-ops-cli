@@ -27,6 +27,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import shutil
 import subprocess
 import sys
@@ -322,16 +323,17 @@ def saved_names(inst: dict, state: str) -> set[str]:
 
 def run_sh(inst: dict, env: dict, action: str, timeout: int) -> subprocess.CompletedProcess[str]:
     """run.sh; past the timeout it gets TERM first, so its exit trap unpauses and releases the lock."""
+    # Its own process group: on a timeout the hanging child (docker, gh) gets the signal too.
     proc = subprocess.Popen(["bash", str(HERE / "run.sh"), action], env=env, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, text=True)
+                            stderr=subprocess.PIPE, text=True, start_new_session=True)
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
-        proc.terminate()
+        os.killpg(proc.pid, signal.SIGTERM)
         try:
             out, err = proc.communicate(timeout=120)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            os.killpg(proc.pid, signal.SIGKILL)
             out, err = proc.communicate()
         err += f"\nrun.sh {action}: stopped after {timeout} s"
         return subprocess.CompletedProcess(proc.args, 124, out, err)
@@ -540,7 +542,7 @@ def install_schedule() -> None:
 		<key>PATH</key>
 		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
 		<key>CI_RUNNER_EXTRA_MANIFEST</key>
-		<string>{escape(str(extra_manifest()))}</string>
+		<string>{escape(str(extra_manifest().resolve()))}</string>
 	</dict>
 	<key>Label</key>
 	<string>{LAUNCH_LABEL}</string>
@@ -567,7 +569,7 @@ def install_schedule() -> None:
 """
     target = Path.home() / f"Library/LaunchAgents/{LAUNCH_LABEL}.plist"
     # The job is given this file by path, so it must exist (an empty one adds nothing).
-    extra = extra_manifest()
+    extra = extra_manifest().resolve()
     if not extra.exists():
         extra.parent.mkdir(parents=True, exist_ok=True)
         extra.touch(mode=0o600)

@@ -78,8 +78,10 @@ on_exit() { :; }
 LOCK=$CONTAINER.lock
 lock_held=""
 take_lock() {
-  local out
-  if ! out=$(docker create --name "$LOCK" --label ci-runner-lock=1 "$IMAGE" true 2>&1); then
+  local out image
+  # The image of the container itself when there is one (its tag may be gone), else the tag.
+  image=$(docker inspect --type container -f '{{.Image}}' "$CONTAINER" 2>/dev/null) || image=$IMAGE
+  if ! out=$(docker create --name "$LOCK" --label ci-runner-lock=1 "$image" true 2>&1); then
     echo "$CONTAINER: another up or down holds $LOCK (if none runs, docker rm $LOCK): ${out:0:200}" >&2
     exit 1
   fi
@@ -239,6 +241,10 @@ case "$action" in
       fi
       if [[ -z $previous ]]; then
         echo "$CONTAINER: $1" >&2
+      elif [[ $running != true ]]; then
+        # It was stopped before this run (perhaps on purpose): put back as it was, not started.
+        docker rename "$previous" "$CONTAINER" &&
+          echo "$CONTAINER: $1; the previous container is back, stopped as it was" >&2
       # Started before the rename back: if the start fails, <container>.previous stays (reconcile.py reports it).
       elif docker start "$previous" >/dev/null && docker rename "$previous" "$CONTAINER" &&
           [[ $(docker inspect --type container -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null) == true ]]; then
