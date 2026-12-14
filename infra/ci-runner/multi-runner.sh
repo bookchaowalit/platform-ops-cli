@@ -59,6 +59,13 @@ if [[ ${REGISTER_ONLY:-} == 1 ]]; then
   exit 0
 fi
 
+# docker stop sends TERM to this script only: pass it to every runner, whose run.sh turns it into a
+# SIGINT for its listener, so each ends its session cleanly and takes no new job (local/run.sh stops a
+# paused container, and the signal must reach the listeners the moment it is unpaused).
+trap 'kill -TERM $(jobs -p) 2>/dev/null; wait; exit 0' TERM INT
+# GitHub's run.sh forwards a signal to its listener only with this set.
+export RUNNER_MANUALLY_TRAP_SIG=1
+
 for spec in $specs; do
   name=${spec%%=*}
   (cd "/opt/runners/$name" && exec ./run.sh) &

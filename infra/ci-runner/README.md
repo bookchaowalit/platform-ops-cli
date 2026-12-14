@@ -64,7 +64,8 @@ now runs in VM 210 `vivobook-s14-ci-runner` on asus-pve (SSH alias `ci-s14`, use
 5 GB / 6 CPU, VM 6 GiB with balloon floor 5 GiB, firewall group `client-dev`: internet only, no home LAN). The
 registrations were copied from Fedora unchanged (same `local2-*` names, no new tokens). On Fedora the old
 container is stopped with restart policy `no` and kept for rollback: to go back, stop the one on `ci-s14`
-first, then `docker update --restart unless-stopped ci-runner-local-2 && docker start ci-runner-local-2` on
+first with `DOCKER_HOST=ssh://ci-s14 CI_RUNNER_INSTANCE=2 bash local/run.sh down` (it takes the same lock as `up`, so no automatic update runs meanwhile; set
+`CI_RUNNER_RECONCILE=off` or `launchctl bootout` the job while moving), then `docker update --restart unless-stopped ci-runner-local-2 && docker start ci-runner-local-2` on
 Fedora. Never run both: they share registrations. The image on `ci-s14` is built there from this folder
 (`~/ci-runner`).
 
@@ -131,6 +132,81 @@ Apply changes to both standard instances and, if needed, to the Docker instance 
 above. Validate the repository's GitHub runner assignments and labels before retrying its workflow.
 For repositories that also use the Railway fallback, maintain the corresponding registrations and
 `RUNNERS` entries separately there. The local additions files apply to the homelab only.
+
+### Automatic: new repositories get runners on both instances (2026-12-14)
+
+`local/reconcile.py` does the steps above for the two standard instances without anyone acting. It
+looks at every private, non-archived repository of `bookchaowalit` and of the organizations that already
+have an org runner in the lists (no other owner; a new organization is added by hand, see below), and counts a repository as asking for the runners when a workflow (read as
+YAML) on its default branch, or on the head of an open pull request the owner opened from that repository,
+names the `railway` or `local` label (any case) in a job's `runs-on` or in the `runner` input it passes to a reusable
+workflow. Pull requests by anyone else do not count, and a personal repository shared with anyone
+(a collaborator, a pending invitation, or a deploy key that can write) is skipped. GitHub Apps are
+not checked: the owner installs them account-wide, so they reach every runner repository alike and a
+new repository adds no new writer: jobs in the shared container can read every runner's
+registration, so only repositories that only the owner can push to get one on their own. Every run checks
+the personal-repository entries of the additions file again: one that is no longer private and owner-only
+(shared, public, archived or gone), as GitHub confirms it, is commented out of the file
+(`# suspended <date> ...: name=url`; delete that prefix to put it back) and the update that follows takes
+its runner off; the run says so in an `ACTION NEEDED` line and fails, so the owner hears of it. A GitHub
+error stops the run with nothing changed. The runner comes off at the next swap, which waits for the
+instance to be idle like any update; to cut it off at once, remove the runner in the repository's
+settings (Actions > Runners). A repository that no entry covers (its own, or its organization's org runner) is appended to the
+private additions file with a name made from the repository name; a name that already has a saved
+registration on either host (also of a retired runner) or looks like an image slot (`slot<N>`) gets a
+number added; while an instance is not running, nothing is added. Then each instance whose running container has another set of `RUNNERS` than the manifest
+gets `run.sh up` with the settings read from that container (memory, CPUs, `/_work` tmpfs, state folder,
+SELinux), so a run never changes them. After an update it waits up to 3 min for GitHub to show every
+repository runner of that instance online; if not, the run fails (so `job_autorepair` hears of it) and
+every later run checks again until they are (`~/.local/state/ci-runner-reconcile-verify.json`). Org
+runners are not part of that check: the `gh` login cannot list them (needs `admin:org`). One run at a
+time (a lock in `~/.local/state`).
+
+`run.sh up` with `CI_RUNNER_IDLE_WAIT=1800` (set by the reconciler) replaces the container only once no
+job runs in it: it pauses the container before the last look, so no runner can take a job between the
+look and the stop. A runner logs "Running job" when it takes a job and starts its worker only after GitHub
+confirms it, so any job taken in the last 2 minutes also counts as busy (a short job only delays the swap). A
+pause is always undone if the script stops early, and a pause left by a cut-off run is undone by the next `run.sh up` (reconcile.py only reports it). Just before
+registering, run.sh runs `CI_RUNNER_PRECHECK` (reconcile.py: the owner-only check again) and stops if it
+fails. Known limit: Docker resumes the container to deliver the stop, and a runner could take a queued
+job in that instant; the job then fails and needs a re-run. The first update after this change stops a
+container whose `multi-runner.sh` does not yet pass the stop on, so Docker waits its 10 s before killing
+it and that window is longer, once. Known limit, as before this change: on SELinux (fedora) `register` relabels the config folder (`:Z`)
+while the old container is paused; if registering then fails, the old container may need `run.sh up`
+again. To take a repository off for good (it still asks for the runners), remove its line from the additions
+file and put `owner/name` in `skip.txt` beside it. `up` and `down` hold a lock while they run (a container named `<container>.lock`; creating a name
+is atomic in Docker, so it works from any machine); one left by a cut-off run is named in the error:
+`docker rm <container>.lock`. In automatic mode `up` replaces only a running container: one
+stopped meanwhile (to move the runners elsewhere) is left alone.
+Registration runs only after that wait, so its `:Z` relabel (SELinux) never happens under a container that
+keeps running. A Docker that cannot be read (not "no such container") stops the run with nothing changed. Up to
+30 min, then exit 75 and the next run tries again; new registrations are kept).
+For every `up`, the old container is stopped and kept as `<container>.previous` until the new one has run
+for `CI_RUNNER_START_CHECK` seconds (default 30) without a restart. If the new one does not start or is
+stopped then (no job can be lost), the old one is put back (and the run says so loudly if even that fails);
+if it restarted once but runs (not restarting), it stays (its runners may hold jobs) and the run fails. The old container is renamed
+before it is stopped (`multi-runner.sh` passes the stop on to every runner, so each ends its GitHub
+session cleanly and takes no new job), so a run cut off after the rename leaves `<container>.previous` and no `<container>`:
+the next reconcile run names it in an `ACTION NEEDED` line with the commands to keep one, and leaves that
+instance alone until it is cleared (it never swaps containers itself: a stop or a `run.sh up` by hand
+looks the same). A container left paused, or a Docker state it cannot read, is handled the same way. An instance stays on the to-verify list from before its update until
+GitHub shows its runners online.
+
+- Dry run (default): `python3 local/reconcile.py`. Apply: `--apply`.
+- It runs on the Mac mini every 30 minutes as launchd job `com.bookchaowalit.ci-runner-reconcile`
+  (install with `python3 local/reconcile.py --install-schedule`; the additions file in use then is written
+into the job), from a main-only copy of this repository
+  at `~/.local/share/bookchaowalit/platform-ops-cli` that it updates before each run. Log:
+  `~/Library/Logs/ci-runner-reconcile.log`. A failed run (a container not running, `run.sh up` failing)
+  exits 1, which `job_autorepair` picks up. Off: `CI_RUNNER_RECONCILE=off`, or
+  `launchctl bootout gui/$(id -u)/com.bookchaowalit.ci-runner-reconcile`.
+- It needs bash 4+ first on `PATH` (Homebrew bash), the `gh` login, the docker CLI and the SSH aliases
+  `fedora` and `ci-s14`. Repository registration tokens come from the `gh` login and are never printed.
+  A new organization (org runner) still needs the Infisical PAT and a hand edit of `local/runners.txt`.
+- It refuses to go past the image's `RUNNER_SLOTS`; raise the slot count then.
+- Removing runners stays manual: an entry dropped from a list is removed from the containers on the next
+  run, but the reconciler never drops entries itself.
+- The Docker-capable set (`run-docker.sh`, label `docker`) is not reconciled.
 
 ## Registration and credentials
 
