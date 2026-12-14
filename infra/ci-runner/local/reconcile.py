@@ -42,9 +42,12 @@ HERE = Path(__file__).resolve().parent
 OWNER = "bookchaowalit"
 LABELS = ("railway", "local")
 # Instance "" (names local-<name>) and "2" (local2-<name>); host = SSH alias of the Docker host.
+# CI_RUNNER_RECONCILE_VIA=tailscale (set by --install-schedule): the hosts over Tailscale. macOS gives a
+# launchd job's Python no Local Network permission, so LAN addresses answer "No route to host" there.
+_TS = os.environ.get("CI_RUNNER_RECONCILE_VIA") == "tailscale"
 INSTANCES = (
-    {"instance": "", "host": "fedora", "container": "ci-runner-local"},
-    {"instance": "2", "host": "ci-s14", "container": "ci-runner-local-2"},
+    {"instance": "", "host": "fedora-ts" if _TS else "fedora", "container": "ci-runner-local"},
+    {"instance": "2", "host": "ci-s14-ts" if _TS else "ci-s14", "container": "ci-runner-local-2"},
 )
 IDLE_WAIT = 1800
 ONLINE_TRIES, ONLINE_PAUSE = 12, 15
@@ -623,6 +626,8 @@ def install_schedule() -> None:
 	<dict>
 		<key>PATH</key>
 		<string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+		<key>CI_RUNNER_RECONCILE_VIA</key>
+		<string>tailscale</string>
 		<key>CI_RUNNER_EXTRA_MANIFEST</key>
 		<string>{escape(str(extra_manifest().resolve()))}</string>
 	</dict>
