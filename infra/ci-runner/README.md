@@ -194,7 +194,9 @@ GitHub shows its runners online.
 
 - Dry run (default): `python3 local/reconcile.py`. Apply: `--apply`.
 - It runs on the Mac mini every 30 minutes as launchd job `com.bookchaowalit.ci-runner-reconcile`
-  (install with `python3 local/reconcile.py --install-schedule`; the additions file in use then is written
+  (it reaches the hosts over Tailscale, `fedora-ts` and `ci-s14-ts` (an ssh alias that jumps via
+`asus-pve-ts`), because macOS gives a launchd job's Python no Local Network permission; install with
+`python3 local/reconcile.py --install-schedule`; run it again after an update that changes the job's settings, such as this Tailscale one, since the job pulls new code but not a new plist; the additions file in use then is written
 into the job), from a main-only copy of this repository
   at `~/.local/share/bookchaowalit/platform-ops-cli` that it updates before each run. Log:
   `~/Library/Logs/ci-runner-reconcile.log`. A failed run (a container not running, `run.sh up` failing)
