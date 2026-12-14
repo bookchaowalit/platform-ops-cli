@@ -279,13 +279,13 @@ def leftover(inst: dict) -> str | None:
 
 def container_settings(inst: dict) -> dict | None:
     """The running container's RUNNERS and resource settings; None if it is not running there."""
-    fmt = "{{json .State.Running}}\t{{json .State.Restarting}}\t{{json .Config.Env}}\t{{json .HostConfig}}\t{{json .Mounts}}"
+    fmt = "{{json .Id}}\t{{json .State.Running}}\t{{json .State.Restarting}}\t{{json .Config.Env}}\t{{json .HostConfig}}\t{{json .Mounts}}"
     result = subprocess.run(["ssh", "-o", "BatchMode=yes", inst["host"], "docker", "inspect",
                              "--type", "container", "--format", f"'{fmt}'", inst["container"]],
                             capture_output=True, text=True, timeout=60)
     if result.returncode != 0:
         return None
-    running, restarting, env, host, mounts = (json.loads(part) for part in result.stdout.strip().split("\t"))
+    container_id, running, restarting, env, host, mounts = (json.loads(part) for part in result.stdout.strip().split("\t"))
     # A container between restarts runs no job: counted as not running (the run fails and says so).
     if not running or restarting:
         return None
@@ -296,9 +296,12 @@ def container_settings(inst: dict) -> dict | None:
         raise RuntimeError(f"{inst['container']} on {inst['host']}: no /runner-config mount")
     bind = next((b for b in host.get("Binds") or [] if b.split(":")[1:2] == ["/runner-config"]), "")
     tmpfs = (host.get("Tmpfs") or {}).get("/_work", "")
-    size = re.search(r"size=([0-9]+[kmg]?)", tmpfs)
+    size = re.search(r"size=([0-9]+[kmgKMG]?)(?:,|$)", tmpfs)
+    if tmpfs and not size:
+        raise RuntimeError(f"{inst['container']} on {inst['host']}: cannot read the /_work size: {tmpfs}")
     return {
         "runners": runners,
+        "id": container_id,
         "state": str(Path(config["Source"]).parent),
         # 0 is Docker's "no limit": kept as 0, so run.sh does not fall back to its own defaults.
         "memory": f"{host['Memory'] // 2**20}m" if host.get("Memory") else "0",
@@ -318,8 +321,21 @@ def saved_names(inst: dict, state: str) -> set[str]:
 
 
 def run_sh(inst: dict, env: dict, action: str, timeout: int) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(["bash", str(HERE / "run.sh"), action], env=env, capture_output=True,
-                          text=True, timeout=timeout)
+    """run.sh; past the timeout it gets TERM first, so its exit trap unpauses and releases the lock."""
+    proc = subprocess.Popen(["bash", str(HERE / "run.sh"), action], env=env, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        proc.terminate()
+        try:
+            out, err = proc.communicate(timeout=120)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            out, err = proc.communicate()
+        err += f"\nrun.sh {action}: stopped after {timeout} s"
+        return subprocess.CompletedProcess(proc.args, 124, out, err)
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
 
 def update_instance(inst: dict, settings: dict) -> int:
@@ -331,6 +347,8 @@ def update_instance(inst: dict, settings: dict) -> int:
     if inst["instance"]:
         env["CI_RUNNER_INSTANCE"] = inst["instance"]
     # Run by run.sh after the idle wait, just before registering: the owner-only check again.
+    # run.sh stops if the container changed since it was read (another update finished meanwhile).
+    env["CI_RUNNER_EXPECT_ID"] = settings["id"]
     env["CI_RUNNER_PRECHECK"] = f"{shlex.quote(sys.executable)} {shlex.quote(str(Path(__file__).resolve()))} --check-owner-only"
     for key, var in (("memory", "CI_RUNNER_MEMORY"), ("cpus", "CI_RUNNER_CPUS"),
                      ("tmpfs", "CI_RUNNER_WORK_TMPFS"), ("selinux", "CI_RUNNER_SELINUX")):

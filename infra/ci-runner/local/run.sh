@@ -21,6 +21,8 @@
 # Since 2026-12-14 local/reconcile.py runs `up` for both instances on its own when a private repository
 # asks for these runners and has none (see README); run it by hand with the same settings as above.
 set -euo pipefail
+# A TERM (reconcile.py's timeout) ends through the EXIT trap: unpause, release the lock.
+trap 'exit 143' TERM
 here=$(cd "$(dirname "$0")" && pwd)
 IMAGE=ci-runner-local
 # CI_RUNNER_INSTANCE=2 runs a second, independent set of the same runners (container
@@ -130,6 +132,13 @@ case "$action" in
       fi
     }
     running=$(state_of "$CONTAINER" '{{.State.Running}}') || exit 1
+    # CI_RUNNER_EXPECT_ID: the container the caller read its settings from; a different one (another
+    # update finished meanwhile) stops here, so those settings never overwrite newer ones.
+    if [[ -n ${CI_RUNNER_EXPECT_ID:-} ]] &&
+        [[ $(state_of "$CONTAINER" '{{.Id}}' || echo unreadable) != "$CI_RUNNER_EXPECT_ID" ]]; then
+      echo "$CONTAINER: changed since it was read; not replaced (the next run reads it again)" >&2
+      exit 1
+    fi
     # CI_RUNNER_PRECHECK: a command run once, after the idle wait and before the container is paused
     # for the swap (so a slow check never holds the runners); non-zero stops here. reconcile.py checks
     # again that every repository is still owner-only. It is given the exact list as RUNNERS.
