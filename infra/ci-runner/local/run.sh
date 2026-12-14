@@ -261,10 +261,13 @@ case "$action" in
       fi
       if [[ -z $previous ]]; then
         echo "$CONTAINER: $1" >&2
-      elif [[ $running != true ]]; then
-        # It was stopped before this run (perhaps on purpose): put back as it was, not started.
+      elif [[ $running != true ]] || { [[ -n ${CI_RUNNER_PRECHECK:-} ]] && ! RUNNERS="$(docker inspect \
+          --type container -f '{{range .Config.Env}}{{println .}}{{end}}' "$previous" |
+          sed -n 's/^RUNNERS=//p')" bash -c "$CI_RUNNER_PRECHECK"; }; then
+        # Stopped before this run (perhaps on purpose), or its own list no longer passes the pre-check
+        # (a repository was shared and taken off): put back stopped, for the owner to decide.
         docker rename "$previous" "$CONTAINER" &&
-          echo "$CONTAINER: $1; the previous container is back, stopped as it was" >&2
+          echo "$CONTAINER: $1; the previous container is back, stopped (start it by hand if wanted)" >&2
       # Started before the rename back: if the start fails, <container>.previous stays (reconcile.py reports it).
       elif docker start "$previous" >/dev/null && docker rename "$previous" "$CONTAINER" &&
           [[ $(docker inspect --type container -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null) == true ]]; then

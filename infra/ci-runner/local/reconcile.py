@@ -231,7 +231,8 @@ def append_additions(additions: list[tuple[str, str]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     stamp = dt.date.today().isoformat()
     ends_open = path.exists() and path.stat().st_size and not path.read_bytes().endswith(b"\n")
-    with path.open("a") as handle:
+    # Created owner-only from the start (os.open's mode applies to a new file).
+    with os.fdopen(os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600), "a") as handle:
         if ends_open:
             handle.write("\n")
         handle.write(f"# {stamp}: added by local/reconcile.py (workflows ask for the homelab runners)\n")
@@ -336,6 +337,7 @@ def run_sh(inst: dict, env: dict, action: str, timeout: int) -> subprocess.Compl
     # Its own process group: on a timeout the hanging child (docker, gh) gets the signal too.
     proc = subprocess.Popen(["bash", str(HERE / "run.sh"), action], env=env, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, start_new_session=True)
+    CHILDREN.append(proc)
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -347,7 +349,23 @@ def run_sh(inst: dict, env: dict, action: str, timeout: int) -> subprocess.Compl
             out, err = proc.communicate()
         err += f"\nrun.sh {action}: stopped after {timeout} s"
         return subprocess.CompletedProcess(proc.args, 124, out, err)
+    finally:
+        CHILDREN.remove(proc)
     return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
+
+
+CHILDREN: list[subprocess.Popen] = []
+
+
+def stop_children(signum: int, _frame: object) -> None:
+    """launchctl bootout (TERM): pass it on to a run.sh in progress and let its exit trap finish."""
+    for proc in list(CHILDREN):
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+            proc.wait(timeout=110)
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            pass
+    sys.exit(128 + signum)
 
 
 def update_instance(inst: dict, settings: dict) -> int:
@@ -525,7 +543,11 @@ def reconcile(apply: bool) -> int:
             continue
         # What the new container really runs (the list may have changed since `wanted` was read).
         started = container_settings(inst)
-        if verify_online(started["runners"] if started else " ".join(wanted), inst, ONLINE_TRIES):
+        if started is None:
+            log(f"{inst['container']}: not running after the update; stays on the to-verify list")
+            status = 1
+            continue
+        if verify_online(started["runners"], inst, ONLINE_TRIES):
             pending({inst["container"]: False})
             log(f"{inst['container']}: updated, every repository runner online")
         else:
@@ -616,6 +638,7 @@ def main() -> int:
     if args.install_schedule:
         install_schedule()
         return 0
+    signal.signal(signal.SIGTERM, stop_children)
     if os.environ.get("CI_RUNNER_RECONCILE") == "off":
         log("CI_RUNNER_RECONCILE=off: nothing done")
         return 0

@@ -64,7 +64,7 @@ now runs in VM 210 `vivobook-s14-ci-runner` on asus-pve (SSH alias `ci-s14`, use
 5 GB / 6 CPU, VM 6 GiB with balloon floor 5 GiB, firewall group `client-dev`: internet only, no home LAN). The
 registrations were copied from Fedora unchanged (same `local2-*` names, no new tokens). On Fedora the old
 container is stopped with restart policy `no` and kept for rollback: to go back, stop the one on `ci-s14`
-first with `run.sh down` (it takes the same lock as `up`, so no automatic update runs meanwhile; set
+first with `DOCKER_HOST=ssh://ci-s14 CI_RUNNER_INSTANCE=2 bash local/run.sh down` (it takes the same lock as `up`, so no automatic update runs meanwhile; set
 `CI_RUNNER_RECONCILE=off` or `launchctl bootout` the job while moving), then `docker update --restart unless-stopped ci-runner-local-2 && docker start ci-runner-local-2` on
 Fedora. Never run both: they share registrations. The image on `ci-s14` is built there from this folder
 (`~/ci-runner`).
