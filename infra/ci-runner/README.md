@@ -87,6 +87,14 @@ repositories (checked 2026-11-10), so fork PRs cannot reach any of them. The str
 `docker run -v $PWD:...` mounts the host path, not the runner container's `/_work`, so bind-mounting the
 checkout into a container does not work; `docker build` (context upload) does.
 
+**Instance 2 carries only the busy repositories (2026-12-15, owner decision):** VM 210 has 6 GiB and its
+container 5 GB. 32 idle runners took about 3.5 GB and leftover checkouts in the `/_work` tmpfs another 1.3 GB,
+so Chromium jobs (design-check) timed out on `local2-*` while the same jobs passed on Fedora.
+`local/runners-2-only.txt` lists the runner names instance 2 runs (repositories with about one CI run a day
+or more); `run.sh` and `reconcile.py` both apply it, so reconcile no longer restarts instance 2 to add the
+others. Every repository keeps its instance-1 runner on Fedora. Add a name to the file when a repository
+gets busy. The removed `local2-*` registrations stay offline until GitHub drops them.
+
 **Work folder in RAM on VM 210 (2026-12-11):** `ci-runner-local-2` runs with
 `CI_RUNNER_WORK_TMPFS=2g`, so `/_work` is a 2 GB tmpfs. Each job checks out and installs its dependencies
 there and deletes them afterwards. On disk that wrote 140-300 GB a day to asus-pve's only SSD; a rerun of

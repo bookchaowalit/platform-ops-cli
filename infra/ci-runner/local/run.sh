@@ -38,6 +38,25 @@ action=${1:-status}
 case "$action" in
   plan|up|status) load_runner_manifest "$here/runners.txt" ;;
 esac
+# runners-<instance>-only.txt (or CI_RUNNER_ONLY_FILE) keeps only the runner names it lists on that
+# instance. Instance 2 lives on VM 210 (6 GiB): 32 idle runners took ~3.5 GB of its 5 GB container
+# and Chromium jobs timed out (2026-12-15), so it carries only the busy repositories; every
+# repository still has its instance-1 runner on Fedora.
+ONLY=${CI_RUNNER_ONLY_FILE:-$here/runners${INSTANCE:+-$INSTANCE}-only.txt}
+if [[ ${RUNNERS:-} && -f $ONLY ]]; then
+  keep=$(sed -e "s/#.*//" "$ONLY" | tr -s "[:blank:]" "\n" | grep -v "^$" || true)
+  kept=()
+  for spec in $RUNNERS; do
+    grep -qx "${spec%%=*}" <<<"$keep" && kept+=("$spec")
+  done
+  for name in $keep; do
+    [[ " ${kept[*]} " == *" $name="* ]] || { echo "$ONLY: $name is not in the manifest" >&2; exit 1; }
+  done
+  RUNNERS="${kept[*]}"
+  RUNNER_TOTAL=${#kept[@]}
+  # shellcheck disable=SC2034  # read by print_runner_plan (runner-manifest.sh)
+  RUNNER_ONLY_FILE=$ONLY
+fi
 MEMORY=${CI_RUNNER_MEMORY:-8g}
 CPUS=${CI_RUNNER_CPUS:-6}
 # SELinux hosts (Fedora) need the volume relabelled for the container.

@@ -1,0 +1,15 @@
+# Runners that instance 2 (VM 210, ci-s14) carries: repositories with about one CI run a day or
+# more (14+ runs from 2026-12-01 to 2026-12-15). The rest run on instance 1 (Fedora) only.
+# Add a name here when a repository gets busy; then run.sh up for instance 2 (see run.sh).
+bookchaowalit-empire bookchaowalit-empire-2
+sales-crm
+ai-stack
+realestate-juristic-web
+org-ai
+business-catalog
+solo-empire-content-frontend
+solo-empire-content-api
+org-backend
+personal-hub
+linerichmenu
+finance-suite-web

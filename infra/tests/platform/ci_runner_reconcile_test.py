@@ -24,6 +24,20 @@ def job(runs_on: str) -> str:
     return f"on: push\njobs:\n  a:\n    runs-on: {runs_on}\n    steps:\n      - run: echo\n"
 
 
+class ForInstanceTest(unittest.TestCase):
+    def test_only_file_limits_one_instance(self) -> None:
+        specs = ["a=https://github.com/o/a", "b=https://github.com/o/b", "c=https://github.com/org-c"]
+        with tempfile.TemporaryDirectory() as d:
+            Path(d, "runners-2-only.txt").write_text("# busy ones\na c  # org\n")
+            one, two = {"instance": ""}, {"instance": "2"}
+            self.assertEqual(reconcile.for_instance(one, specs, Path(d)), specs)
+            self.assertEqual(reconcile.for_instance(two, specs, Path(d)), [specs[0], specs[2]])
+
+    def test_checked_in_list_names_manifest_runners(self) -> None:
+        names = {s.split("=", 1)[0] for s in (LOCAL / "runners.txt").read_text().split() if "=" in s}
+        self.assertLessEqual(reconcile.only_names({"instance": "2"}), names)
+
+
 class AsksForRunnerTest(unittest.TestCase):
     def test_runs_on_forms(self) -> None:
         for value in ("[self-hosted, linux, x64, railway]", "[self-hosted, local]",
