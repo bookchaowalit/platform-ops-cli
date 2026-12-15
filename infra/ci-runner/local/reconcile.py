@@ -332,6 +332,20 @@ def leftover(inst: dict) -> str | None:
     }.get(found)
 
 
+def only_names(inst: dict, here: Path | None = None) -> set[str] | None:
+    """Runner names of runners-<instance>-only.txt (as run.sh reads it), or None: the instance runs them all."""
+    path = (here or HERE) / f"runners{'-' + inst['instance'] if inst['instance'] else ''}-only.txt"
+    if not path.is_file():
+        return None
+    return {name for line in path.read_text().splitlines() for name in line.split("#", 1)[0].split()}
+
+
+def for_instance(inst: dict, specs: list[str], here: Path | None = None) -> list[str]:
+    """The manifest entries this instance runs (instance 2 on VM 210 carries only the busy repositories)."""
+    keep = only_names(inst, here)
+    return specs if keep is None else [s for s in specs if s.split("=", 1)[0] in keep]
+
+
 def container_settings(inst: dict) -> dict | None:
     """The running container's RUNNERS and resource settings; None if it is not running there."""
     fmt = "{{json .Id}}\t{{json .State.Running}}\t{{json .State.Restarting}}\t{{json .Config.Env}}\t{{json .HostConfig}}\t{{json .Mounts}}"
@@ -548,8 +562,8 @@ def reconcile(apply: bool) -> int:
             continue
         current = current_settings["runners"].split()
         # A dry run shows the instances as --apply would leave them (taken-off entries out).
-        wanted = runners.split() if apply else [s for s in runners.split() if s not in flagged] + [
-            f"{n}={u}" for n, u in additions]
+        wanted = for_instance(inst, runners.split() if apply else [s for s in runners.split() if s not in flagged] + [
+            f"{n}={u}" for n, u in additions])
         # Order does not matter (registrations are kept by name), so only a changed set restarts.
         if set(current) == set(wanted):
             log(f"{inst['container']} on {inst['host']}: up to date ({len(current)} runners)")
@@ -569,7 +583,7 @@ def reconcile(apply: bool) -> int:
         if take_off_shared(apply):
             status = 1
             runners, _ = load_manifest()
-            wanted = runners.split()
+            wanted = for_instance(inst, runners.split())
             if set(current) == set(wanted):
                 log(f"{inst['container']} on {inst['host']}: up to date ({len(current)} runners)")
                 continue

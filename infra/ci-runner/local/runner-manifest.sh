@@ -65,6 +65,10 @@ load_runner_manifest() {
 }
 
 print_runner_plan() {
+  if [[ -n ${RUNNER_ONLY_FILE:-} ]]; then
+    printf 'labels=%s\nonly=%s total=%s slots=%s\n' "$LABELS" "${RUNNER_ONLY_FILE##*/}" "$RUNNER_TOTAL" "$RUNNER_SLOTS"
+    return
+  fi
   printf 'labels=%s\nbase=%s extra=%s total=%s slots=%s\n' "$LABELS" "$RUNNER_BASE_COUNT" \
     "$((RUNNER_TOTAL - RUNNER_BASE_COUNT))" "$RUNNER_TOTAL" "$RUNNER_SLOTS"
 }

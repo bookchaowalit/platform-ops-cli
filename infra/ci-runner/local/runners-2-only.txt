@@ -1,0 +1,18 @@
+# Runners that instance 2 (VM 210, ci-s14) carries: repositories with about one CI run a day or
+# more (14+ runs from 2026-12-01 to 2026-12-15). The rest run on instance 1 (Fedora) only.
+# Add a name here when a repository gets busy; reconcile.py (or run.sh up for instance 2) applies it.
+# A name dropped here earlier whose local2-<name> registration GitHub has since removed: delete its
+# saved registration first, or run.sh reuses the stale one (ssh ci-s14, then
+# docker run --rm -v /home/ci/.local/share/ci-runner-local-2/config:/c ci-runner-local rm -rf /c/<name>).
+bookchaowalit-empire bookchaowalit-empire-2
+sales-crm
+ai-stack
+realestate-juristic-web
+org-ai
+business-catalog
+solo-empire-content-frontend
+solo-empire-content-api
+org-backend
+personal-hub
+linerichmenu
+finance-suite-web
