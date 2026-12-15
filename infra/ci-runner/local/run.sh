@@ -44,7 +44,7 @@ esac
 # every repository still has its instance-1 runner on Fedora.
 ONLY=$here/runners${INSTANCE:+-$INSTANCE}-only.txt
 if [[ ${RUNNERS:-} && -f $ONLY ]]; then
-  keep=$(sed -e "s/#.*//" "$ONLY" | tr -s "[:blank:]" "\n" | grep -v "^$" || true)
+  keep=$(tr -d "\r" < "$ONLY" | sed -e "s/#.*//" | tr -s "[:blank:]" "\n" | grep -v "^$" || true)
   kept=()
   for spec in $RUNNERS; do
     grep -qx "${spec%%=*}" <<<"$keep" && kept+=("$spec")
