@@ -1,0 +1,12 @@
+[Unit]
+Description=Run the income watcher every morning
+
+[Timer]
+OnCalendar=*-*-* 08:43:00 Asia/Bangkok
+# WSL sleeps with Windows: run at wake-up when a day was missed.
+Persistent=true
+RandomizedDelaySec=5min
+Unit=income-mail-sync.service
+
+[Install]
+WantedBy=timers.target

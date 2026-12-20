@@ -1,0 +1,378 @@
+#!/usr/bin/env python3
+"""Offline tests: income_mail_sync parses payment mails, builds orders and plans ledger writes.
+
+Every buyer, amount, order code and mail text here is made up (this repository is public).
+"""
+from __future__ import annotations
+
+import base64
+import contextlib
+import datetime as dt
+import io
+import json
+import sys
+import tempfile
+import unittest
+import urllib.error
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / "infra/scripts/sync"), str(ROOT / "infra/scripts/utils")]
+import income_mail_sync as ims  # noqa: E402
+
+TODAY = dt.date(2030, 3, 31)
+SOURCE = {s["platform"]: s for s in ims.SOURCES}
+
+
+def mail(platform: str, subject: str, text: str, day: str, mail_id: str = "m") -> ims.Mail:
+    return ims.Mail(mail_id, platform, dt.date.fromisoformat(day), subject, text)
+
+
+def parse(platform: str, subject: str, text: str, day: str = "2030-03-01", mail_id: str = "m"):
+    return ims.parse_mail(mail(platform, subject, text, day, mail_id), SOURCE[platform])
+
+
+# Made-up Fastwork mails (same shape as the real ones, invented names and numbers).
+def fw_paid(buyer: str, amount: str, work: str, day: str, mail_id: str):
+    return parse("fastwork", f'ยินดีด้วยคุณ Test Person! ผู้ว่าจ้าง "{buyer}" ได้ชำระเงินแล้ว',
+                 f"ผู้ว่าจ้าง \"{buyer}\" ได้ชำระเงินแล้ว รายละเอียดดังนี้:\nงาน: {work}\nยอดชำระ: {amount} บาท\n", day, mail_id)
+
+
+def fw_approved(ref: str, buyer: str, net: str, day: str, mail_id: str):
+    return parse("fastwork", f"ผู้จ้างอนุมัติงานแล้ว({ref}) กรุณาให้เรตติ้งและรีวิวกับคุณ {buyer} ด้วยค่ะ",
+                 f"{buyer} ได้อนุมัติงานของคุณ แล้ว\nทางระบบได้ทำการโอนเงินจำนวน {net} บาท ( หลังหักค่าธรรมเนียม)",
+                 day, mail_id)
+
+
+def fw_payout(amount: str, day: str, mail_id: str):
+    return parse("fastwork", "แจ้งโอนเงินเข้าบัญชีธนาคารของท่านเรียบร้อยแล้ว",
+                 f"Fastwork ได้ดำเนินการโอนเงินเข้าบัญชีธนาคารของท่าน\nจำนวนเงิน: {amount} บาท (หลังหักค่าธรรมเนียม)",
+                 day, mail_id)
+
+
+class ParseTest(unittest.TestCase):
+    def test_fastwork_mails(self):
+        paid = fw_paid("buyer-alpha", "1,234.50", "ทำ SEO ตัวอย่าง", "2030-03-01", "p1")
+        self.assertEqual((paid.stage, paid.amount, paid.buyer, paid.currency), ("paid", 1234.5, "buyer-alpha", "THB"))
+        self.assertEqual(paid.work, "ทำ SEO ตัวอย่าง")
+        approved = fw_approved("TESTAB12", "buyer-alpha", "1,100.00", "2030-03-05", "a1")
+        self.assertEqual((approved.stage, approved.ref, approved.amount, approved.net), ("approved", "TESTAB12", 1100.0, True))
+        self.assertEqual(approved.buyer, "buyer-alpha")
+        payout = fw_payout("1,089.00", "2030-03-08", "o1")
+        self.assertEqual((payout.stage, payout.amount), ("payout", 1089.0))
+        ordered = parse("fastwork", "คุณได้รับออเดอร์ใหม่ (TESTCD34)",
+                        'ผู้ว่าจ้าง buyer-beta สนใจงาน "เว็บไซต์หน้าเดียว ตัวอย่าง" ของคุณ')
+        self.assertEqual((ordered.stage, ordered.ref, ordered.buyer), ("ordered", "TESTCD34", "buyer-beta"))
+
+    def test_expense_mail_and_gaps(self):
+        self.assertIsNone(parse("fastwork", "ฟรีแลนซ์ CleanerX(TESTEF56) ได้ส่งงานให้คุณเพื่ออนุมัติ", "x"))
+        self.assertEqual(parse("fastwork", "ข่าวใหม่จาก Fastwork", "x"), "unparsed")
+        # A paid mail without an amount is a gap, never a zero.
+        self.assertEqual(parse("fastwork", 'ผู้ว่าจ้าง "buyer-alpha" ได้ชำระเงินแล้ว', "งาน: x"), "unparsed")
+
+    def test_upwork_mails(self):
+        offer = parse("upwork", "You got a job offer, Test!",
+                      "Offer details\nClient\nClient Q. (Example Co)\nContract title\nExample Funnel Audit\n"
+                      'Estimated budget\n$80.00\nMilestone 1\n"Step one" - $80.00 - Due Mar 9, 2030')
+        self.assertEqual((offer.stage, offer.work, offer.amount), ("ordered", "Example Funnel Audit", 80.0))
+        self.assertEqual(offer.milestones, {"Step one": 80.0})
+        approved = parse("upwork", 'The milestone "Step one" of contract "Example Funnel Audit" has been approved',
+                         "Contract action taken by Client Q.\non contract #12345678: https://example.invalid/workroom/12345678")
+        self.assertEqual((approved.stage, approved.ref, approved.amount), ("approved", "12345678", None))
+        priced = parse("upwork", 'The milestone "Step two ($40 / 1 day)" of contract "Example Funnel Audit" has been approved',
+                       "on contract #12345678")
+        self.assertEqual(priced.amount, 40.0)
+        payout = parse("upwork", "Your payment has been processed", "Amount paid\n$71.01 USD\nAmount you should receive")
+        self.assertEqual((payout.stage, payout.amount, payout.currency), ("payout", 71.01, "USD"))
+        self.assertIsNone(parse("upwork", "We’ve initiated withdrawal of your Upwork balance", "x"))
+        self.assertIsNone(parse("upwork", "An unknown device or browser has been used to access your account", "x"))
+
+    def test_etsy_and_payoneer(self):
+        sale = parse("etsy", "You made a sale on Etsy", "Order number: #9990001\nItem: Example planner\nOrder total: USD $12.50")
+        self.assertEqual((sale.stage, sale.ref, sale.amount, sale.currency), ("sale", "9990001", 12.5, "USD"))
+        statement = parse("etsy", "Your Etsy statement for February 2030 is ready", "")
+        self.assertEqual(statement.stage, "statement")
+        paid = parse("payoneer", "You've received a payment", "You received $25.00 from Example Market")
+        self.assertEqual((paid.stage, paid.amount), ("payout", 25.0))
+        self.assertIsNone(parse("payoneer", "Your Payoneer Account Password Has Been Changed", "x"))
+
+    def test_message_text_strips_html(self):
+        body = "<html><head><style>p{color:red}</style></head><body><p>ยอดชำระ: 10.00 บาท</p><td>x</td></body></html>"
+        message = {"id": "m1", "internalDate": str(int(dt.datetime(2030, 3, 1, 20, tzinfo=dt.timezone.utc).timestamp() * 1000)),
+                   "payload": {"mimeType": "text/html", "headers": [{"name": "Subject", "value": "s"}],
+                               "body": {"data": base64.urlsafe_b64encode(body.encode()).decode().rstrip("=")}}}
+        parsed = ims.mail_from_api(message, "fastwork")
+        self.assertEqual(parsed.date, dt.date(2030, 3, 2))  # 20:00 UTC is the next day in Bangkok
+        self.assertIn("ยอดชำระ: 10.00 บาท", parsed.text)
+        self.assertNotIn("color", parsed.text)
+
+
+def fastwork_cycle():
+    """Two monthly cycles of one buyer, one one-off job and a batched payout (all made up)."""
+    return [
+        fw_paid("buyer-alpha", "1,000.00", "ทำ SEO ตัวอย่าง", "2030-01-05", "p1"),
+        fw_approved("TESTAA11", "buyer-alpha", "900.00", "2030-02-01", "a1"),
+        fw_paid("buyer-alpha", "980.00", "ทำ SEO ตัวอย่าง", "2030-02-04", "p2"),
+        fw_paid("buyer-gamma", "500.00", "เว็บไซต์หน้าเดียว ตัวอย่าง", "2030-02-10", "p3"),
+        fw_approved("TESTBB22", "buyer-gamma", "450.00", "2030-02-20", "a2"),
+        fw_approved("TESTCC33", "buyer-alpha", "880.00", "2030-03-02", "a3"),
+        fw_payout("1,350.00", "2030-02-25", "o1"),  # covers TESTAA11 + TESTBB22 less a 0% fee
+        fw_paid("buyer-delta", "300.00", "ทำ SEO ตัวอย่าง", "2030-03-28", "p4"),
+    ]
+
+
+class OrdersTest(unittest.TestCase):
+    def test_payments_link_to_later_approvals_by_buyer(self):
+        orders, unmatched, dropped = ims.build_orders(fastwork_cycle(), TODAY)
+        by_ref = {o.ref: o for o in orders if o.ref}
+        self.assertEqual((by_ref["TESTAA11"].gross, by_ref["TESTAA11"].net), (1000.0, 900.0))
+        self.assertEqual(by_ref["TESTCC33"].gross, 980.0)  # the second payment goes to the second approval
+        self.assertEqual(by_ref["TESTBB22"].gross, 500.0)
+        self.assertEqual(by_ref["TESTAA11"].stage, "payout")
+        self.assertEqual(by_ref["TESTBB22"].stage, "payout")
+        self.assertEqual(by_ref["TESTCC33"].stage, "approved")
+        self.assertEqual(unmatched, [])
+        self.assertEqual(dropped, 0)
+        alone = [o for o in orders if o.ref is None]
+        self.assertEqual([(o.buyer, o.stage) for o in alone], [("buyer-delta", "paid")])
+
+    def test_old_inquiries_are_dropped(self):
+        old = parse("fastwork", "คุณได้รับออเดอร์ใหม่ (TESTZZ99)", 'ผู้ว่าจ้าง buyer-z สนใจงาน "x"', "2030-01-01")
+        new = parse("fastwork", "คุณได้รับออเดอร์ใหม่ (TESTYY88)", 'ผู้ว่าจ้าง buyer-y สนใจงาน "x"', "2030-03-25")
+        orders, _unmatched, dropped = ims.build_orders([old, new], TODAY)
+        self.assertEqual([o.ref for o in orders], ["TESTYY88"])
+        self.assertEqual(dropped, 1)
+
+    def test_upwork_milestones_and_cancelled_contract(self):
+        events = [
+            parse("upwork", "You got a job offer, Test!", 'Client\nClient Q.\nContract title\nExample Funnel Audit\n'
+                  'Estimated budget\n$80.00\n"Step one" - $80.00 - Due', "2030-01-10", "u1"),
+            parse("upwork", "Your contract has started",
+                  "contract for Example Funnel Audit: https://example.invalid/workroom/12345678/overview", "2030-01-11", "u2"),
+            parse("upwork", 'The milestone "Step one" of contract "Example Funnel Audit" has been approved',
+                  "on contract #12345678", "2030-01-20", "u3"),
+            parse("upwork", 'The milestone "Step two" of contract "Example Funnel Audit" has been approved',
+                  "on contract #12345678", "2030-02-01", "u4"),
+            parse("upwork", "Your payment has been processed", "Amount paid\n$71.01 USD", "2030-01-25", "u5"),
+            parse("upwork", "Your payment has been processed", "Amount paid\n$71.01 USD", "2030-02-05", "u6"),
+            parse("upwork", "Example Ltd hired you for: Example Admin Help",
+                  "https://example.invalid/workroom/87654321/overview", "2030-01-02", "u7"),
+            parse("upwork", "Your contract has ended", "Your contract for Example Admin Help: "
+                  "https://example.invalid/workroom/87654321/overview ended.\nAmount Paid\n$0.00\nAmount Agreed\n$50.00",
+                  "2030-01-09", "u8"),
+        ]
+        orders, unmatched, dropped = ims.build_orders(events, TODAY)
+        self.assertEqual(dropped, 1)  # the contract that ended unpaid
+        self.assertEqual(unmatched, [])
+        by_id = {o.id: o for o in orders}
+        self.assertEqual(sorted(by_id), ["12345678-m1", "12345678-m2"])
+        self.assertEqual(by_id["12345678-m1"].gross, 80.0)  # the price came from the offer
+        self.assertIsNone(by_id["12345678-m2"].gross)
+        self.assertEqual(by_id["12345678-m1"].stage, "payout")
+        self.assertEqual(by_id["12345678-m2"].stage, "payout")  # one payout settles one unpriced milestone
+
+
+def ledger_row(row_id, key, amount, day, currency="THB", received=True, **extra):
+    return {"id": row_id, "idempotency_key": key, "amount": amount, "currency": currency, "revenue_date": day,
+            "received": received, "entry_type": "revenue", "source_name": extra.get("source_name", "Example"),
+            "description": extra.get("description", "")}
+
+
+class LedgerTest(unittest.TestCase):
+    def setUp(self):
+        self.orders, _u, _d = ims.build_orders(fastwork_cycle(), TODAY)
+        self.by_ref = {o.ref or o.buyer: o for o in self.orders}
+
+    def test_match_passes(self):
+        rows = [
+            ledger_row(1, "fastwork-v1:buyeralpha:2030-01-05", 1000.0, "2030-01-05"),   # exact legacy key
+            ledger_row(2, "recovery-example:2030-02", 1000.0, "2030-02-01", received=False),  # fuzzy, same cycle
+            ledger_row(3, "manual-example", 500.0, "2030-02-12", currency="USD"),         # other currency
+            ledger_row(4, "upwork-example", 500.0, "2030-02-12", description="Upwork job"),  # other platform
+        ]
+        matched = ims.match_ledger(self.orders, rows)
+        self.assertEqual(matched[self.by_ref["TESTAA11"].id][1], "key")
+        self.assertEqual(matched[self.by_ref["TESTCC33"].id][0]["id"], 2)
+        self.assertNotIn(self.by_ref["TESTBB22"].id, matched)
+
+    def test_plan_and_apply(self):
+        rows = [ledger_row(1, "fastwork-v1:buyeralpha:2030-01-05", 1000.0, "2030-01-05"),
+                ledger_row(2, "recovery-example:2030-02", 1000.0, "2030-02-01", received=False),
+                ledger_row(5, "manual-gamma", 480.0, "2030-02-12", received=True)]
+        matched = ims.match_ledger(self.orders, rows)
+        actions = ims.plan_actions(self.orders, matched, dt.date(2030, 1, 1))
+        kinds = sorted((a["action"], a.get("row")) for a in actions)
+        self.assertIn(("mark_received", 2), kinds)
+        fixes = {a["row"]: a for a in actions if a["action"] == "fix_amount"}
+        self.assertEqual((fixes[2]["diff"], fixes[2]["writable"]), (-20.0, False))
+        self.assertEqual((fixes[5]["diff"], fixes[5]["writable"]), (20.0, True))
+        adds = [a["fields"] for a in actions if a["action"] == "add"]
+        self.assertEqual([a["idempotency_key"] for a in adds], ["fastwork-mail-v1:buyerdelta-2030-03-28"])
+        self.assertEqual((adds[0]["amount"], adds[0]["received"], adds[0]["source_type"]), (300.0, False, "subscription"))
+        self.assertNotIn("{", adds[0]["notes"])  # the API rejects JSON-looking notes
+
+        ledger = FakeLedger()
+        done = ims.apply_actions(ledger, actions, fix_amounts=False)
+        self.assertEqual([c[0] for c in ledger.calls], ["add", "update"])
+        self.assertEqual(ledger.calls[1], ("update", 2, {"received": True}))
+        self.assertEqual(len(done), 2)
+
+        ledger = FakeLedger()
+        done = ims.apply_actions(ledger, actions, fix_amounts=True)
+        top_up = [c for c in ledger.calls if c[0] == "add" and c[1]["idempotency_key"].endswith(":fix:5")]
+        self.assertEqual(top_up[0][1]["amount"], 20.0)
+        self.assertTrue(any("blocked row 2" in line for line in done))  # never a fake refund
+        self.assertFalse(any(c[1].get("amount", 0) < 0 for c in ledger.calls if c[0] == "add"))
+
+    def test_needs_owner_when_gross_is_unknown(self):
+        events = [fw_approved("TESTDD44", "buyer-eps", "640.00", "2030-03-10", "a9")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        actions = ims.plan_actions(orders, {}, dt.date(2030, 1, 1))
+        self.assertEqual([a["action"] for a in actions], ["needs_owner"])
+
+    def test_stuck(self):
+        stuck = ims.stuck_list(self.orders, {}, dt.date(2030, 4, 30))
+        reasons = {(s["reason"]) for s in stuck}
+        self.assertEqual(reasons, {"approved_no_payout", "paid_not_approved"})
+
+
+class FakeLedger:
+    def __init__(self, rows=None):
+        self.calls = []
+        self.rows = rows or []
+
+    def revenue_all(self, **kwargs):
+        self.calls.append(("read", kwargs))
+        return self.rows, {}
+
+    def add_revenue(self, fields):
+        self.calls.append(("add", fields))
+        return "created", {"id": 100 + len(self.calls)}
+
+    def update_revenue(self, row_id, fields):
+        self.calls.append(("update", row_id, fields))
+        return {"id": row_id}
+
+
+class FakeGmail:
+    """Serves made-up messages per platform query."""
+
+    def __init__(self, mails):
+        self.mails = mails  # platform -> list of (subject, text, day)
+        self.queries = []
+
+    def search(self, query, limit):
+        self.queries.append(query)
+        platform = next(s["platform"] for s in ims.SOURCES if query.startswith(s["query"]))
+        return [f"{platform}:{i}" for i in range(len(self.mails.get(platform, [])))]
+
+    def message(self, message_id):
+        platform, index = message_id.split(":")
+        subject, text, day = self.mails[platform][int(index)]
+        stamp = int(dt.datetime.fromisoformat(day + "T12:00:00+07:00").timestamp() * 1000)
+        return {"id": message_id, "internalDate": str(stamp),
+                "payload": {"mimeType": "text/plain", "headers": [{"name": "Subject", "value": subject}],
+                            "body": {"data": base64.urlsafe_b64encode(text.encode()).decode()}}}
+
+
+class FakeStore:
+    def __init__(self, conflicts=0):
+        self.conflicts = conflicts
+        self.docs = {}
+
+    def get(self, path):
+        return self.docs.get(path)
+
+    def put(self, path, content, *, if_version):
+        from knowledge_store import StoreConflict
+        if self.conflicts:
+            self.conflicts -= 1
+            self.docs[path] = (b"other", 1)
+            raise StoreConflict()
+        current = self.docs.get(path, (b"", 0))[1]
+        assert if_version == current, (if_version, current)
+        self.docs[path] = (content, current + 1)
+        return current + 1
+
+
+class RunTest(unittest.TestCase):
+    MAILS = {"fastwork": [
+        ('ยินดีด้วยคุณ Test Person! ผู้ว่าจ้าง "buyer-alpha" ได้ชำระเงินแล้ว', "งาน: ทำ SEO ตัวอย่าง\nยอดชำระ: 1,000.00 บาท",
+         "2030-03-27"),
+        ("ข่าวใหม่จาก Fastwork", "x", "2030-03-21"),
+    ]}
+
+    def args(self, *extra):
+        return ims.parse_args(["--today", TODAY.isoformat(), "--since", "2030-03-01", *extra])
+
+    def test_dry_run_writes_nothing(self):
+        ledger = FakeLedger()
+        gmail = FakeGmail(self.MAILS)
+        report, text = ims.run(self.args(), gmail=gmail, ledger=ledger)
+        self.assertEqual([c[0] for c in ledger.calls], ["read"])
+        self.assertEqual(report["mode"], "dry-run")
+        self.assertEqual([a["action"] for a in report["actions"]], ["add"])
+        self.assertEqual(len(report["parser_gaps"]), 1)
+        self.assertIn("เพิ่มแถวใหม่", text)
+        self.assertTrue(all("after:2030/01/15" in q for q in gmail.queries))  # 45 days of context before --since
+
+    def test_apply_publish_alert(self):
+        ledger = FakeLedger()
+        store = FakeStore(conflicts=1)
+        queued = []
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp) / "state.json"
+            original = ims.STATE_FILE
+            ims.STATE_FILE = state
+            try:
+                report, _text = ims.run(self.args("--apply", "--publish", "--alert"), gmail=FakeGmail(self.MAILS),
+                                        ledger=ledger, store=store, queue=lambda f: (queued.append(f), ("created", f))[1])
+                published = store.docs[ims.STATUS_PATH][0].decode()
+                self.assertNotIn("buyer-alpha", published)  # no buyer handles in the shared summary
+                self.assertNotIn("buyeralpha", published)
+                self.assertIn("SEO รายเดือน", published)
+                self.assertEqual(len(queued), 1)
+                self.assertEqual(queued[0]["dedupe_key"], f"income-watch:{TODAY.isoformat()}")
+                self.assertNotIn("buyer-alpha", queued[0]["message"])
+                # The same news the next day sends nothing; a second run the same day neither.
+                again = ims.send_alert(report, TODAY, state_file=state, queue=lambda f: self.fail("sent twice"))
+                self.assertEqual(again, "nothing new")
+                self.assertEqual(json.loads(state.read_text())["last_alert"], TODAY.isoformat())
+            finally:
+                ims.STATE_FILE = original
+        self.assertEqual([c[0] for c in ledger.calls], ["read", "add"])
+
+    def test_fix_amounts_needs_apply(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            ims.parse_args(["--fix-amounts"])
+
+    def test_gmail_rate_limit_is_retried(self):
+        calls = []
+
+        def request(url, headers=None):
+            calls.append(url)
+            if len(calls) < 3:
+                raise urllib.error.HTTPError(url, 403, "rate", None, io.BytesIO(b""))
+            return {"id": "x"}
+
+        gmail = ims.Gmail(request=request, token="test-token")
+        gmail.sleep = lambda _s: None
+        self.assertEqual(gmail.message("x"), {"id": "x"})
+        self.assertEqual(len(calls), 3)
+
+
+class TimerTest(unittest.TestCase):
+    def test_units(self):
+        folder = ROOT / "infra/templates/income-watch"
+        service = (folder / "income-mail-sync.service").read_text(encoding="utf-8")
+        timer = (folder / "income-mail-sync.timer").read_text(encoding="utf-8")
+        exec_line = next(line for line in service.splitlines() if line.startswith("ExecStart="))
+        self.assertIn('income_mail_sync.py" --apply --publish --alert', exec_line)
+        self.assertNotIn("--fix-amounts", exec_line)
+        self.assertIn("Type=oneshot", service)
+        self.assertIn("OnCalendar=*-*-* 08:43:00 Asia/Bangkok", timer)
+        self.assertIn("Persistent=true", timer)
+
+
+if __name__ == "__main__":
+    unittest.main()

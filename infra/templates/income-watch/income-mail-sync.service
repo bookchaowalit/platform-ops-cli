@@ -1,0 +1,24 @@
+# Not installed by default. Install on the workstation (WSL):
+#   cp infra/templates/income-watch/income-mail-sync.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user start income-mail-sync.service
+#   systemctl --user enable --now income-mail-sync.timer
+# Alert state: ~/.local/state/income-watch/state.json
+[Unit]
+Description=Income watcher: payment mails against the CRM ledger, INCOME-STATUS.md and one daily alert
+Documentation=file://%h/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/scripts/sync/income_mail_sync.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The workstation's Infisical login (Google /google) resolves from the hub folder.
+WorkingDirectory=%h/code/bookchaowalit-empire
+Environment=SECRETS_PROVIDER=infisical INFISICAL_CLI_ENABLED=1
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# Safe writes only: new rows for clearly parsed paid orders and received=true. Amount
+# corrections (--fix-amounts) stay a manual run.
+ExecStart=/bin/bash -c '[ -r "$HOME/.config/solo-empire/environment.sh" ] && . "$HOME/.config/solo-empire/environment.sh"; exec python3 "$HOME/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/scripts/sync/income_mail_sync.py" --apply --publish --alert'
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=true
+StandardInput=null
