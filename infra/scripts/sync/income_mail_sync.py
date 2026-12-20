@@ -353,6 +353,11 @@ class Order:
     def has_money(self) -> bool:
         return any(s in self.stages for s in ("paid", "sale", "approved"))
 
+    @property
+    def uid(self) -> str:
+        """The order's id qualified by its platform (ids of two platforms can be equal)."""
+        return f"{self.platform}:{self.id}"
+
     def short_ref(self) -> str:
         if self.ref:
             return self.ref[-12:]
@@ -477,10 +482,13 @@ def _pick_payment(order: Order, loose: list[Order]) -> Order | None:
 
 def _build_upwork(events: list[Event], today: dt.date) -> tuple[list[Order], int]:
     """Upwork: one order per approved milestone; offers and contract mails attach by contract title."""
-    title_ref: dict[str, str] = {}
+    title_refs: dict[str, set[str]] = {}
     for event in events:
         if event.ref and event.work:
-            title_ref.setdefault(_norm(event.work), event.ref)
+            title_refs.setdefault(_norm(event.work), set()).add(event.ref)
+    # A title shared by several contracts cannot tie an offer (no contract number) to one of them.
+    shared = {title for title, refs in title_refs.items() if len(refs) > 1}
+    title_ref = {title: next(iter(refs)) for title, refs in title_refs.items() if title not in shared}
     contracts: dict[str, list[Event]] = {}
     for event in events:
         if event.stage == "payout":
@@ -506,6 +514,8 @@ def _build_upwork(events: list[Event], today: dt.date) -> tuple[list[Order], int
                     order.add(event)
             order.add(approval)
             order.ref = f"{key}-{stable}" if not key.startswith("title-") else None
+            if approval.amount is None and _norm(approval.work) in shared:
+                order.ambiguous = True  # its offer cannot be told apart: amount unknown, reported
             orders.append(order)
         if not approvals:
             order = Order("upwork", key, setup[0].currency if setup else "USD")
@@ -688,14 +698,14 @@ def match_ledger(orders: list[Order], rows: list[dict[str, Any]]) -> dict[str, t
         owners = [o for o in money_orders if key in legacy_keys(o)]
         for order in owners:
             order.plausible_rows.add(int(row["id"]))
-        owners = [o for o in owners if o.id not in matched
+        owners = [o for o in owners if o.uid not in matched
                   and (row.get("currency") or "THB").upper() == o.currency]
         if not owners:
             continue
         ledger_amount = float(row.get("amount") or 0)
         best = min(owners, key=lambda o: (abs((o.gross if o.gross is not None else o.net or 0) - ledger_amount),
                                           o.revenue_date))
-        matched[best.id] = (row, "key")
+        matched[best.uid] = (row, "key")
         claimed.add(int(row["id"]))
         for other in owners:
             if other is not best:
@@ -707,8 +717,8 @@ def match_ledger(orders: list[Order], rows: list[dict[str, Any]]) -> dict[str, t
             if score is None:
                 continue
             order.plausible_rows.add(int(row["id"]))
-            if order.id not in matched and order.row_claimed is None and int(row["id"]) not in claimed:
-                pairs.append((score, order.id, int(row["id"])))
+            if order.uid not in matched and order.row_claimed is None and int(row["id"]) not in claimed:
+                pairs.append((score, order.uid, int(row["id"])))
     by_id = {int(r["id"]): r for r in revenue_rows}
     used = set(claimed)
     for score, order_id, row_id in sorted(pairs):
@@ -724,8 +734,7 @@ def match_ledger(orders: list[Order], rows: list[dict[str, Any]]) -> dict[str, t
 
 OWN_KEY = re.compile(r"^[a-z]+-mail-v1:")
 BUYER_BLOCK = (0.20, 31)               # (b) a row naming this buyer: amount within 20%, date within 31 days
-ANON_BLOCK = (0.10, 20)                # (c) a row naming no buyer and no platform key: 10%, 20 days
-PLATFORM_KEY = re.compile(r"^(?:" + "|".join(KNOWN_PLATFORMS) + r")\b", re.IGNORECASE)
+ANON_BLOCK = (0.10, 20)                # (c) a row naming no buyer of the run: 10%, 20 days, any platform
 
 
 def own_row(order: Order, row: dict[str, Any]) -> bool:
@@ -739,8 +748,8 @@ def add_blockers(order: Order, rows: list[dict[str, Any]], buyers: set[str] | No
 
     A row blocks when (a) it names the order code (whole token, any date); (b) it names this
     buyer, the amount is within 20% and the date within 31 days; or (c) it names no buyer of the
-    run and has no platform key (a recovery-style row), same currency, amount within 10% and date
-    within 20 days. A row that names a different buyer never blocks. ``buyers`` are the buyer
+    run, same currency, amount within 10% and date within 20 days, whatever platform it names (money
+    often arrives through another rail). A row that names a different buyer never blocks. ``buyers`` are the buyer
     names of the whole run (default: this order's own).
     """
     own = _order_names(order)
@@ -765,9 +774,8 @@ def add_blockers(order: Order, rows: list[dict[str, Any]], buyers: set[str] | No
         if named:
             if gap <= BUYER_BLOCK[0] and days <= BUYER_BLOCK[1]:
                 blockers.append(int(row["id"]))
-        elif (not PLATFORM_KEY.match(str(row.get("idempotency_key") or ""))
-              and row_platform(row) in (None, order.platform)
-              and gap <= ANON_BLOCK[0] and days <= ANON_BLOCK[1]):
+        elif gap <= ANON_BLOCK[0] and days <= ANON_BLOCK[1]:
+            # Whatever platform the text names: money often lands through another rail (Etsy via Payoneer).
             blockers.append(int(row["id"]))
     return blockers
 
@@ -800,41 +808,41 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
     for order in orders:
         if not order.has_money:
             continue
-        hit = matched.get(order.id)
+        hit = matched.get(order.uid)
         if (order.revenue_date or since) < since:
             # Paid before the window: only a later stage inside the window may update its booked row.
             later = max((order.stages[s] for s in ("approved", "payout") if s in order.stages), default=None)
             if hit and later and later >= since and not hit[0].get("received"):
                 row, how = hit
                 kind = "mark_received" if own_row(order, row) else "check_received"
-                actions.append({"action": kind, "order": order.id, "platform": order.platform,
+                actions.append({"action": kind, "order": order.uid, "platform": order.platform,
                                 "row": int(row["id"]), "how": how})
             continue
         if hit is None:
             if order.gross is None or not ({"paid", "sale"} & set(order.stages) or order.platform == "upwork"):
-                actions.append({"action": "needs_owner", "order": order.id, "platform": order.platform,
+                actions.append({"action": "needs_owner", "order": order.uid, "platform": order.platform,
                                 "why": "no ledger row and the gross amount is not in the mails"})
                 continue
             blockers = add_blockers(order, rows or [], run_buyers)
             if blockers or rows is None:
                 # A row could already be this order's: report only, never add.
-                actions.append({"action": "check_add", "order": order.id, "platform": order.platform,
+                actions.append({"action": "check_add", "order": order.uid, "platform": order.platform,
                                 "rows": blockers, "amount": order.gross, "currency": order.currency})
                 continue
-            actions.append({"action": "add", "order": order.id, "platform": order.platform,
+            actions.append({"action": "add", "order": order.uid, "platform": order.platform,
                             "fields": add_fields(order)})
             continue
         row, how = hit
         if order.stage in ("approved", "payout") and not row.get("received"):
             # Written only on this tool's own key for the order; any other match is shown for review.
             kind = "mark_received" if own_row(order, row) else "check_received"
-            actions.append({"action": kind, "order": order.id, "platform": order.platform,
+            actions.append({"action": kind, "order": order.uid, "platform": order.platform,
                             "row": int(row["id"]), "how": how})
         if order.gross is not None and abs(float(row.get("amount") or 0) - order.gross) >= DIFF_MIN:
             diff = round(order.gross - float(row.get("amount") or 0), 2)
             # Corrected only on this tool's own key for the order; any other match is shown for review.
             kind = "fix_amount" if own_row(order, row) else "check_amount"
-            actions.append({"action": kind, "order": order.id, "platform": order.platform,
+            actions.append({"action": kind, "order": order.uid, "platform": order.platform,
                             "row": int(row["id"]), "ledger": float(row.get("amount") or 0), "mail": order.gross,
                             "diff": diff, "currency": order.currency, "how": how,
                             "writable": diff > 0, "revenue_date": order.revenue_date.isoformat(),
@@ -862,9 +870,9 @@ def stuck_list(orders: list[Order], matched: dict[str, Any], today: dt.date) -> 
     for order in orders:
         stage = order.stage
         if stage == "paid" and (today - order.stages["paid"]).days > PAID_STUCK_DAYS:
-            out.append({"order": order.id, "reason": "paid_not_approved", "days": (today - order.stages["paid"]).days})
+            out.append({"order": order.uid, "reason": "paid_not_approved", "days": (today - order.stages["paid"]).days})
         if stage == "approved" and (today - order.stages["approved"]).days > PAYOUT_STUCK_DAYS:
-            out.append({"order": order.id, "reason": "approved_no_payout",
+            out.append({"order": order.uid, "reason": "approved_no_payout",
                         "days": (today - order.stages["approved"]).days})
     return out
 
@@ -976,13 +984,13 @@ def build_report(orders: list[Order], matched: dict[str, Any], actions: list[dic
         "today": today.isoformat(), "since": since.isoformat(),
         "mails": counts, "ledger_error": ledger_error, "dead_inquiries": dropped,
         "orders": [{
-            "id": o.id, "platform": o.platform, "ref": o.short_ref(), "buyer": o.buyer, "work": o.work,
+            "id": o.uid, "platform": o.platform, "ref": o.short_ref(), "buyer": o.buyer, "work": o.work,
             "work_type": work_type(o.platform, o.work)[0], "stage": o.stage,
             "stages": {k: v.isoformat() for k, v in sorted(o.stages.items(), key=lambda kv: kv[1])},
             "age_days": (today - o.last_date).days, "gross": o.gross, "net": o.net, "currency": o.currency,
-            "ledger_row": int(matched[o.id][0]["id"]) if o.id in matched else None,
-            "ledger_match": matched[o.id][1] if o.id in matched else None,
-            "stuck": stuck_ids.get(o.id, {}).get("reason"),
+            "ledger_row": int(matched[o.uid][0]["id"]) if o.uid in matched else None,
+            "ledger_match": matched[o.uid][1] if o.uid in matched else None,
+            "stuck": stuck_ids.get(o.uid, {}).get("reason"),
             "before_window": bool(o.revenue_date and o.revenue_date < since),
             "ambiguous": o.ambiguous,
         } for o in sorted(shown, key=lambda o: (o.platform, o.revenue_date or o.last_date))],
@@ -1065,7 +1073,7 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
             lines.append(f"- {names['needs_owner']}: {ref} — ไม่มีแถวในสมุดและอีเมลไม่บอกยอดก่อนหัก")
     ambiguous = [o for o in report["orders"] if o["ambiguous"]]
     if ambiguous:
-        lines += ["", "## จับคู่การจ่ายเงินกับการอนุมัติไม่ได้แน่ชัด (ต้องให้เจ้าของดู)"]
+        lines += ["", "## จับคู่ไม่ได้แน่ชัด (ต้องให้เจ้าของดู)"]
         for o in ambiguous:
             lines.append(f"- {SOURCE_LABEL[o['platform']]} {o['ref']} {o['work_type']} {STAGE_TH.get(o['stage'], o['stage'])} "
                          f"{fmt(o['gross'] if o['gross'] is not None else o['net'], o['currency'])}")
@@ -1123,10 +1131,14 @@ def apply_actions(ledger: Any, actions: list[dict[str, Any]], *, fix_amounts: bo
 
 def book_order(ledger: Any, orders: list[Order], actions: list[dict[str, Any]], order_id: str) -> str:
     """Add the one reported order the owner confirmed (--book), under its own new key, once."""
+    found = [o for o in orders if order_id in (o.uid, o.id)]
+    if len(found) != 1:
+        return (f"book {order_id}: refused, " + ("the id fits several orders; use <platform>:<id>" if found
+                                                 else "no such order"))
+    order = found[0]
     planned = {a["order"]: a["action"] for a in actions}
-    if planned.get(order_id) not in ("check_add", "add"):
+    if planned.get(order.uid) not in ("check_add", "add"):
         return f"book {order_id}: refused, not a reported check_add order"
-    order = next(o for o in orders if o.id == order_id)
     key = order_key(order)
     rows, _totals = ledger.revenue_all()
     if any(str(r.get("idempotency_key")) == key for r in rows):
@@ -1225,7 +1237,8 @@ def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = N
         if ledger is None:
             import crm_ledger  # noqa: PLC0415
             ledger = crm_ledger.open_crm_ledger()
-        rows, _totals = ledger.revenue_all(since=(since - dt.timedelta(days=FAR_DAYS + CONTEXT_DAYS)).isoformat())
+        # The whole ledger: add blocking and own-key checks must see old rows too; --since limits mails only.
+        rows, _totals = ledger.revenue_all()
     except Exception as exc:  # noqa: BLE001 - the mail report is still useful without the ledger
         ledger_error = type(exc).__name__ + (f" {getattr(exc, 'status', '')}" if hasattr(exc, "status") else "")
         ledger = None
@@ -1264,7 +1277,7 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--today", help=argparse.SUPPRESS)
     parser.add_argument("--apply", action="store_true", help="write the safe ledger actions")
     parser.add_argument("--fix-amounts", action="store_true", help="with --apply: amount corrections too")
-    parser.add_argument("--book", metavar="ORDER_ID",
+    parser.add_argument("--book", metavar="PLATFORM:ORDER_ID",
                         help="with --apply: add only this reported check_add order (its own key), nothing else")
     parser.add_argument("--publish", action="store_true", help=f"write {STATUS_PATH} in the knowledge store")
     parser.add_argument("--alert", action="store_true", help="queue one alert a day when something is new")
