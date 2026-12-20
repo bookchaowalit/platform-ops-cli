@@ -323,12 +323,10 @@ class ReviewRoundTwoTest(unittest.TestCase):
         row = ledger_row(8, "fastwork-v1:buyeralpha:2030-03-20", 250.0, "2030-03-20")
         matched = ims.match_ledger(orders, [row])
         self.assertEqual([o.gross for o in orders if o.id in matched], [250.0])
-        actions = ims.plan_actions(orders, matched, dt.date(2030, 3, 1))
-        # The order that lost the key may still be booked there: reported, never added.
-        self.assertEqual([(a["action"], a["amount"], a["rows"]) for a in actions], [("check_add", 100.0, [8])])
-        report = ims.build_report(orders, matched, actions, [], [], [], {}, dt.date(2030, 3, 1), TODAY, None, 0)
-        self.assertIn("ไม่เพิ่มอัตโนมัติ", ims.render_text(report))
-        self.assertEqual(ims.apply_actions(FakeLedger(), actions, fix_amounts=True), [])
+        actions = ims.plan_actions(orders, matched, dt.date(2030, 3, 1), [row])
+        # The row is the 250 order's (closest amount); 100 is more than 20% away, so it does not block.
+        self.assertEqual([(a["action"], a["fields"]["amount"]) for a in actions], [("add", 100.0)])
+        self.assertEqual(actions[0]["fields"]["idempotency_key"], ims.order_key(next(o for o in orders if o.gross == 100)))
 
     def test_claimed_row_leaves_the_fuzzy_pool(self):
         events = [fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-20", "c1"),
@@ -390,8 +388,12 @@ class ReviewRoundThreeTest(unittest.TestCase):
         matched = ims.match_ledger(orders, rows)
         loser = next(o for o in orders if o.gross == 100.0)
         self.assertNotIn(loser.id, matched)
-        actions = ims.plan_actions(orders, matched, dt.date(2030, 3, 1))
-        self.assertEqual([(a["action"], a["rows"]) for a in actions], [("check_add", [13, 14])])
+        actions = ims.plan_actions(orders, matched, dt.date(2030, 3, 1), rows)
+        # Row 14 names this buyer, same amount, a day apart: rule (b) blocks the add.
+        self.assertEqual([(a["action"], a["rows"]) for a in actions], [("check_add", [14])])
+        report = ims.build_report(orders, matched, actions, [], [], [], {}, dt.date(2030, 3, 1), TODAY, None, 0)
+        self.assertIn("ไม่เพิ่มอัตโนมัติ", ims.render_text(report))
+        self.assertEqual(ims.apply_actions(FakeLedger(), actions, fix_amounts=True), [])
 
     def test_rows_naming_a_buyer_go_to_that_buyer(self):
         events = [fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-15", "b1"),
@@ -402,8 +404,8 @@ class ReviewRoundThreeTest(unittest.TestCase):
         owner = {o.buyer: matched[o.id][0]["id"] for o in orders if o.id in matched}
         self.assertEqual(owner, {"buyer-alpha": 15})  # beta's closer date does not steal it
         actions = ims.plan_actions(orders, matched, dt.date(2030, 3, 1), rows)
-        # Beta cannot take alpha's row, but a row that close in amount and date blocks an add.
-        self.assertEqual([(a["action"], a["rows"]) for a in actions], [("check_add", [15])])
+        # Beta cannot take alpha's row, and a row naming another buyer never blocks beta's add.
+        self.assertEqual([a["action"] for a in actions], ["add"])
 
     def test_equal_candidates_are_reported_not_written(self):
         events = [fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-10", "t1"),
@@ -441,19 +443,50 @@ class WriteRulesTest(unittest.TestCase):
         since = dt.date(2030, 3, 1)
         self.assertEqual([a["action"] for a in ims.plan_actions(orders, {}, since, [])], ["add"])
         self.assertEqual([a["action"] for a in ims.plan_actions(orders, {}, since, None)], ["check_add"])
-        cases = {
-            "amount within 50%": ledger_row(20, "manual-a", 28.0, "2030-04-20", currency="USD"),
-            "names the order code, far away": ledger_row(21, "manual-b", 500.0, "2029-01-01", currency="USD",
-                                                         description="Etsy order 9990010"),
-            "same amount 45 days away": ledger_row(22, "manual-c", 20.0, "2030-04-24", currency="USD"),
-        }
-        for why, row in cases.items():
-            actions = ims.plan_actions(orders, ims.match_ledger(orders, [row]), since, [row])
-            self.assertEqual([(a["action"], a["rows"]) for a in actions], [("check_add", [row["id"]])], why)
-        far = [ledger_row(23, "manual-d", 20.0, "2030-03-10", currency="THB"),
-               ledger_row(24, "manual-e", 20.0, "2030-03-10", currency="USD", description="Upwork job")]
-        self.assertEqual([a["action"] for a in ims.plan_actions(orders, ims.match_ledger(orders, far), since, far)],
-                         ["add"])
+
+        def plan(row):
+            return [(a["action"], a.get("rows")) for a in
+                    ims.plan_actions(orders, ims.match_ledger(orders, [row]), since, [row])]
+
+        # (c) a recovery-style row (no buyer, no platform key): 10% and 20 days.
+        # 21.5 is 7.5% away: no report match (5%), but close enough to block (10%).
+        self.assertEqual(plan(ledger_row(20, "recovery-x:2030-03", 21.5, "2030-03-25", currency="USD")),
+                         [("check_add", [20])])
+        self.assertEqual(plan(ledger_row(21, "recovery-x:2030-04", 21.5, "2030-04-05", currency="USD"))[0][0], "add")
+        self.assertEqual(plan(ledger_row(22, "recovery-x:2030-03b", 25.0, "2030-03-12", currency="USD"))[0][0], "add")
+        # A platform key with no buyer is not a recovery row: (c) does not apply.
+        self.assertEqual(plan(ledger_row(23, "etsy-v1:shop:2030-03-10", 21.5, "2030-03-10", currency="USD"))[0][0],
+                         "add")
+        # Another currency never blocks.
+        self.assertEqual(plan(ledger_row(24, "manual-d", 20.0, "2030-03-10", currency="THB"))[0][0], "add")
+
+    def test_rule1_named_rows(self):
+        events = [fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-03-10", "y1"),
+                  fw_paid("buyer-beta", "500.00", "งานตัวอย่าง", "2030-03-10", "y2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        alpha = next(o for o in orders if o.buyer == "buyer-alpha")
+        since = dt.date(2030, 3, 1)
+
+        def plan(row):
+            return {a["order"]: a["action"] for a in
+                    ims.plan_actions(orders, ims.match_ledger(orders, [row]), since, [row])}[alpha.id]
+
+        # (b) this buyer: within 20% and 31 days blocks; further away it does not.
+        self.assertEqual(plan(ledger_row(30, "manual-1", 1150.0, "2030-04-05", description="Fastwork buyer-alpha")),
+                         "check_add")
+        self.assertEqual(plan(ledger_row(31, "manual-2", 1000.0, "2030-04-15", description="Fastwork buyer-alpha")),
+                         "add")
+        self.assertEqual(plan(ledger_row(32, "manual-3", 1300.0, "2030-03-10", description="Fastwork buyer-alpha")),
+                         "add")
+        # A row naming a different buyer never blocks, even with the same amount and date.
+        self.assertEqual(plan(ledger_row(33, "manual-4", 1000.0, "2030-03-10", description="Fastwork buyer-beta")),
+                         "add")
+
+    def test_rule1_ref_blocks_at_any_date(self):
+        orders, _u, _d = ims.build_orders([self.sale("9990014", "20.00", "2030-03-10", "w6")], TODAY)
+        row = ledger_row(34, "manual-g", 500.0, "2027-01-01", currency="USD", description="Etsy order 9990014")
+        actions = ims.plan_actions(orders, ims.match_ledger(orders, [row]), dt.date(2030, 3, 1), [row])
+        self.assertEqual([(a["action"], a["rows"]) for a in actions], [("check_add", [34])])
 
     def test_rule1_same_ref_with_a_different_amount_is_reported(self):
         orders, _u, _d = ims.build_orders([self.sale("9990011", "20.00", "2030-03-10", "w2")], TODAY)
@@ -486,6 +519,65 @@ class WriteRulesTest(unittest.TestCase):
         self.assertEqual([(e.amount, e.ambiguous) for e in unmatched], [(17.4, True)])
         report = ims.build_report(orders, {}, [], [], [], unmatched, {}, dt.date(2030, 3, 1), TODAY, None, 0)
         self.assertIn("เข้าได้กับหลายออเดอร์", ims.render_text(report))
+
+
+class BookTest(unittest.TestCase):
+    MAILS = {"fastwork": [('ผู้ว่าจ้าง "buyer-alpha" ได้ชำระเงินแล้ว', "งาน: ทำ SEO ตัวอย่าง\nยอดชำระ: 1,000.00 บาท",
+                           "2030-03-27")]}
+
+    def test_book_adds_one_check_add_order_once(self):
+        ledger = StoringLedger([ledger_row(40, "recovery-x:2030-03", 1080.0, "2030-03-25")])  # blocks the add
+        args = ["--today", TODAY.isoformat(), "--since", "2030-03-01"]
+        report, _text = ims.run(ims.parse_args(args), gmail=FakeGmail(self.MAILS), ledger=ledger)
+        check = [a for a in report["actions"] if a["action"] == "check_add"]
+        self.assertEqual(len(check), 1)
+        order_id = check[0]["order"]
+        report, _text = ims.run(ims.parse_args(args + ["--apply", "--book", order_id]),
+                                gmail=FakeGmail(self.MAILS), ledger=ledger)
+        added = [c for c in ledger.calls if c[0] == "add"]
+        self.assertEqual(len(added), 1)
+        self.assertTrue(added[0][1]["idempotency_key"].startswith("fastwork-mail-v1:buyeralpha-2030-03-27-"))
+        self.assertIn("created", report["applied"][0])
+        # A second run is a no-op: the order now has its own row.
+        report, _text = ims.run(ims.parse_args(args + ["--apply", "--book", order_id]),
+                                gmail=FakeGmail(self.MAILS), ledger=ledger)
+        self.assertEqual(len([c for c in ledger.calls if c[0] == "add"]), 1)
+        self.assertIn("refused", report["applied"][0])
+
+    def test_book_refuses_other_orders_and_needs_apply(self):
+        ledger = StoringLedger([])
+        report, _text = ims.run(ims.parse_args(["--today", TODAY.isoformat(), "--since", "2030-03-01",
+                                                "--apply", "--book", "no-such-order"]),
+                                gmail=FakeGmail(self.MAILS), ledger=ledger)
+        self.assertIn("refused", report["applied"][0])
+        self.assertEqual([c for c in ledger.calls if c[0] == "add"], [])
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            ims.parse_args(["--book", "x"])
+
+
+class StoringLedger:
+    """A fake ledger that keeps what is added (made-up rows only)."""
+
+    def __init__(self, rows):
+        self.rows = list(rows)
+        self.calls = []
+
+    def revenue_all(self, **kwargs):
+        self.calls.append(("read", kwargs))
+        return list(self.rows), {}
+
+    def add_revenue(self, fields):
+        self.calls.append(("add", fields))
+        for row in self.rows:
+            if row["idempotency_key"] == fields["idempotency_key"]:
+                return "existing", row
+        row = dict(fields, id=100 + len(self.rows), entry_type="revenue")
+        self.rows.append(row)
+        return "created", row
+
+    def update_revenue(self, row_id, fields):
+        self.calls.append(("update", row_id, fields))
+        return {"id": row_id}
 
 
 class FakeLedger:

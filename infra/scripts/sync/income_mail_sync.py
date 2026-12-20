@@ -674,7 +674,7 @@ def match_ledger(orders: list[Order], rows: list[dict[str, Any]]) -> dict[str, t
     A row whose text names a buyer of this run can only go to that buyer. When a row had another
     candidate order at the same level, or an order another candidate row at the same level, the
     pair is marked "contested": it is shown for review, never written. Every order also records
-    its plausible rows (``plausible_rows``): an order with any is never added automatically.
+    its plausible rows (``plausible_rows``, for the report; adds are gated by add_blockers).
     """
     revenue_rows = [r for r in rows if (r.get("entry_type") or "revenue") == "revenue"]
     money_orders = [o for o in orders if o.has_money]
@@ -722,9 +722,10 @@ def match_ledger(orders: list[Order], rows: list[dict[str, Any]]) -> dict[str, t
     return matched
 
 
-ADD_GATE_AMOUNT = 0.5   # an add is blocked by any row within 50% of the amount ...
-ADD_GATE_DAYS = 60      # ... and 60 days of the date (same currency, platform same or unknown)
 OWN_KEY = re.compile(r"^[a-z]+-mail-v1:")
+BUYER_BLOCK = (0.20, 31)               # (b) a row naming this buyer: amount within 20%, date within 31 days
+ANON_BLOCK = (0.10, 20)                # (c) a row naming no buyer and no platform key: 10%, 20 days
+PLATFORM_KEY = re.compile(r"^(?:" + "|".join(KNOWN_PLATFORMS) + r")\b", re.IGNORECASE)
 
 
 def own_row(order: Order, row: dict[str, Any]) -> bool:
@@ -733,29 +734,59 @@ def own_row(order: Order, row: dict[str, Any]) -> bool:
     return bool(OWN_KEY.match(key)) and key == order_key(order)
 
 
-def add_blockers(order: Order, rows: list[dict[str, Any]]) -> list[int]:
+def add_blockers(order: Order, rows: list[dict[str, Any]], buyers: set[str] | None = None) -> list[int]:
     """Ledger rows that might already hold this order; an add is written only when there is none.
 
-    Deliberately wide: same currency and platform (or none named) with the amount within 50% and
-    the date within 60 days, or any row whose key or text names the order code or buyer.
+    A row blocks when (a) it names the order code (whole token, any date); (b) it names this
+    buyer, the amount is within 20% and the date within 31 days; or (c) it names no buyer of the
+    run and has no platform key (a recovery-style row), same currency, amount within 10% and date
+    within 20 days. A row that names a different buyer never blocks. ``buyers`` are the buyer
+    names of the whole run (default: this order's own).
     """
-    names = _order_names(order) | ({slug(order.ref)} if order.ref else set())
-    names.discard("unknown")
+    own = _order_names(order)
+    buyers = (buyers or set()) | own
+    ref = slug(order.ref) if order.ref else None
     amount = order.gross if order.gross is not None else order.net
     blockers = []
     for row in rows:
         if (row.get("entry_type") or "revenue") != "revenue":
             continue
-        if row_handles(row) & names or str(row.get("idempotency_key")) in legacy_keys(order):
+        handles = row_handles(row)
+        named = handles & buyers
+        if named and not (named & own):
+            continue  # another buyer's row
+        if ref and ref != "unknown" and ref in handles:
             blockers.append(int(row["id"]))
             continue
-        if (row.get("currency") or "THB").upper() != order.currency or row_platform(row) not in (None, order.platform):
+        if (row.get("currency") or "THB").upper() != order.currency or amount is None:
             continue
         days = abs((dt.date.fromisoformat(str(row["revenue_date"])[:10]) - order.revenue_date).days)
-        ledger_amount = float(row.get("amount") or 0)
-        if days <= ADD_GATE_DAYS and (amount is None or abs(ledger_amount - amount) <= ADD_GATE_AMOUNT * amount):
+        gap = abs(float(row.get("amount") or 0) - amount) / max(amount, 1.0)
+        if named:
+            if gap <= BUYER_BLOCK[0] and days <= BUYER_BLOCK[1]:
+                blockers.append(int(row["id"]))
+        elif (not PLATFORM_KEY.match(str(row.get("idempotency_key") or ""))
+              and row_platform(row) in (None, order.platform)
+              and gap <= ANON_BLOCK[0] and days <= ANON_BLOCK[1]):
             blockers.append(int(row["id"]))
     return blockers
+
+
+def add_fields(order: Order) -> dict[str, Any]:
+    """The ledger row this tool writes for an order (its own key)."""
+    label, source_type = work_type(order.platform, order.work)
+    return {
+        "source_type": source_type,
+        "source_name": (order.work or label)[:300],
+        "amount": order.gross,
+        "currency": order.currency,
+        "revenue_date": order.revenue_date.isoformat(),
+        "description": f"{SOURCE_LABEL[order.platform]} order {order.short_ref()} - {label}",
+        "notes": (f"Booked by income_mail_sync from the {order.platform} mails; gross amount; "
+                  f"stage {order.stage} on {order.last_date.isoformat()}"),
+        "received": order.stage in ("approved", "payout"),
+        "idempotency_key": order_key(order),
+    }
 
 
 def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], str]], since: dt.date,
@@ -765,6 +796,7 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
     (the row carries this tool's own exact key for the order). Everything else is check_*.
     ``rows=None`` means the ledger is unknown, so nothing is added."""
     actions: list[dict[str, Any]] = []
+    run_buyers = {name for o in orders for name in _order_names(o)}
     for order in orders:
         if not order.has_money:
             continue
@@ -783,26 +815,14 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
                 actions.append({"action": "needs_owner", "order": order.id, "platform": order.platform,
                                 "why": "no ledger row and the gross amount is not in the mails"})
                 continue
-            blockers = sorted(set(order.plausible_rows) | set(add_blockers(order, rows or [])))
+            blockers = add_blockers(order, rows or [], run_buyers)
             if blockers or rows is None:
                 # A row could already be this order's: report only, never add.
                 actions.append({"action": "check_add", "order": order.id, "platform": order.platform,
                                 "rows": blockers, "amount": order.gross, "currency": order.currency})
                 continue
-            label, source_type = work_type(order.platform, order.work)
-            received = order.stage in ("approved", "payout")
-            actions.append({"action": "add", "order": order.id, "platform": order.platform, "fields": {
-                "source_type": source_type,
-                "source_name": (order.work or label)[:300],
-                "amount": order.gross,
-                "currency": order.currency,
-                "revenue_date": order.revenue_date.isoformat(),
-                "description": f"{SOURCE_LABEL[order.platform]} order {order.short_ref()} - {label}",
-                "notes": (f"Booked by income_mail_sync from the {order.platform} mails; gross amount; "
-                          f"stage {order.stage} on {order.last_date.isoformat()}"),
-                "received": received,
-                "idempotency_key": order_key(order),
-            }})
+            actions.append({"action": "add", "order": order.id, "platform": order.platform,
+                            "fields": add_fields(order)})
             continue
         row, how = hit
         if order.stage in ("approved", "payout") and not row.get("received"):
@@ -1101,6 +1121,20 @@ def apply_actions(ledger: Any, actions: list[dict[str, Any]], *, fix_amounts: bo
     return done
 
 
+def book_order(ledger: Any, orders: list[Order], actions: list[dict[str, Any]], order_id: str) -> str:
+    """Add the one reported order the owner confirmed (--book), under its own new key, once."""
+    planned = {a["order"]: a["action"] for a in actions}
+    if planned.get(order_id) not in ("check_add", "add"):
+        return f"book {order_id}: refused, not a reported check_add order"
+    order = next(o for o in orders if o.id == order_id)
+    key = order_key(order)
+    rows, _totals = ledger.revenue_all()
+    if any(str(r.get("idempotency_key")) == key for r in rows):
+        return f"book {order_id}: refused, {key} already exists"
+    outcome, row = ledger.add_revenue(add_fields(order))
+    return f"book {key}: {outcome} (row {row.get('id')})"
+
+
 def publish(store: Any, text: str) -> int:
     from knowledge_store import StoreConflict  # noqa: PLC0415
 
@@ -1201,7 +1235,10 @@ def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = N
     report = build_report(orders, matched, actions, stuck, gaps, unmatched_payouts, counts, since, today,
                           ledger_error, dropped)
     applied = None
-    if args.apply and ledger is not None:
+    if args.apply and ledger is not None and args.book:
+        applied = [book_order(ledger, orders, actions, args.book)]
+        report["applied"] = applied
+    elif args.apply and ledger is not None:
         applied = apply_actions(ledger, actions, fix_amounts=args.fix_amounts)
         report["applied"] = applied
     report["mode"] = "apply" if args.apply else "dry-run"
@@ -1227,6 +1264,8 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--today", help=argparse.SUPPRESS)
     parser.add_argument("--apply", action="store_true", help="write the safe ledger actions")
     parser.add_argument("--fix-amounts", action="store_true", help="with --apply: amount corrections too")
+    parser.add_argument("--book", metavar="ORDER_ID",
+                        help="with --apply: add only this reported check_add order (its own key), nothing else")
     parser.add_argument("--publish", action="store_true", help=f"write {STATUS_PATH} in the knowledge store")
     parser.add_argument("--alert", action="store_true", help="queue one alert a day when something is new")
     parser.add_argument("--json", action="store_true", help="print JSON instead of the Thai summary")
@@ -1234,6 +1273,8 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.fix_amounts and not args.apply:
         parser.error("--fix-amounts needs --apply")
+    if args.book and not args.apply:
+        parser.error("--book needs --apply")
     return args
 
 
