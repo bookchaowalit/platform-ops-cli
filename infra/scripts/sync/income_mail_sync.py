@@ -29,7 +29,9 @@ answer's ``adjusted.net_amount`` must equal the target, else the decision is ``f
 answers are refused with their code; 503, 5xx, a timeout or a lost connection are refused as
 "ledger not ready / unknown result" with no second write of any kind. Right before each POST the
 row and its adjustments are read again and the delta is target minus that fresh net (nothing when
-it is already there). Keys start with ``adj:``; old top-up rows still count as corrections.
+it is already there). Keys start with ``adj:``; old top-up rows still count as corrections, but a
+row that has any is refused ("row has legacy top-up rows; correct them first") because the API net
+does not include them.
 Nothing is ever written as a fake refund. Known limit: one writer at a time. The server does not
 take an expected net, so a correction someone else posts between that fresh read and the POST
 is not seen; run one income watcher (and no hand edits of the same row) at a time.
@@ -1001,6 +1003,17 @@ def ledger_net(row: dict[str, Any], rows: list[dict[str, Any]]) -> float:
     return round(float(row.get("amount") or 0) + sum(float(o.get("amount") or 0) for o in _api_net_rows(row, rows)), 2)
 
 
+LEGACY_TOP_UPS = "row has legacy top-up rows; correct them first"
+
+
+def legacy_top_ups(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[int]:
+    """Ids of old top-up revenue rows (``<platform>-mail-v1:fix:...`` keys) whose chain ends at ``row``."""
+    by_id = {int(r["id"]): r for r in rows}
+    return [int(o["id"]) for o in rows if str(o.get("id")) != str(row["id"])
+            and (o.get("entry_type") or "revenue") == "revenue" and TOPUP_KEY.match(str(o.get("idempotency_key") or ""))
+            and int(root_row(o, by_id)["id"]) == int(row["id"])]
+
+
 def adjustment_count(row: dict[str, Any], rows: list[dict[str, Any]]) -> int:
     """Adjustment entries already on the root (the sequence of owner correction keys)."""
     return sum(1 for o in _api_net_rows(row, rows) if o.get("entry_type") == "adjustment")
@@ -1846,6 +1859,9 @@ def adjust_to_target(ledger: Any, row_id: int, target_of: Callable[[dict[str, An
     root = next((r for r in rows if int(r["id"]) == int(row_id)), None)
     if root is None:
         return "refused", f"row {row_id} is not in the ledger any more", None
+    if legacy_top_ups(root, rows):
+        # The revenue page counts them, the adjustment API does not: no correction until they are gone.
+        return "refused", LEGACY_TOP_UPS, None
     net = ledger_net(root, rows)
     target = round(target_of(root, rows), 2)
     delta = round(target - net, 2)

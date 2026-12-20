@@ -1491,14 +1491,21 @@ class AdjustmentApiTest(unittest.TestCase):
         self.assertIn("row 1 now 800.00", report["adjust"]["detail"])
 
     def test_adjust_of_a_correction_row_targets_its_root(self):
+        ledger = AdjustingLedger(revenue_rows())  # row 4 is a refund of row 2 (500 - 50 = 450)
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "4", "--to", "470", "--reason", "made-up"])
+        report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
+        self.assertEqual([(c[1], c[2]) for c in ledger.calls if c[0] == "adjust"], [(2, 20.0)])
+        self.assertEqual(report["adjust"]["outcome"], "written")
+        self.assertIn("corrected its root row 2", report["adjust"]["detail"])
+        # A root with a legacy top-up row is refused, for the owner command and the tool's own fix.
         rows = revenue_rows() + [ledger_row(50, "fastwork-mail-v1:fix:2:1:to-600.00", 100.0, "2030-02-11")]
         ledger = AdjustingLedger(rows)
         args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "50", "--to", "470", "--reason", "made-up"])
         report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
-        self.assertEqual([c[1] for c in ledger.calls if c[0] == "adjust"], [2])
-        self.assertEqual(report["adjust"]["outcome"], "written")
-        self.assertIn("corrected its root row 2", report["adjust"]["detail"])
-        # The tool's own amount fix also lands on the root, with the old top-up still counted.
+        self.assertEqual((report["adjust"]["outcome"], report["adjust"]["detail"].split(" (")[0]),
+                         ("refused", ims.LEGACY_TOP_UPS))
+        self.assertEqual(log_lines()[-1]["outcome"], "refused")
+        self.assertEqual([c for c in ledger.calls if c[0] == "adjust"], [])
         orders, _u, _d = ims.build_orders([fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-03-02", "v1")], TODAY)
         own = ledger_row(26, ims.order_key(orders[0]), 1000.0, "2030-03-02")
         top = ledger_row(27, "fastwork-mail-v1:fix:26", 50.0, "2030-03-05")
@@ -1507,8 +1514,9 @@ class AdjustmentApiTest(unittest.TestCase):
         fix = next(a for a in actions if a["action"] == "fix_amount")
         self.assertEqual((fix["row"], fix["diff"]), (26, -50.0))
         ims.apply_actions(ledger, actions, fix_amounts=True)
-        self.assertEqual(fix["outcome"], "written")
-        self.assertEqual(ims.effective_amount(own, ledger.rows), 1000.0)
+        self.assertEqual((fix["outcome"], fix["result"]), ("refused", ims.LEGACY_TOP_UPS))
+        self.assertEqual([c for c in ledger.calls if c[0] == "adjust"], [])
+        self.assertEqual(ims.legacy_top_ups(own, ledger.rows), [27])
 
     def test_increase_uses_the_endpoint_and_never_falls_back(self):
         orders, _u, _d = ims.build_orders([fw_paid("buyer-alpha", "1,200.00", "งานตัวอย่าง", "2030-03-02", "v1")], TODAY)
@@ -1671,7 +1679,7 @@ class CodexRoundEightTest(unittest.TestCase):
                 dict(ledger_row(3, "stripe:txn:y:fee", -15.0, "2030-01-21"), entry_type="dispute_fee",
                      adjusts_revenue_id=1),
                 dict(ledger_row(4, "adj:z", 15.0, "2030-01-22"), entry_type="adjustment", adjusts_revenue_id=3),
-                ledger_row(5, "fastwork-mail-v1:fix:1", 50.0, "2030-01-23")]  # a legacy top-up: not in the API net
+                ]
         self.assertEqual(ims.ledger_net(rows[0], rows), 800.0)
         ledger = AdjustingLedger(rows)
         report = self.owner(ledger, "900")
