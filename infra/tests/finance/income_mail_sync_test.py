@@ -1755,5 +1755,60 @@ class CodexRoundTenTest(unittest.TestCase):
         self.assertEqual(summary["pending_rows"][0]["amount"], 0.2)
 
 
+
+class CodexRoundElevenTest(unittest.TestCase):
+    def setUp(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+
+    def test_orders_sharing_one_row_are_never_fixed(self):
+        def milestone(amount, mail_id):
+            order = ims.Order("upwork", "12345678-abcdef", "USD", ref="12345678-abcdef")
+            order.add(ims.Event("upwork", "approved", dt.date(2030, 3, 5), amount, "USD", ref="12345678",
+                                work="Example Funnel Audit", milestone="Step one", mail_id=mail_id))
+            return order
+
+        orders = [milestone(80.0, "u1"), milestone(120.0, "u2")]  # same milestone name, two amounts
+        row = ledger_row(70, ims.order_key(orders[0]), 100.0, "2030-03-05", currency="USD")
+        actions = ims.plan_actions(orders, ims.match_ledger(orders, [row]), dt.date(2030, 3, 1), [row])
+        amounts = [a for a in actions if a["action"] in ("fix_amount", "check_amount")]
+        self.assertEqual([(a["action"], a["how"]) for a in amounts],
+                         [("check_amount", "shared row (several orders map to it)")] * 2)
+        ledger = AdjustingLedger([row])
+        ims.apply_actions(ledger, actions, fix_amounts=True)
+        self.assertEqual([c for c in ledger.calls if c[0] == "adjust"], [])
+
+    def test_mail_fixes_never_override_the_latest_owner_adjust(self):
+        orders, _u, _d = ims.build_orders([fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-03-02", "v1")], TODAY)
+        own = ledger_row(26, ims.order_key(orders[0]), 1000.0, "2030-03-02")
+        owner = dict(ledger_row(27, "adj:owner-adjust-v1:26:1:to-900.00:abcd1234", -100.0, "2030-03-02"),
+                     entry_type="adjustment", adjusts_revenue_id=26)
+        rows = [own, owner]
+        actions = ims.plan_actions(orders, ims.match_ledger(orders, rows), dt.date(2030, 3, 1), rows)
+        self.assertEqual([(a["action"], a["how"]) for a in actions], [("check_amount", "owner --adjust is the latest correction")])
+        # A later correction by the tool (written before this rule) gives the mails their say again.
+        rows.append(dict(ledger_row(28, "adj:fastwork-mail-v1:26:2:to-1000.00", 100.0, "2030-03-03"),
+                         entry_type="adjustment", adjusts_revenue_id=26))
+        self.assertEqual(ims.plan_actions(orders, ims.match_ledger(orders, rows), dt.date(2030, 3, 1), rows), [])
+
+    def test_same_owner_adjust_after_another_correction_is_written_again(self):
+        digest = ims._digest("made-up", 8)
+        rows = [ledger_row(1, "k1", 1000.0, "2030-01-05", source_name="ทำ SEO ตัวอย่าง"),
+                dict(ledger_row(2, f"adj:owner-adjust-v1:1:1:to-900.00:{digest}", -100.0, "2030-01-06"),
+                     entry_type="adjustment", adjusts_revenue_id=1),
+                dict(ledger_row(3, "adj:fastwork-mail-v1:1:2:to-1000.00", 100.0, "2030-01-07"),
+                     entry_type="adjustment", adjusts_revenue_id=1)]  # the mails moved it back to 1,000
+        ledger = AdjustingLedger(rows)
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "1", "--to", "900",
+                               "--reason", "made-up"])
+        report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
+        self.assertEqual(report["adjust"]["outcome"], "written")
+        self.assertEqual([(c[2], c[3]) for c in ledger.calls if c[0] == "adjust"],
+                         [(-100.0, f"adj:owner-adjust-v1:1:3:to-900.00:{digest}")])
+        self.assertEqual(ims.ledger_net(rows[0], ledger.rows), 900.0)
+        # Run again now: the owner's own correction is the newest, so it is already applied.
+        report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
+        self.assertEqual(report["adjust"]["outcome"], "skipped")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -32,7 +32,8 @@ row and its adjustments are read again and the delta is target minus that fresh 
 it is already there). Keys start with ``adj:``; old top-up rows still count as corrections, but a
 row that has any is refused ("row has legacy top-up rows; correct them first") because the API net
 does not include them.
-Nothing is ever written as a fake refund. Known limit: one writer at a time. The server does not
+Automatic amount fixes stay report-only (check_amount) when several orders map to one row or when
+the newest correction on the row is an owner ``--adjust``. Nothing is ever written as a fake refund. Known limit: one writer at a time. The server does not
 take an expected net, so a correction someone else posts between that fresh read and the POST
 is not seen; run one income watcher (and no hand edits of the same row) at a time.
 ``--adjust ROW --to TARGET --reason TEXT`` (with ``--apply``) sets one row's net to an absolute
@@ -856,6 +857,14 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
     ``rows=None`` means the ledger is unknown, so nothing is added."""
     actions: list[dict[str, Any]] = []
     run_buyers = {name for o in orders for name in _order_names(o)}
+    # A ledger row that several orders map to (two Upwork milestones with the same name share an id)
+    # is never corrected automatically: each would pull it to its own amount, run after run.
+    per_row: dict[int, int] = {}
+    for order in orders:
+        shared_hit = matched.get(order.uid) if order.has_money else None
+        if shared_hit:
+            per_row[int(shared_hit[0]["id"])] = per_row.get(int(shared_hit[0]["id"]), 0) + 1
+    by_id = {int(r["id"]): r for r in rows or []}
     for order in orders:
         if not order.has_money:
             continue
@@ -895,13 +904,17 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
             kind = "mark_received" if own_row(order, row) else "check_received"
             actions.append({"action": kind, "order": order.uid, "platform": order.platform,
                             "row": int(row["id"]), "how": how})
-        root = root_row(row, {int(r["id"]): r for r in rows or []})
+        root = root_row(row, by_id)
         booked = effective_amount(root, rows or [])
         if order.gross is not None and abs(booked - order.gross) >= DIFF_MIN:
             diff = round(order.gross - booked, 2)
             # Corrected only on this tool's own key for the order; any other match is shown for review.
             # Always on the root revenue row: the adjustment API takes no top-up or adjustment row.
             kind = "fix_amount" if own_row(order, row) else "check_amount"
+            if kind == "fix_amount" and per_row.get(int(row["id"]), 0) > 1:
+                kind, how = "check_amount", "shared row (several orders map to it)"
+            elif kind == "fix_amount" and latest_is_owner_adjustment(root, rows or []):
+                kind, how = "check_amount", "owner --adjust is the latest correction"
             actions.append({"action": kind, "order": order.uid, "platform": order.platform,
                             "row": int(root["id"]), "ledger": booked, "mail": order.gross,
                             "diff": diff, "currency": order.currency, "how": how,
@@ -1896,14 +1909,27 @@ def owner_key_parts(key: str) -> tuple[int, str, str] | None:
     return (int(found.group(1)), f"{float(found.group(2)):.2f}", found.group(3)) if found else None
 
 
+def latest_adjustment(root: dict[str, Any], rows: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """The newest adjustment entry (any writer) on this root row."""
+    mine = [r for r in rows if r.get("entry_type") == "adjustment" and str(r.get("adjusts_revenue_id")) == str(root["id"])]
+    return max(mine, key=lambda r: int(r["id"])) if mine else None
+
+
+def latest_is_owner_adjustment(root: dict[str, Any], rows: list[dict[str, Any]]) -> bool:
+    """True when the newest correction on the root is an owner --adjust: the mails must not override it."""
+    latest = latest_adjustment(root, rows)
+    return bool(latest and owner_key_parts(latest.get("idempotency_key")))
+
+
 def owner_already_applied(root: dict[str, Any], rows: list[dict[str, Any]], target: float, digest: str) -> str | None:
-    """The latest owner adjustment on this root has this target and reason: the correction was already
-    made (a timed-out write that the ledger did commit), even if a refund moved the net since."""
-    mine = [r for r in rows if r.get("entry_type") == "adjustment" and str(r.get("adjusts_revenue_id")) == str(root["id"])
-            and owner_key_parts(r.get("idempotency_key")) and owner_key_parts(r["idempotency_key"])[0] == int(root["id"])]
-    if not mine:
+    """The NEWEST adjustment on this root (any writer) is the owner's own with this target and reason:
+    the correction was already made (a timed-out write that the ledger did commit), even if a refund
+    moved the net since. Once any other correction came after it (an automatic fix, a hand
+    adjustment), the same --adjust is written again with a fresh sequence key."""
+    latest = latest_adjustment(root, rows)
+    if not latest or not owner_key_parts(latest.get("idempotency_key")) \
+            or owner_key_parts(latest["idempotency_key"])[0] != int(root["id"]):
         return None
-    latest = max(mine, key=lambda r: int(r["id"]))
     if owner_key_parts(latest["idempotency_key"])[1:] == (f"{target:.2f}", digest):
         return f"already applied: adjustment row {latest['id']} set row {root['id']} to {target:.2f} (nothing to write)"
     return None
