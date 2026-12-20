@@ -1069,7 +1069,8 @@ class RevenueReportTest(unittest.TestCase):
         page = ims.render_revenue(summary, report, [], TODAY, self.CURRENT)
         head = page.split("---\n")[1]
         self.assertIn("title: Revenue Tracker\naliases: [Revenue]\ntags: [dashboard]\ncreated: 2030-01-06\n"
-                      f"updated: {TODAY.isoformat()}\ndescription: example", head)
+                      f"updated: {TODAY.isoformat()}\n{ims.REVENUE_DESCRIPTION}", head)
+        self.assertNotIn("description: example", head)  # the description is always the generated text
         self.assertIn("# Revenue Tracker — รายได้จริง ปี 2030", page)
         self.assertIn("รวมทั้งปี: **1,350.00 บาท** + **150 USD**", page)
         self.assertIn("| 2030-01 | 900 | - | **900** |", page)
@@ -1202,6 +1203,94 @@ class AdjustmentTest(unittest.TestCase):
         for bad in ((4, 0, "r", "k"), (0, 5, "r", "k"), (4, 5, " ", "k")):
             with self.assertRaises(ValueError):
                 client.add_adjustment(*bad)
+
+
+
+class CodexRoundOneTest(unittest.TestCase):
+    """Review fixes: fresh ledger after writes, frontmatter allow-list and scrub, odd YAML, isolated steps."""
+
+    def setUp(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+
+    def args(self, *extra):
+        return ims.parse_args(["--today", TODAY.isoformat(), "--since", "2030-03-01", "--revenue-year", "2030", *extra])
+
+    def test_revenue_page_reads_the_ledger_again_after_a_write(self):
+        ledger = StoringLedger(revenue_rows())
+        report, _text = ims.run(self.args("--apply", "--revenue-report"), gmail=FakeGmail(RunTest.MAILS), ledger=ledger)
+        self.assertEqual([c[0] for c in ledger.calls], ["read", "add", "read"])
+        self.assertEqual(report["revenue"]["totals"]["THB"], 2350.0)  # 1,350 before + the 1,000 row just added
+        ledger = StoringLedger(revenue_rows())
+        report, _text = ims.run(self.args("--revenue-report"), gmail=FakeGmail(RunTest.MAILS), ledger=ledger)
+        self.assertEqual([c[0] for c in ledger.calls], ["read"])  # nothing written: no second read
+        self.assertEqual(report["revenue"]["totals"]["THB"], 1350.0)
+
+    def test_frontmatter_allow_list_and_name_scrub(self):
+        current = ("---\ntitle: Revenue Tracker buyer-alpha\naliases: [Revenue]\ntags: [x]\ncreated: 2030-01-06\n"
+                   "updated: 2030-02-01\ndescription: notes on buyer-alpha\nowner: buyer-alpha\nextra: |\n"
+                   "  buyer-alpha again\n---\n\n# old\n").encode()
+        lines = ims.frontmatter_lines(current, TODAY)
+        self.assertEqual([line.split(":")[0] for line in lines[1:-1]], list(ims.FRONTMATTER_KEYS))
+        self.assertNotIn("notes on", "\n".join(lines))
+        self.assertNotIn("again", "\n".join(lines))
+        store = FakeStore()
+        store.docs[ims.REVENUE_PATH] = (current, 1)
+        report, _text = ims.run(self.args("--revenue-report", "--publish"), gmail=FakeGmail(RunTest.MAILS),
+                                ledger=StoringLedger(revenue_rows()), store=store)
+        for path in (ims.REVENUE_PATH, ims.STATUS_PATH):
+            published = store.docs[path][0].decode()
+            self.assertNotIn("buyer-alpha", published.lower())
+            self.assertNotIn("buyeralpha", published.lower())
+        self.assertIn("title: Revenue Tracker [ลูกค้า]", store.docs[ims.REVENUE_PATH][0].decode())
+        # ASCII handles are replaced as whole words only.
+        self.assertEqual(ims.scrub_names("Ann paid; Joann too; ANN", {"ann"}), "[ลูกค้า] paid; Joann too; [ลูกค้า]")
+        self.assertEqual(ims.scrub_names("ลูกค้าทดสอบสมมุติ จ่ายแล้ว", {"ทดสอบสมมุติ"}), "ลูกค้า[ลูกค้า] จ่ายแล้ว")
+
+    def test_odd_yaml_keys_and_values_are_skipped_entries(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "exceptions.yaml"
+            for text, kept, warned in (
+                    ("42: x\n", 0, 1),
+                    ("exceptions:\n  - {42: x}\n  - {row: 1, action: ignore, reason: 5}\n"
+                     "  - {order: [a], action: ignore, reason: x}\n  - {order: true, action: ignore, reason: x}\n"
+                     "  - {row: 2, action: [ignore], reason: x}\n  - {row: 3, action: ignore, reason: ok, 7: y}\n"
+                     "  - {row: 4, action: ignore, reason: fine}\n", 1, 6),
+                    ("exceptions:\n  - 42\n  - [1, 2]\n", 0, 2)):
+                path.write_text(text, encoding="utf-8")
+                entries, warnings = ims.load_exceptions(path)
+                self.assertEqual((len(entries), len(warnings)), (kept, warned), text)
+
+    def test_a_failed_step_does_not_stop_the_others(self):
+        class FailingRevenueStore(FakeStore):
+            def put(self, path, content, *, if_version):
+                if path == ims.REVENUE_PATH:
+                    raise OSError("made-up outage")
+                return super().put(path, content, if_version=if_version)
+
+        store = FailingRevenueStore()
+        queued = []
+        with tempfile.TemporaryDirectory() as tmp:
+            original = ims.STATE_FILE
+            ims.STATE_FILE = Path(tmp) / "state.json"
+            try:
+                report, text = ims.run(self.args("--revenue-report", "--publish", "--alert"),
+                                       gmail=FakeGmail(RunTest.MAILS), ledger=StoringLedger(revenue_rows()),
+                                       store=store, queue=lambda f: (queued.append(f), ("created", f))[1])
+            finally:
+                ims.STATE_FILE = original
+        self.assertEqual(report["failures"], [{"step": "publish_revenue", "error": "OSError"}])
+        self.assertIn(ims.STATUS_PATH, store.docs)  # the status page still went out
+        self.assertEqual(len(queued), 1)            # and the alert
+        self.assertIn("failed: publish_revenue (OSError)", text)
+        failed = [r for r in log_lines() if r["action"] == "publish_revenue"]
+        self.assertEqual([(r["outcome"], r["risk"]) for r in failed], [("refused", "needs_owner")])
+        original_run = ims.run
+        ims.run = lambda args: (report, text)
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ims.main(["--today", TODAY.isoformat()]), 1)
+        finally:
+            ims.run = original_run
 
 
 if __name__ == "__main__":

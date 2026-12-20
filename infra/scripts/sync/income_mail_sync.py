@@ -954,9 +954,12 @@ def exceptions_path() -> Path:
 def _exception_problem(item: Any) -> str | None:
     if not isinstance(item, dict):
         return "not a mapping"
+    if any(not isinstance(key, str) for key in item):
+        return "every field name must be text"
     if ("order" in item) == ("row" in item):
         return "needs exactly one of 'order' or 'row'"
-    if "order" in item and not (isinstance(item["order"], (str, int)) and str(item["order"]).strip()):
+    if "order" in item and (isinstance(item["order"], bool) or not isinstance(item["order"], (str, int))
+                            or not str(item["order"]).strip()):
         return "'order' is empty"
     if "row" in item and (isinstance(item["row"], bool) or not isinstance(item["row"], int) or item["row"] <= 0):
         return "'row' must be a positive ledger row id"
@@ -998,7 +1001,10 @@ def load_exceptions(path: Path | None = None) -> tuple[list[dict[str, Any]], lis
     entries: list[dict[str, Any]] = []
     warnings: list[str] = []
     for number, item in enumerate(items, start=1):
-        problem = _exception_problem(item)
+        try:
+            problem = _exception_problem(item)
+        except Exception:  # noqa: BLE001 - any odd value is one skipped entry, never a failed run
+            problem = "cannot be read"
         if problem:
             warnings.append(f"exceptions file entry {number}: {problem}; skipped")
             continue
@@ -1294,16 +1300,46 @@ def _money_total(totals: dict[str, float]) -> str:
     return " + ".join(parts)
 
 
+FRONTMATTER_KEYS = ("title", "aliases", "tags", "created", "updated", "description")
+REVENUE_DESCRIPTION = "description: รายได้จริงจากทุกช่องทาง สรุปจากบัญชีรายได้ (crm-income ledger)"
+
+
 def frontmatter_lines(current: bytes | str | None, today: dt.date) -> list[str]:
-    """The page's frontmatter with ``updated`` set to today; the current page's fields are kept."""
+    """The page's frontmatter: only the allow-listed one-line keys of the current page (title,
+    aliases, tags, created), ``updated`` set to today and the fixed generated description, so text
+    someone typed into another field is never republished."""
     text = current.decode("utf-8", "replace") if isinstance(current, bytes) else (current or "")
     match = re.match(r"---\n(.*?)\n---\n", text, re.DOTALL)
-    fields = match.group(1).splitlines() if match else (
-        REVENUE_FRONTMATTER[:3] + [f"created: {today.isoformat()}"] + REVENUE_FRONTMATTER[3:])
-    fields = [line for line in fields if not line.startswith("updated:")]
-    at = next((i + 1 for i, line in enumerate(fields) if line.startswith("created:")), len(fields))
-    fields.insert(at, f"updated: {today.isoformat()}")
-    return ["---", *fields, "---"]
+    kept: dict[str, str] = {}
+    for line in (match.group(1).splitlines() if match else []):
+        key = line.split(":", 1)[0].strip()
+        if ":" in line and not line[:1].isspace() and key in FRONTMATTER_KEYS[:4] and key not in kept:
+            kept[key] = f"{key}:{line.split(':', 1)[1]}"
+    defaults = {"title": REVENUE_FRONTMATTER[0], "aliases": REVENUE_FRONTMATTER[1], "tags": REVENUE_FRONTMATTER[2],
+                "created": f"created: {today.isoformat()}"}
+    fields = [kept.get(key, defaults[key]) for key in FRONTMATTER_KEYS[:4]]
+    return ["---", *fields, f"updated: {today.isoformat()}", REVENUE_DESCRIPTION, "---"]
+
+
+def buyer_names(orders: list[Order]) -> set[str]:
+    """Every buyer handle of the run (as written and as a slug) for the scrub of published text."""
+    names: set[str] = set()
+    for order in orders:
+        for event in order.events:
+            for value in (order.buyer, event.buyer):
+                if value and value.strip():
+                    names.add(re.sub(r"\s+", " ", value.strip()))
+                    names.add(slug(value))
+    return {n for n in names if len(n) >= 3 and n != "unknown"}
+
+
+def scrub_names(text: str, names: Iterable[str]) -> str:
+    """Replace any buyer handle left in a published text (whole words for ASCII handles)."""
+    for name in sorted(names, key=len, reverse=True):
+        body = re.escape(name)
+        pattern = rf"(?<![A-Za-z0-9]){body}(?![A-Za-z0-9])" if name.isascii() else body
+        text = re.sub(pattern, "[ลูกค้า]", text, flags=re.IGNORECASE)
+    return text
 
 
 def review_lines(report: dict[str, Any], orders: list[Order], summary: dict[str, Any]) -> list[str]:
@@ -1879,9 +1915,12 @@ def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = N
     report["mode"] = "apply" if args.apply else "dry-run"
     records = build_decisions(actions + excepted, orders, matched, mode=report["mode"], now=now) + extra_decisions
     report["decisions"] = log_decisions(records)
+    wrote = any(r["outcome"] == "written" for r in records)
     text = render_text(report, applied=applied)
+    names = buyer_names(orders)
     target = store
     opened = store is not None
+    failures: list[dict[str, str]] = []
 
     def knowledge() -> Any:
         nonlocal target, opened
@@ -1891,35 +1930,59 @@ def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = N
             target = knowledge_store.open_store(diary=False)
         return target
 
+    def step(name: str, work: Callable[[], Any]) -> Any:
+        """One publish or alert step: a failure is recorded and the other steps still run."""
+        try:
+            return work()
+        except Exception as exc:  # noqa: BLE001 - reported, logged as a decision, exit code 1 at the end
+            failures.append({"step": name, "error": type(exc).__name__})
+            return None
+
     if args.revenue_report:
         if ledger is None:
             report["revenue"] = "skipped: the ledger cannot be read"
         else:
-            year = args.revenue_year or today.year
-            excluded = {e["row"] for e in entries if "row" in e and excluded_from_year(e, year)}
-            excluded |= {int(matched[uid][0]["id"]) for uid, e in per_order.items()
-                         if uid in matched and excluded_from_year(e, year)}
-            summary = revenue_summary(rows, year, excluded)
-            current = None
-            try:
-                page = knowledge().get(REVENUE_PATH) if knowledge() is not None else None
-                current = page[0] if page else None
-            except Exception as exc:  # noqa: BLE001 - the page still renders with the default frontmatter
-                warnings.append(f"the current Revenue Tracker could not be read ({type(exc).__name__})")
-            revenue_text = render_revenue(summary, report, orders, today, current)
-            report["revenue"] = summary
-            text += "\n" + revenue_text
-            if args.publish:
-                report["revenue_published"] = (f"version {publish(knowledge(), revenue_text, REVENUE_PATH)}"
-                                               if knowledge() is not None
-                                               else "skipped: the knowledge store is not configured")
+            def revenue_page() -> str:
+                fresh = rows
+                if wrote:  # rows written in this run belong on the page: read the whole ledger again
+                    fresh, _totals = ledger.revenue_all()
+                year = args.revenue_year or today.year
+                excluded = {e["row"] for e in entries if "row" in e and excluded_from_year(e, year)}
+                excluded |= {int(matched[uid][0]["id"]) for uid, e in per_order.items()
+                             if uid in matched and excluded_from_year(e, year)}
+                summary = revenue_summary(fresh, year, excluded)
+                current = None
+                try:
+                    page = knowledge().get(REVENUE_PATH) if knowledge() is not None else None
+                    current = page[0] if page else None
+                except Exception as exc:  # noqa: BLE001 - the page still renders with the default frontmatter
+                    warnings.append(f"the current Revenue Tracker could not be read ({type(exc).__name__})")
+                report["revenue"] = summary
+                return scrub_names(render_revenue(summary, report, orders, today, current), names)
+
+            revenue_text = step("revenue_report", revenue_page)
+            if revenue_text is not None:
+                text += "\n" + revenue_text
+                if args.publish:
+                    report["revenue_published"] = step("publish_revenue", lambda: (
+                        f"version {publish(knowledge(), revenue_text, REVENUE_PATH)}" if knowledge() is not None
+                        else "skipped: the knowledge store is not configured"))
     if args.publish:
-        if knowledge() is None:
-            report["published"] = "skipped: the knowledge store is not configured"
-        else:
-            report["published"] = f"version {publish(knowledge(), render_text(report, public=True))}"
+        report["published"] = step("publish_status", lambda: (
+            f"version {publish(knowledge(), scrub_names(render_text(report, public=True), names))}"
+            if knowledge() is not None else "skipped: the knowledge store is not configured"))
     if args.alert:
-        report["alert"] = send_alert(report, today, queue=queue)
+        report["alert"] = step("alert", lambda: send_alert(report, today, queue=queue))
+    if failures:
+        report["failures"] = failures
+        failed = [decision_record(
+            order_uid=f"step:{f['step']}", platform="income-watch", action=f["step"], outcome="refused",
+            reason=f"{f['step']}: failed ({f['error']}); the other steps ran", ref=None, now=now,
+            mode=report["mode"], evidence={"mails": [], "rows": []}, risk="needs_owner") for f in failures]
+        logged = log_decisions(failed)
+        for outcome, count in logged["counts"].items():
+            report["decisions"]["counts"][outcome] = report["decisions"]["counts"].get(outcome, 0) + count
+        text += "\n" + "\n".join(f"failed: {f['step']} ({f['error']})" for f in failures) + "\n"
     return report, text
 
 
@@ -1983,7 +2046,7 @@ def main(argv: Iterable[str] | None = None) -> int:
         for key in ("published", "revenue_published", "alert"):
             if key in report:
                 print(f"{key}: {report[key]}")
-    if report.get("adjust", {}).get("outcome") == "refused":
+    if report.get("adjust", {}).get("outcome") == "refused" or report.get("failures"):
         return 1
     return 1 if report["ledger_error"] and args.apply else 0
 
