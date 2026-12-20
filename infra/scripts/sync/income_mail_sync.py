@@ -14,7 +14,7 @@ each order its current stage and age, flags what is stuck, and matches the order
     python3 income_mail_sync.py --publish             # write opportunities/planning/INCOME-STATUS.md
     python3 income_mail_sync.py --alert               # one alert a day, only for news
     python3 income_mail_sync.py --revenue-report      # also the Revenue Tracker page from the ledger
-    python3 income_mail_sync.py --apply --adjust 12 -500 --reason "..."  # one owner-confirmed correction
+    python3 income_mail_sync.py --apply --adjust 12 --to 9500 --reason "..."  # one owner-confirmed correction
 
 Mail stages: ordered (an order or offer exists), paid (the buyer paid, gross), approved (the work
 was approved, net), payout (money sent to the bank, often batched), sale (a shop sale),
@@ -31,7 +31,9 @@ answers are refused with their code; 503, 5xx, a timeout or a lost connection ar
 row and its adjustments are read again and the delta is target minus that fresh net (nothing when
 it is already there). Keys start with ``adj:``; old top-up rows still count as corrections.
 Nothing is ever written as a fake refund.
-``--adjust ROW DELTA --reason TEXT`` (with ``--apply``) writes one owner-confirmed adjustment of
+``--adjust ROW --to TARGET --reason TEXT`` (with ``--apply``) sets one row's net to an absolute
+amount (delta = target minus the fresh net, nothing when already there, so a re-run after an
+unknown result never applies twice) with one owner-confirmed adjustment of
 any row and nothing else.
 
 Every planned action, written or not, becomes a decision record (rule that fired, outcome,
@@ -1955,8 +1957,10 @@ def _ledger_error(exc: Exception) -> str:
 
 def run_adjust(args: argparse.Namespace, today: dt.date, now: dt.datetime, ledger: Any = None
                ) -> tuple[dict[str, Any], str]:
-    """One owner-confirmed correction (--apply --adjust ROW DELTA --reason TEXT), logged as a decision."""
-    row_id, delta = args.adjust
+    """One owner-confirmed correction to an absolute net (--apply --adjust ROW --to TARGET --reason TEXT),
+    logged as a decision. Re-running it after a timeout ends at the target: the delta always comes
+    from the fresh net, and a row already at the target is skipped."""
+    row_id, target = args.adjust, args.to
     report: dict[str, Any] = {"schema": "income-mail-sync.v1", "today": today.isoformat(), "mode": "apply",
                               "ledger_error": None}
     try:
@@ -1978,7 +1982,6 @@ def run_adjust(args: argparse.Namespace, today: dt.date, now: dt.datetime, ledge
     elif (row.get("entry_type") or "revenue") != "revenue":
         outcome, detail = "refused", "the row is not a revenue row"
     else:
-        target = round(ledger_net(row, rows) + delta, 2)  # the owner's delta, from the net read now
         reason_digest = _digest(args.reason.strip(), 8)
         outcome, detail, key = adjust_to_target(
             ledger, row_id, lambda _root, _rows: target,
@@ -1990,12 +1993,12 @@ def run_adjust(args: argparse.Namespace, today: dt.date, now: dt.datetime, ledge
             detail += f" (asked for row {int(asked['id'])}, corrected its root row {row_id})"
     record = decision_record(
         order_uid=f"ledger-row:{row_id}", platform=(row_platform(row) if row else None) or "ledger", action="adjust",
-        outcome=outcome, reason=f"adjust: owner-confirmed correction {delta:+.2f} (--adjust); {detail}",
+        outcome=outcome, reason=f"adjust: owner-confirmed net {target:.2f} (--adjust --to); {detail}",
         ref=f"row {row_id}", now=now, mode="apply", evidence={"mails": [], "rows": [row_id]}, risk="needs_owner",
         extra=key or "", key=key)
-    report["adjust"] = {"row": row_id, "delta": delta, "outcome": outcome, "detail": detail}
+    report["adjust"] = {"row": row_id, "target": target, "outcome": outcome, "detail": detail}
     report["decisions"] = log_decisions([record])
-    return report, f"adjust row {row_id} by {delta:+,.2f}: {outcome} - {detail}\n"
+    return report, f"adjust row {row_id} to {target:,.2f}: {outcome} - {detail}\n"
 
 
 def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = None,
@@ -2128,9 +2131,10 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fix-amounts", action="store_true", help="with --apply: amount corrections too")
     parser.add_argument("--book", metavar="PLATFORM:ORDER_ID",
                         help="with --apply: add only this reported check_add order (its own key), nothing else")
-    parser.add_argument("--adjust", nargs=2, metavar=("ROW_ID", "AMOUNT_DELTA"),
-                        help="with --apply and --reason: one owner-confirmed signed correction of a ledger row, "
-                             "nothing else")
+    parser.add_argument("--adjust", metavar="ROW_ID",
+                        help="with --apply, --to and --reason: set this ledger row's net (its root revenue row) "
+                             "to an absolute amount with one owner-confirmed adjustment, nothing else")
+    parser.add_argument("--to", metavar="TARGET", help="the net amount --adjust sets the row to (absolute, >= 0)")
     parser.add_argument("--reason", help="why the --adjust correction is made (stored on the ledger row)")
     parser.add_argument("--publish", action="store_true", help=f"write {STATUS_PATH} in the knowledge store")
     parser.add_argument("--revenue-report", action="store_true",
@@ -2148,8 +2152,8 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
         parser.error("--book needs an order id")
     if args.book is not None and not args.apply:
         parser.error("--book needs --apply")
-    if args.reason is not None and args.adjust is None:
-        parser.error("--reason goes with --adjust")
+    if (args.reason is not None or args.to is not None) and args.adjust is None:
+        parser.error("--reason and --to go with --adjust")
     if args.adjust is not None:
         if not args.apply:
             parser.error("--adjust needs --apply")
@@ -2157,13 +2161,15 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
             parser.error("--adjust and --book are separate runs")
         if not (args.reason or "").strip():
             parser.error("--adjust needs --reason")
+        if args.to is None:
+            parser.error("--adjust needs --to TARGET (the absolute net amount; the delta form is gone)")
         try:
-            row_id, delta = int(args.adjust[0]), round(float(args.adjust[1]), 2)
+            row_id, target = int(args.adjust), round(float(args.to), 2)
         except ValueError:
-            parser.error("--adjust needs a row id and a signed amount, e.g. --adjust 12 -500")
-        if row_id <= 0 or delta == 0 or delta != delta or abs(delta) == float("inf"):
-            parser.error("--adjust needs a positive row id and a non-zero amount")
-        args.adjust = (row_id, delta)
+            parser.error("--adjust needs a row id and --to an amount, e.g. --adjust 12 --to 9500")
+        if row_id <= 0 or target < 0 or target != target or target == float("inf"):
+            parser.error("--adjust needs a positive row id and --to an amount of 0 or more")
+        args.adjust, args.to = row_id, target
     return args
 
 

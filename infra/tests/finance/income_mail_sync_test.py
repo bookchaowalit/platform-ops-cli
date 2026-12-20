@@ -1125,19 +1125,21 @@ class AdjustmentTest(unittest.TestCase):
         Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
 
     def test_adjust_arguments(self):
-        for argv in (["--adjust", "12", "-500", "--reason", "x"],                  # needs --apply
-                     ["--apply", "--adjust", "12", "-500"],                         # needs --reason
-                     ["--apply", "--adjust", "12", "0", "--reason", "x"],          # zero
-                     ["--apply", "--adjust", "x", "5", "--reason", "x"],           # not a row id
-                     ["--apply", "--adjust", "12", "5", "--reason", "x", "--book", "a:b"],
-                     ["--reason", "x"]):
+        for argv in (["--adjust", "12", "--to", "500", "--reason", "x"],           # needs --apply
+                     ["--apply", "--adjust", "12", "--to", "500"],                  # needs --reason
+                     ["--apply", "--adjust", "12", "--reason", "x"],                # needs --to
+                     ["--apply", "--adjust", "12", "-500", "--reason", "x"],        # the delta form is gone
+                     ["--apply", "--adjust", "12", "--to", "-1", "--reason", "x"],  # below zero
+                     ["--apply", "--adjust", "x", "--to", "5", "--reason", "x"],    # not a row id
+                     ["--apply", "--adjust", "12", "--to", "5", "--reason", "x", "--book", "a:b"],
+                     ["--reason", "x"], ["--to", "5"]):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 ims.parse_args(argv)
-        args = ims.parse_args(["--apply", "--adjust", "12", "-500.5", "--reason", "made-up correction"])
-        self.assertEqual(args.adjust, (12, -500.5))
+        args = ims.parse_args(["--apply", "--adjust", "12", "--to", "499.5", "--reason", "made-up correction"])
+        self.assertEqual((args.adjust, args.to), (12, 499.5))
 
-    def adjust(self, ledger, row="1", delta="-100"):
-        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", row, delta,
+    def adjust(self, ledger, row="1", target="800"):
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", row, "--to", target,
                                "--reason", "made-up correction"])
         return ims.run(args, gmail=FakeGmail({}), ledger=ledger)
 
@@ -1477,7 +1479,7 @@ class AdjustmentApiTest(unittest.TestCase):
             self.assertIn(code, detail)
 
     def test_net_amount_mismatch_is_a_failed_decision(self):
-        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "1", "-100", "--reason", "made-up"])
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "1", "--to", "800", "--reason", "made-up"])
         report, _text = ims.run(args, gmail=FakeGmail({}), ledger=AdjustingLedger(revenue_rows(), net_skew=7.0))
         self.assertEqual(report["adjust"]["outcome"], "failed")  # row 1 is 1,000 with a -100 adjustment: target 800
         self.assertIn("not the target 800.00", report["adjust"]["detail"])
@@ -1490,7 +1492,7 @@ class AdjustmentApiTest(unittest.TestCase):
     def test_adjust_of_a_correction_row_targets_its_root(self):
         rows = revenue_rows() + [ledger_row(50, "fastwork-mail-v1:fix:2:1:to-600.00", 100.0, "2030-02-11")]
         ledger = AdjustingLedger(rows)
-        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "50", "-30", "--reason", "made-up"])
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "50", "--to", "470", "--reason", "made-up"])
         report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
         self.assertEqual([c[1] for c in ledger.calls if c[0] == "adjust"], [2])
         self.assertEqual(report["adjust"]["outcome"], "written")
@@ -1537,7 +1539,7 @@ class CodexRoundFiveTest(unittest.TestCase):
                 self.calls.append(("adjust",) + args)
                 raise TimeoutError()
 
-        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "1", "-100", "--reason", "made-up"])
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "1", "--to", "800", "--reason", "made-up"])
         report, _text = ims.run(args, gmail=FakeGmail({}), ledger=TimeoutLedger(revenue_rows()))
         self.assertEqual(report["adjust"]["outcome"], "refused")
         self.assertIn(ims.ADJUSTMENT_UNKNOWN, report["adjust"]["detail"])
@@ -1572,6 +1574,46 @@ class CodexRoundFiveTest(unittest.TestCase):
         ims.apply_actions(again, stale, fix_amounts=True)
         self.assertEqual([c for c in again.calls if c[0] == "adjust"], [])
         self.assertEqual(stale[0]["outcome"], "skipped")
+
+
+
+class OwnerTargetTest(unittest.TestCase):
+    def setUp(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+
+    def test_timeout_after_a_successful_write_then_retry_ends_at_the_target(self):
+        class LostAnswerLedger(AdjustingLedger):
+            """Writes the adjustment, then the answer is lost (a timeout after the server committed)."""
+            lose = True
+
+            def add_adjustment(self, *args, **kwargs):
+                result = super().add_adjustment(*args, **kwargs)
+                if self.lose:
+                    self.lose = False
+                    raise TimeoutError()
+                return result
+
+        rows = [ledger_row(1, "k1", 1000.0, "2030-01-05", source_name="ทำ SEO ตัวอย่าง")]
+        ledger = LostAnswerLedger(rows)
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "1", "--to", "500",
+                               "--reason", "made-up"])
+        report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
+        self.assertEqual(report["adjust"]["outcome"], "refused")
+        self.assertIn(ims.ADJUSTMENT_UNKNOWN, report["adjust"]["detail"])
+        report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)  # the owner runs it again
+        self.assertEqual(report["adjust"]["outcome"], "skipped")
+        self.assertIn("already 500.00", report["adjust"]["detail"])
+        writes = [c for c in ledger.calls if c[0] == "adjust"]
+        self.assertEqual([(c[1], c[2]) for c in writes], [(1, -500.0)])  # one write, never 1,000 -500 -500
+        self.assertTrue(writes[0][3].startswith("adj:owner-adjust-v1:1:to-500.00:"))
+        self.assertEqual(ims.ledger_net(rows[0], ledger.rows), 500.0)
+        original_run = ims.run  # a skipped owner correction is not a failure: exit 0
+        ims.run = lambda args: (report, "")
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(ims.main(["--today", TODAY.isoformat()]), 0)
+        finally:
+            ims.run = original_run
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 # its decisions to ~/.local/state/income-watch/decisions.jsonl and reads the owner's known
 # exceptions from ~/.config/income-watch/exceptions.yaml (example: exceptions.example.yaml here).
 # Ledger writes happen only in an explicit run: `income_mail_sync.py --apply` (safe rules) or
-# `--apply --book <platform>:<order-id>` for one reported order, `--apply --adjust ROW DELTA --reason ..`
+# `--apply --book <platform>:<order-id>` for one reported order, `--apply --adjust ROW --to TARGET --reason ..`
 # for one owner-confirmed correction.
 # Install on the workstation (WSL):
 #   cp infra/templates/income-watch/income-mail-sync.{service,timer} ~/.config/systemd/user/
