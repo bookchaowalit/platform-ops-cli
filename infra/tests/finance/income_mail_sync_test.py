@@ -887,8 +887,9 @@ class AdjustingLedger(StoringLedger):
         row = dict(extra, id=100 + len(self.rows), entry_type="adjustment", adjusts_revenue_id=row_id,
                    amount=amount, idempotency_key=key, reason=reason)
         self.rows.append(row)
-        net = float(target["amount"]) + sum(float(r["amount"]) for r in self.rows
-                                            if r.get("entry_type") == "adjustment" and r.get("adjusts_revenue_id") == row_id)
+        # Like crm-api: every row pointing at the target (adjustment, refund, dispute, fee), signed as stored.
+        by_id = {r["id"]: r for r in self.rows}
+        net = float(target["amount"]) + sum(float(r["amount"]) for r in self.rows if ims._points_at(r, row_id, by_id))
         return "created", row, {"id": row_id, "net_amount": round(net + self.net_skew, 2)}
 
 
@@ -1150,7 +1151,7 @@ class AdjustmentTest(unittest.TestCase):
         call = [c for c in ledger.calls if c[0] == "adjust"]
         self.assertEqual(len(call), 1)
         self.assertEqual(call[0][1:3], (1, -100.0))
-        self.assertTrue(call[0][3].startswith("adj:owner-adjust-v1:1:to-800.00:"))  # row 1 nets 900 (a -100 adjustment)
+        self.assertTrue(call[0][3].startswith("adj:owner-adjust-v1:1:2:to-800.00:"))  # row 1 nets 900 (a -100 adjustment)
         self.assertEqual((call[0][4]["currency"], call[0][4]["revenue_date"]), ("THB", "2030-01-05"))
         self.assertNotIn("add", [c[0] for c in ledger.calls])
         record = log_lines()[-1]
@@ -1544,7 +1545,7 @@ class CodexRoundFiveTest(unittest.TestCase):
         self.assertEqual(report["adjust"]["outcome"], "refused")
         self.assertIn(ims.ADJUSTMENT_UNKNOWN, report["adjust"]["detail"])
         first = log_lines()[-1]
-        self.assertTrue(first["key"].startswith("adj:owner-adjust-v1:1:to-800.00:"))
+        self.assertTrue(first["key"].startswith("adj:owner-adjust-v1:1:2:to-800.00:"))
         self.assertTrue(ims.unknown_before(first["key"]))
         # The same correction again: the row is read fresh first, the same key is sent once.
         ledger = AdjustingLedger(revenue_rows())
@@ -1605,7 +1606,7 @@ class OwnerTargetTest(unittest.TestCase):
         self.assertIn("already 500.00", report["adjust"]["detail"])
         writes = [c for c in ledger.calls if c[0] == "adjust"]
         self.assertEqual([(c[1], c[2]) for c in writes], [(1, -500.0)])  # one write, never 1,000 -500 -500
-        self.assertTrue(writes[0][3].startswith("adj:owner-adjust-v1:1:to-500.00:"))
+        self.assertTrue(writes[0][3].startswith("adj:owner-adjust-v1:1:1:to-500.00:"))
         self.assertEqual(ims.ledger_net(rows[0], ledger.rows), 500.0)
         original_run = ims.run  # a skipped owner correction is not a failure: exit 0
         ims.run = lambda args: (report, "")
@@ -1652,6 +1653,41 @@ class CodexRoundSevenTest(unittest.TestCase):
         self.assertEqual([a["outcome"] for a in report["actions"]], ["refused"])
         # The run's read, the fresh read before the POST, then a third read for the page.
         self.assertEqual([c[0] for c in ledger.calls], ["read", "read", "adjust", "read"])
+
+
+
+class CodexRoundEightTest(unittest.TestCase):
+    def setUp(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+
+    def owner(self, ledger, target):
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "1", "--to", target,
+                               "--reason", "made-up"])
+        return ims.run(args, gmail=FakeGmail({}), ledger=ledger)[0]
+
+    def test_net_counts_refunds_and_disputes_like_the_api(self):
+        rows = [ledger_row(1, "k1", 1000.0, "2030-01-05", source_name="ทำ SEO ตัวอย่าง"),
+                dict(ledger_row(2, "stripe:re:x", -200.0, "2030-01-20"), entry_type="refund", adjusts_revenue_id=1),
+                dict(ledger_row(3, "stripe:txn:y:fee", -15.0, "2030-01-21"), entry_type="dispute_fee",
+                     adjusts_revenue_id=1),
+                dict(ledger_row(4, "adj:z", 15.0, "2030-01-22"), entry_type="adjustment", adjusts_revenue_id=3),
+                ledger_row(5, "fastwork-mail-v1:fix:1", 50.0, "2030-01-23")]  # a legacy top-up: not in the API net
+        self.assertEqual(ims.ledger_net(rows[0], rows), 800.0)
+        ledger = AdjustingLedger(rows)
+        report = self.owner(ledger, "900")
+        self.assertEqual([(c[1], c[2]) for c in ledger.calls if c[0] == "adjust"], [(1, 100.0)])
+        self.assertEqual(report["adjust"]["outcome"], "written")  # the post-write net check agrees
+        self.assertIn("row 1 now 900.00", report["adjust"]["detail"])
+
+    def test_owner_path_back_to_an_old_target_gets_a_new_key(self):
+        ledger = AdjustingLedger([ledger_row(1, "k1", 1000.0, "2030-01-05", source_name="ทำ SEO ตัวอย่าง")])
+        for target in ("800", "900", "800"):
+            self.assertEqual(self.owner(ledger, target)["adjust"]["outcome"], "written")
+        self.assertEqual(self.owner(ledger, "800")["adjust"]["outcome"], "skipped")  # a retry: already there
+        writes = [(c[2], c[3].rsplit(":", 1)[0]) for c in ledger.calls if c[0] == "adjust"]
+        self.assertEqual(writes, [(-200.0, "adj:owner-adjust-v1:1:1:to-800.00"), (100.0, "adj:owner-adjust-v1:1:2:to-900.00"),
+                                  (-100.0, "adj:owner-adjust-v1:1:3:to-800.00")])
+        self.assertEqual(ims.ledger_net(ledger.rows[0], ledger.rows), 800.0)
 
 
 if __name__ == "__main__":

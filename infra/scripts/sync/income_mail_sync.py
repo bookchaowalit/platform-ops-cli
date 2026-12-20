@@ -968,11 +968,42 @@ def _corrections_of(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[dic
             and source_row_id(other) is not None and int(root_row(other, by_id)["id"]) == int(row["id"])]
 
 
+def _points_at(other: dict[str, Any], row_id: int, by_id: dict[int, dict[str, Any]]) -> bool:
+    """True when ``other``'s adjusts_revenue_id chain (not a top-up key) reaches ``row_id``."""
+    seen: set[int] = set()
+    current = other
+    for _depth in range(MAX_CHAIN):
+        try:
+            source = int(current.get("adjusts_revenue_id") or 0)
+        except (TypeError, ValueError):
+            return False
+        if not source or source in seen:
+            return False
+        if source == int(row_id):
+            return True
+        seen.add(source)
+        if source not in by_id:
+            return False
+        current = by_id[source]
+    return False
+
+
+def _api_net_rows(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_id = {int(r["id"]): r for r in rows}
+    return [o for o in rows if str(o.get("id")) != str(row["id"]) and _points_at(o, int(row["id"]), by_id)]
+
+
 def ledger_net(row: dict[str, Any], rows: list[dict[str, Any]]) -> float:
-    """The root row's net as the adjustment API reports it: its amount plus its adjustment entries
-    (old top-up revenue rows are separate rows there)."""
-    return round(float(row.get("amount") or 0) + sum(
-        float(o.get("amount") or 0) for o in _corrections_of(row, rows) if o.get("entry_type") == "adjustment"), 2)
+    """The root row's net as the adjustment API computes it (``adjusted.net_amount`` and its
+    below-zero check): its amount plus EVERY row whose adjusts_revenue_id chain leads to it,
+    adjustments, refunds, disputes and dispute fees, signed as stored. Old top-up revenue rows
+    (linked by key only) are separate rows there."""
+    return round(float(row.get("amount") or 0) + sum(float(o.get("amount") or 0) for o in _api_net_rows(row, rows)), 2)
+
+
+def adjustment_count(row: dict[str, Any], rows: list[dict[str, Any]]) -> int:
+    """Adjustment entries already on the root (the sequence of owner correction keys)."""
+    return sum(1 for o in _api_net_rows(row, rows) if o.get("entry_type") == "adjustment")
 
 
 def correction_count(row: dict[str, Any], rows: list[dict[str, Any]]) -> int:
@@ -2000,7 +2031,8 @@ def run_adjust(args: argparse.Namespace, today: dt.date, now: dt.datetime, ledge
         reason_digest = _digest(args.reason.strip(), 8)
         outcome, detail, key = adjust_to_target(
             ledger, row_id, lambda _root, _rows: target,
-            lambda _root, _rows, goal: f"adj:owner-adjust-v1:{row_id}:to-{goal:.2f}:{reason_digest}",
+            lambda root, fresh, goal: (f"adj:owner-adjust-v1:{row_id}:{adjustment_count(root, fresh) + 1}"
+                                       f":to-{goal:.2f}:{reason_digest}"),
             args.reason, currency=(row.get("currency") or "THB").upper(),
             revenue_date=str(row.get("revenue_date"))[:10],
             description=f"Owner-confirmed correction of revenue row {row_id}")
