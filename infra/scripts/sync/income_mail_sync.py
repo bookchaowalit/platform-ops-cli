@@ -314,6 +314,7 @@ class Order:
     payout_id: str | None = None
     ambiguous: bool = False
     row_claimed: int | None = None  # its own ledger key is taken by another order of this run
+    plausible_rows: set[int] = field(default_factory=set)  # ledger rows that could be this order's
 
     def add(self, event: Event) -> None:
         self.events.append(event)
@@ -543,8 +544,8 @@ def _match_payouts(orders: list[Order], payouts: list[Event]) -> list[Event]:
     """Give each payout the oldest settled orders whose amounts it covers (payouts are batched)."""
     unmatched: list[Event] = []
     for payout in sorted(payouts, key=lambda e: e.date):
-        pending = sorted((o for o in orders if o.payout_id is None and _settled_on(o) is not None
-                          and _settled_on(o) <= payout.date), key=_settled_on)
+        pending = sorted((o for o in orders if o.payout_id is None and o.currency == payout.currency
+                          and _settled_on(o) is not None and _settled_on(o) <= payout.date), key=_settled_on)
         if not pending or payout.amount is None:
             unmatched.append(payout)
             continue
@@ -575,14 +576,6 @@ def _match_payouts(orders: list[Order], payouts: list[Event]) -> list[Event]:
 KNOWN_PLATFORMS = ("fastwork", "upwork", "etsy", "payoneer", "stripe")
 
 
-def row_platform(row: dict[str, Any]) -> str | None:
-    text = " ".join(str(row.get(k) or "") for k in ("idempotency_key", "source_name", "description")).lower()
-    for platform in KNOWN_PLATFORMS:
-        if platform in text:
-            return platform
-    return None
-
-
 def order_key(order: Order) -> str:
     """The ledger idempotency key of a row this script creates.
 
@@ -603,17 +596,85 @@ def legacy_keys(order: Order) -> set[str]:
     return keys
 
 
+def _row_text(row: dict[str, Any]) -> str:
+    return " ".join(str(row.get(k) or "") for k in ("idempotency_key", "source_name", "description"))
+
+
+def row_handles(row: dict[str, Any]) -> set[str]:
+    """Whole names a row mentions, as slugs: each word and each run of up to 5 words.
+
+    Words split on spaces and ``: | , ; ( ) /`` (a hyphen stays inside a handle), so "buyer-alpha",
+    "BlackSmith Tools 3D Printing" and the ``buyeralpha`` part of a key all become comparable
+    slugs. Names are compared by equality only, never as substrings (Ann is not Joann).
+    """
+    words = [w for w in re.split(r"[\s:|,;()/]+", _row_text(row)) if w and w != "-"]
+    handles = set()
+    for i in range(len(words)):
+        for j in range(i + 1, min(i + 5, len(words)) + 1):
+            handles.add(slug(" ".join(words[i:j])))
+    return handles - {"unknown"}
+
+
+def row_platform(row: dict[str, Any]) -> str | None:
+    words = set(re.split(r"[^a-z0-9]+", _row_text(row).lower()))
+    return next((platform for platform in KNOWN_PLATFORMS if platform in words), None)
+
+
+def _order_names(order: Order) -> set[str]:
+    names = {slug(order.buyer)} if order.buyer else set()
+    if order.platform == "upwork" and order.ref:
+        names.add(order.ref.split("-")[0].lower())  # the contract id
+    return names - {"unknown"}
+
+
+def _fits(order: Order, row: dict[str, Any], buyers: set[str]) -> tuple[int, int, float] | None:
+    """The fuzzy score of an order/row pair, or None when the row cannot be this order's."""
+    if (row.get("currency") or "THB").upper() != order.currency:
+        return None
+    if row_platform(row) not in (None, order.platform):
+        return None
+    named = row_handles(row) & buyers
+    if named and not (named & _order_names(order)):
+        return None  # the row names another buyer
+    days = abs((dt.date.fromisoformat(str(row["revenue_date"])[:10]) - order.revenue_date).days)
+    amount = order.gross if order.gross is not None else order.net
+    if amount is None:
+        return (3, days, 0.0) if days <= NEAR_DAYS else None
+    gap = abs(float(row.get("amount") or 0) - amount) / max(amount, 1.0)
+    if gap > AMOUNT_TOLERANCE:
+        return None
+    if days <= NEAR_DAYS:
+        return (1, days, gap)
+    if days <= FAR_DAYS:
+        return (2, days, gap)
+    return None
+
+
+HOW = {1: "fuzzy", 2: "fuzzy (same cycle)", 3: "date only (amount unknown)"}
+
+
 def match_ledger(orders: list[Order], rows: list[dict[str, Any]]) -> dict[str, tuple[dict[str, Any], str]]:
-    """order id -> (ledger row, how): exact key, then near (5%, 10 days), then far (5%, 31 days)."""
+    """order id -> (ledger row, how): exact key, then fuzzy (5% and 10 days, then 31 days), one to one.
+
+    A row whose text names a buyer of this run can only go to that buyer. When a row had another
+    candidate order at the same level, or an order another candidate row at the same level, the
+    pair is marked "contested": it is shown for review, never written. Every order also records
+    its plausible rows (``plausible_rows``): an order with any is never added automatically.
+    """
     revenue_rows = [r for r in rows if (r.get("entry_type") or "revenue") == "revenue"]
     money_orders = [o for o in orders if o.has_money]
+    buyers = {name for o in orders for name in _order_names(o)}
     matched: dict[str, tuple[dict[str, Any], str]] = {}
     claimed: set[int] = set()
     # Exact keys first. An old hand-made key (fastwork-v1:<buyer>:<date>) can fit several orders of
     # one buyer on one day: the row goes to the one whose amount is closest, never to two orders.
     for row in revenue_rows:
         key = str(row.get("idempotency_key"))
-        owners = [o for o in money_orders if key in legacy_keys(o) and o.id not in matched]
+        owners = [o for o in money_orders if key in legacy_keys(o)]
+        for order in owners:
+            order.plausible_rows.add(int(row["id"]))
+        owners = [o for o in owners if o.id not in matched
+                  and (row.get("currency") or "THB").upper() == o.currency]
         if not owners:
             continue
         ledger_amount = float(row.get("amount") or 0)
@@ -623,39 +684,24 @@ def match_ledger(orders: list[Order], rows: list[dict[str, Any]]) -> dict[str, t
         claimed.add(int(row["id"]))
         for other in owners:
             if other is not best:
-                other.row_claimed = int(row["id"])  # added as its own row, and reported
-    candidates: list[tuple[tuple[int, int, float], str, int, str]] = []
+                other.row_claimed = int(row["id"])
+    pairs: list[tuple[tuple[int, int, float], str, int]] = []
     for order in money_orders:
-        if order.id in matched or order.row_claimed is not None:
-            continue
-        when = order.revenue_date
-        amount = order.gross if order.gross is not None else order.net
         for row in revenue_rows:
-            if int(row["id"]) in claimed:
+            score = _fits(order, row, buyers)
+            if score is None:
                 continue
-            if (row.get("currency") or "THB").upper() != order.currency:
-                continue
-            platform = row_platform(row)
-            if platform not in (None, order.platform):
-                continue
-            days = abs((dt.date.fromisoformat(str(row["revenue_date"])[:10]) - when).days)
-            if amount is None:
-                if days <= NEAR_DAYS:
-                    candidates.append(((3, days, 0.0), order.id, int(row["id"]), "date only (amount unknown)"))
-                continue
-            ledger_amount = float(row.get("amount") or 0)
-            gap = abs(ledger_amount - amount) / max(amount, 1.0)
-            if gap > AMOUNT_TOLERANCE:
-                continue
-            if days <= NEAR_DAYS:
-                candidates.append(((1, days, gap), order.id, int(row["id"]), "fuzzy"))
-            elif days <= FAR_DAYS:
-                candidates.append(((2, days, gap), order.id, int(row["id"]), "fuzzy (same cycle)"))
+            order.plausible_rows.add(int(row["id"]))
+            if order.id not in matched and order.row_claimed is None and int(row["id"]) not in claimed:
+                pairs.append((score, order.id, int(row["id"])))
     by_id = {int(r["id"]): r for r in revenue_rows}
-    used: set[int] = set(claimed)
-    for _score, order_id, row_id, how in sorted(candidates):
+    used = set(claimed)
+    for score, order_id, row_id in sorted(pairs):
         if order_id in matched or row_id in used:
             continue
+        rivals = [s for s, o, r in pairs if s[0] == score[0] and (o, r) != (order_id, row_id)
+                  and (r == row_id or o == order_id)]
+        how = HOW[score[0]] + (" (contested)" if rivals else "")
         matched[order_id] = (by_id[row_id], how)
         used.add(row_id)
     return matched
@@ -677,6 +723,12 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
                 actions.append({"action": kind, "order": order.id, "platform": order.platform,
                                 "row": int(row["id"]), "how": how})
             continue
+        if hit is None and order.plausible_rows:
+            # A row could already be this order's (another key, or one taken by a rival): report only.
+            actions.append({"action": "check_add", "order": order.id, "platform": order.platform,
+                            "rows": sorted(order.plausible_rows), "amount": order.gross,
+                            "currency": order.currency})
+            continue
         if hit is None:
             if order.gross is None or not ({"paid", "sale"} & set(order.stages) or order.platform == "upwork"):
                 actions.append({"action": "needs_owner", "order": order.id, "platform": order.platform,
@@ -695,8 +747,7 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
                           f"stage {order.stage} on {order.last_date.isoformat()}"),
                 "received": received,
                 "idempotency_key": order_key(order),
-            }} | ({"claimed_row": order.row_claimed, "why": "its old-style ledger key is on a row that another "
-                   "order of the same buyer and day matches better"} if order.row_claimed is not None else {}))
+            }})
             continue
         row, how = hit
         if order.stage in ("approved", "payout") and not row.get("received"):
@@ -723,12 +774,9 @@ def confident_match(order: Order, row: dict[str, Any], how: str) -> bool:
     """An exact key, or: the row names this platform and this buyer or contract, and the amount fits."""
     if how == "key":
         return True
-    if row_platform(row) != order.platform:
+    if "contested" in how or row_platform(row) != order.platform:
         return False
-    text = re.sub(r"[^a-z0-9]+", "", " ".join(str(row.get(k) or "") for k in
-                                               ("idempotency_key", "source_name", "description")).lower())
-    names = {slug(order.buyer).split("-")[0]} | ({order.ref.split("-")[0].lower()} if order.ref else set())
-    if not any(len(name) >= 3 and name in text for name in names if name != "unknown"):
+    if not (row_handles(row) & _order_names(order)):
         return False
     amount = order.gross if order.gross is not None else order.net
     return amount is not None and abs(float(row.get("amount") or 0) - amount) <= AMOUNT_TOLERANCE * max(amount, 1.0)
@@ -914,6 +962,7 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
     lines += ["", "## สมุดรายได้: ที่ต้องทำ"]
     names = {"add": "เพิ่มแถวใหม่", "mark_received": "ทำเครื่องหมายว่าได้รับเงินแล้ว",
              "check_received": "ตรวจก่อน: แถวที่จับคู่แบบใกล้เคียงยังไม่ได้ทำเครื่องหมายว่าได้รับเงิน",
+             "check_add": "ตรวจก่อน: ยังไม่ได้จับคู่แต่มีแถวที่อาจลงไว้แล้ว (ไม่เพิ่มอัตโนมัติ)",
              "check_amount": "ยอดไม่ตรงกับอีเมล (จับคู่แบบใกล้เคียง ตรวจก่อน ไม่แก้อัตโนมัติ)",
              "fix_amount": "ยอดไม่ตรงกับอีเมล", "needs_owner": "ต้องให้เจ้าของดู"}
     if not report["actions"]:
@@ -924,9 +973,10 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
         if a["action"] == "add":
             f = a["fields"]
             lines.append(f"- {names['add']}: {ref} {fmt(f['amount'], f['currency'])} วันที่ {f['revenue_date']}"
-                         + ("" if public else f" (key {f['idempotency_key']})")
-                         + (f" · แถว {a['claimed_row']} ที่มีคีย์เดิมเป็นของออเดอร์อื่นของผู้ซื้อคนเดียวกัน"
-                            if a.get("claimed_row") else ""))
+                         + ("" if public else f" (key {f['idempotency_key']})"))
+        elif a["action"] == "check_add":
+            lines.append(f"- {names['check_add']}: {ref} {fmt(a['amount'], a['currency'])} "
+                         f"(แถวที่อาจเป็นออเดอร์นี้: {', '.join(str(r) for r in a['rows'])})")
         elif a["action"] in ("mark_received", "check_received"):
             lines.append(f"- {names[a['action']]}: {ref} (แถว {a['row']})")
         elif a["action"] in ("fix_amount", "check_amount"):

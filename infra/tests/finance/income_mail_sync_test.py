@@ -329,10 +329,11 @@ class ReviewRoundTwoTest(unittest.TestCase):
         matched = ims.match_ledger(orders, [row])
         self.assertEqual([o.gross for o in orders if o.id in matched], [250.0])
         actions = ims.plan_actions(orders, matched, dt.date(2030, 3, 1))
-        adds = [a for a in actions if a["action"] == "add"]
-        self.assertEqual([(a["fields"]["amount"], a["claimed_row"]) for a in adds], [(100.0, 8)])
+        # The order that lost the key may still be booked there: reported, never added.
+        self.assertEqual([(a["action"], a["amount"], a["rows"]) for a in actions], [("check_add", 100.0, [8])])
         report = ims.build_report(orders, matched, actions, [], [], [], {}, dt.date(2030, 3, 1), TODAY, None, 0)
-        self.assertIn("เป็นของออเดอร์อื่น", ims.render_text(report))
+        self.assertIn("ไม่เพิ่มอัตโนมัติ", ims.render_text(report))
+        self.assertEqual(ims.apply_actions(FakeLedger(), actions, fix_amounts=True), [])
 
     def test_claimed_row_leaves_the_fuzzy_pool(self):
         events = [fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-20", "c1"),
@@ -371,6 +372,66 @@ class ReviewRoundTwoTest(unittest.TestCase):
         query = next(q for q in gmail.queries if q.startswith("from:hello@fastwork.co"))
         self.assertIn("after:2030/01/14", query)
         self.assertIn("before:2030/03/22", query)
+
+
+class ReviewRoundThreeTest(unittest.TestCase):
+    def test_currency_must_match(self):
+        sale = parse("etsy", "You made a sale on Etsy", "Order number: #9990004\nOrder total: USD $20.00", "2030-03-02", "e3")
+        payout = parse("etsy", "Your Etsy deposit is on its way", "Deposit amount: EUR 17,40", "2030-03-09", "e4")
+        orders, unmatched, _d = ims.build_orders([sale, payout], TODAY)
+        self.assertEqual(orders[0].stage, "sale")
+        self.assertEqual([e.currency for e in unmatched], ["EUR"])
+        rows = [ledger_row(12, "manual-shop", 20.0, "2030-03-02", currency="EUR")]
+        self.assertEqual(ims.match_ledger(orders, rows), {})
+        actions = ims.plan_actions(orders, {}, dt.date(2030, 3, 1))
+        self.assertEqual([a["action"] for a in actions], ["add"])  # the EUR row is no candidate
+
+    def test_no_add_when_a_row_may_already_hold_it(self):
+        events = [fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-20", "n1"),
+                  fw_paid("buyer-alpha", "250.00", "งานตัวอย่าง", "2030-03-20", "n2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        rows = [ledger_row(13, "fastwork-v1:buyeralpha:2030-03-20", 250.0, "2030-03-20"),
+                ledger_row(14, "manual-alpha-extra", 100.0, "2030-03-21", description="Fastwork buyer-alpha extra")]
+        matched = ims.match_ledger(orders, rows)
+        loser = next(o for o in orders if o.gross == 100.0)
+        self.assertNotIn(loser.id, matched)
+        actions = ims.plan_actions(orders, matched, dt.date(2030, 3, 1))
+        self.assertEqual([(a["action"], a["rows"]) for a in actions], [("check_add", [13, 14])])
+
+    def test_rows_naming_a_buyer_go_to_that_buyer(self):
+        events = [fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-15", "b1"),
+                  fw_paid("buyer-beta", "100.00", "งานตัวอย่าง", "2030-03-10", "b2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        rows = [ledger_row(15, "manual-1", 100.0, "2030-03-10", description="Fastwork buyer-alpha job")]
+        matched = ims.match_ledger(orders, rows)
+        owner = {o.buyer: matched[o.id][0]["id"] for o in orders if o.id in matched}
+        self.assertEqual(owner, {"buyer-alpha": 15})  # beta's closer date does not steal it
+        actions = ims.plan_actions(orders, matched, dt.date(2030, 3, 1))
+        self.assertEqual([a["action"] for a in actions], ["add"])  # beta has no candidate left
+
+    def test_equal_candidates_are_reported_not_written(self):
+        events = [fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-10", "t1"),
+                  fw_approved("TESTTT11", "buyer-alpha", "90.00", "2030-03-12", "t2"),
+                  fw_paid("buyer-beta", "100.00", "งานตัวอย่าง", "2030-03-11", "t3"),
+                  fw_approved("TESTTT22", "buyer-beta", "90.00", "2030-03-13", "t4")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        rows = [ledger_row(16, "manual-2", 100.0, "2030-03-10", received=False, description="Fastwork job")]
+        matched = ims.match_ledger(orders, rows)
+        self.assertEqual([how for _row, how in matched.values()], ["fuzzy (contested)"])
+        actions = ims.plan_actions(orders, matched, dt.date(2030, 3, 1))
+        self.assertEqual(sorted(a["action"] for a in actions), ["check_add", "check_received"])
+
+    def test_names_compare_whole(self):
+        events = [fw_paid("ann", "100.00", "งานตัวอย่าง", "2030-03-10", "s1"),
+                  fw_approved("TESTSS11", "ann", "90.00", "2030-03-12", "s2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        rows = [ledger_row(17, "manual-3", 100.0, "2030-03-10", received=False, description="Fastwork buyer joann")]
+        matched = ims.match_ledger(orders, rows)
+        self.assertFalse(ims.confident_match(orders[0], *matched[orders[0].id]))
+        self.assertEqual([a["action"] for a in ims.plan_actions(orders, matched, dt.date(2030, 3, 1))],
+                         ["check_received"])
+        named = ledger_row(18, "manual-4", 100.0, "2030-03-10", description="Fastwork buyer ann")
+        self.assertTrue(ims.confident_match(orders[0], named, "fuzzy"))
 
 
 class FakeLedger:
