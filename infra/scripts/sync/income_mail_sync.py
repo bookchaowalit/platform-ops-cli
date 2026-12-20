@@ -74,6 +74,7 @@ import time
 import urllib.error
 import urllib.parse
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
@@ -1386,6 +1387,9 @@ def revenue_summary(rows: list[dict[str, Any]], year: int, excluded: set[int] | 
                            "foreign": [], "pending_rows": [], "rows": 0, "corrections": 0, "excluded": 0,
                            "not_reconciled": 0}
     pending: dict[int, dict[str, Any]] = {}
+
+    def add(bucket: dict[Any, int], key: Any, cents: int) -> None:
+        bucket[key] = bucket.get(key, 0) + cents
     for row in sorted(rows, key=lambda r: (str(r.get("revenue_date")), int(r["id"]))):
         base = root_row(row, by_id)
         corrective = base is not row
@@ -1396,30 +1400,36 @@ def revenue_summary(rows: list[dict[str, Any]], year: int, excluded: set[int] | 
             out["excluded"] += 1
             continue
         amount = signed_amount(row)
+        cents = int((Decimal(str(row.get("amount") or 0)) * 100).to_integral_value(ROUND_HALF_UP))
         currency = (row.get("currency") or base.get("currency") or "THB").upper()
         label = row_work_type(base)
         received = bool(base.get("received"))
         out["rows"] += 1
         out["corrections"] += corrective or (row.get("entry_type") or "revenue") != "revenue"
-        out["totals"][currency] = round(out["totals"].get(currency, 0.0) + amount, 2)
-        side = "received" if received else "pending"
-        out[side][currency] = round(out[side].get(currency, 0.0) + amount, 2)
+        add(out["totals"], currency, cents)  # exact cents; turned into amounts once, at the end
+        add(out["received" if received else "pending"], currency, cents)
         if not received:
             item = pending.setdefault(int(base["id"]), {"row": int(base["id"]), "date": day.isoformat(),
-                                                        "type": label, "amount": 0.0, "currency": currency})
-            item["amount"] = round(item["amount"] + amount, 2)
+                                                        "type": label, "amount": 0, "currency": currency})
+            item["amount"] += cents
         if not row.get("cash_reconciled"):
             out["not_reconciled"] += 1
         if currency == "THB":
-            month = out["months"].setdefault(day.strftime("%Y-%m"), {})
-            month[label] = round(month.get(label, 0.0) + amount, 2)
-            out["types"][label] = round(out["types"].get(label, 0.0) + amount, 2)
+            add(out["months"].setdefault(day.strftime("%Y-%m"), {}), label, cents)
+            add(out["types"], label, cents)
         else:
             out["foreign"].append({"row": int(row["id"]), "date": day.isoformat(), "type": label, "amount": amount,
                                    "currency": currency, "received": received,
                                    "entry_type": row.get("entry_type") or "revenue"})
+    def money_of(bucket: dict[Any, int]) -> dict[Any, float]:
+        return {k: float(Decimal(v) / 100) for k, v in bucket.items()}
+
+    for name in ("totals", "received", "pending", "types"):
+        out[name] = money_of(out[name])
+    out["months"] = {month: money_of(values) for month, values in sorted(out["months"].items())}
+    for item in pending.values():
+        item["amount"] = float(Decimal(item["amount"]) / 100)
     out["pending_rows"] = sorted(pending.values(), key=lambda r: (r["date"], r["row"]))
-    out["months"] = dict(sorted(out["months"].items()))
     return out
 
 
@@ -1546,7 +1556,7 @@ def render_revenue(summary: dict[str, Any], report: dict[str, Any], orders: list
         lines.append("|---|" + "---:|" * (len(types) + 1))
         for month, values in summary["months"].items():
             cells = [_num(values[t]) if t in values else "-" for t in types]
-            lines.append(f"| {month} | " + " | ".join(cells) + f" | **{_num(sum(values.values()))}** |")
+            lines.append(f"| {month} | " + " | ".join(cells) + f" | **{_num(float(sum(Decimal(str(v)) for v in values.values())))}** |")
         lines.append("| **รวม** | " + " | ".join(f"**{_num(summary['types'][t])}**" for t in types)
                      + f" | **{_num(summary['totals'].get('THB', 0.0))}** |")
     else:
@@ -1847,6 +1857,7 @@ def unknown_before(key: str, path: Path | None = None) -> bool:
 
 def adjust_to_target(ledger: Any, row_id: int, target_of: Callable[[dict[str, Any], list[dict[str, Any]]], float],
                      key_of: Callable[[dict[str, Any], list[dict[str, Any]], float], str], reason: str,
+                     already_done: Callable[[dict[str, Any], list[dict[str, Any]], float], str | None] | None = None,
                      **extra: Any) -> tuple[str, str, str | None]:
     """(outcome, detail, key): re-read the root row and its adjustments right before the POST, take
     delta = target - current net, skip when it is already there, then write once. A row changed by
@@ -1864,6 +1875,9 @@ def adjust_to_target(ledger: Any, row_id: int, target_of: Callable[[dict[str, An
         return "refused", LEGACY_TOP_UPS, None
     net = ledger_net(root, rows)
     target = round(target_of(root, rows), 2)
+    done = already_done(root, rows, target) if already_done else None
+    if done:
+        return "skipped", done, None
     delta = round(target - net, 2)
     if abs(delta) < 0.005:
         return "skipped", f"row {row_id} is already {net:.2f} (nothing to write)", None
@@ -1871,6 +1885,42 @@ def adjust_to_target(ledger: Any, row_id: int, target_of: Callable[[dict[str, An
     note = "; an earlier attempt had an unknown result, the row was re-read first" if unknown_before(key) else ""
     outcome, detail = write_adjustment(ledger, row_id, delta, reason, key, expected_net=target, **extra)
     return outcome, f"{detail} (delta {delta:+.2f} from {net:.2f}){note}", key
+
+
+OWNER_KEY = re.compile(r"^adj:owner-adjust-v1:(\d+):(?:\d+:)?to-(-?[0-9.]+):([0-9a-f]+)$")
+
+
+def owner_key_parts(key: str) -> tuple[int, str, str] | None:
+    """(root, target, reason digest) of an owner adjustment key, or None."""
+    found = OWNER_KEY.match(str(key or ""))
+    return (int(found.group(1)), f"{float(found.group(2)):.2f}", found.group(3)) if found else None
+
+
+def owner_already_applied(root: dict[str, Any], rows: list[dict[str, Any]], target: float, digest: str) -> str | None:
+    """The latest owner adjustment on this root has this target and reason: the correction was already
+    made (a timed-out write that the ledger did commit), even if a refund moved the net since."""
+    mine = [r for r in rows if r.get("entry_type") == "adjustment" and str(r.get("adjusts_revenue_id")) == str(root["id"])
+            and owner_key_parts(r.get("idempotency_key")) and owner_key_parts(r["idempotency_key"])[0] == int(root["id"])]
+    if not mine:
+        return None
+    latest = max(mine, key=lambda r: int(r["id"]))
+    if owner_key_parts(latest["idempotency_key"])[1:] == (f"{target:.2f}", digest):
+        return f"already applied: adjustment row {latest['id']} set row {root['id']} to {target:.2f} (nothing to write)"
+    return None
+
+
+def owner_unknown_key(root_id: int, target: float, digest: str, path: Path | None = None) -> str | None:
+    """The key of an earlier owner attempt with an unknown result for this exact root, target and reason,
+    when it is the latest owner attempt on that root: a re-run sends that same key again."""
+    attempts = [r for r in _read_log(path or decisions_path())
+                if r.get("action") == "adjust" and owner_key_parts(r.get("key"))
+                and owner_key_parts(r["key"])[0] == int(root_id)]
+    if not attempts:
+        return None
+    last = attempts[-1]
+    if ADJUSTMENT_UNKNOWN in str(last.get("reason") or "") and owner_key_parts(last["key"])[1:] == (f"{target:.2f}", digest):
+        return str(last["key"])
+    return None
 
 
 def apply_actions(ledger: Any, actions: list[dict[str, Any]], *, fix_amounts: bool) -> list[str]:
@@ -2047,9 +2097,10 @@ def run_adjust(args: argparse.Namespace, today: dt.date, now: dt.datetime, ledge
         reason_digest = _digest(args.reason.strip(), 8)
         outcome, detail, key = adjust_to_target(
             ledger, row_id, lambda _root, _rows: target,
-            lambda root, fresh, goal: (f"adj:owner-adjust-v1:{row_id}:{adjustment_count(root, fresh) + 1}"
-                                       f":to-{goal:.2f}:{reason_digest}"),
-            args.reason, currency=(row.get("currency") or "THB").upper(),
+            lambda root, fresh, goal: owner_unknown_key(row_id, goal, reason_digest) or (
+                f"adj:owner-adjust-v1:{row_id}:{adjustment_count(root, fresh) + 1}:to-{goal:.2f}:{reason_digest}"),
+            args.reason, already_done=lambda root, fresh, goal: owner_already_applied(root, fresh, goal, reason_digest),
+            currency=(row.get("currency") or "THB").upper(),
             revenue_date=str(row.get("revenue_date"))[:10],
             description=f"Owner-confirmed correction of revenue row {row_id}")
         if asked is not row:

@@ -1611,7 +1611,7 @@ class OwnerTargetTest(unittest.TestCase):
         self.assertIn(ims.ADJUSTMENT_UNKNOWN, report["adjust"]["detail"])
         report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)  # the owner runs it again
         self.assertEqual(report["adjust"]["outcome"], "skipped")
-        self.assertIn("already 500.00", report["adjust"]["detail"])
+        self.assertIn("already applied", report["adjust"]["detail"])  # its own committed adjustment is found
         writes = [c for c in ledger.calls if c[0] == "adjust"]
         self.assertEqual([(c[1], c[2]) for c in writes], [(1, -500.0)])  # one write, never 1,000 -500 -500
         self.assertTrue(writes[0][3].startswith("adj:owner-adjust-v1:1:1:to-500.00:"))
@@ -1696,6 +1696,63 @@ class CodexRoundEightTest(unittest.TestCase):
         self.assertEqual(writes, [(-200.0, "adj:owner-adjust-v1:1:1:to-800.00"), (100.0, "adj:owner-adjust-v1:1:2:to-900.00"),
                                   (-100.0, "adj:owner-adjust-v1:1:3:to-800.00")])
         self.assertEqual(ims.ledger_net(ledger.rows[0], ledger.rows), 800.0)
+
+
+
+class CodexRoundTenTest(unittest.TestCase):
+    def setUp(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+
+    def test_committed_timeout_then_refund_then_rerun_writes_once(self):
+        class LostAnswerLedger(AdjustingLedger):
+            lose = True
+
+            def add_adjustment(self, *args, **kwargs):
+                result = super().add_adjustment(*args, **kwargs)
+                if self.lose:
+                    self.lose = False
+                    raise TimeoutError()
+                return result
+
+        rows = [ledger_row(1, "k1", 1000.0, "2030-01-05", source_name="ทำ SEO ตัวอย่าง")]
+        ledger = LostAnswerLedger(rows)
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "1", "--to", "900",
+                               "--reason", "made-up"])
+        report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
+        self.assertIn(ims.ADJUSTMENT_UNKNOWN, report["adjust"]["detail"])
+        ledger.rows.append(dict(ledger_row(60, "stripe:re:x", -200.0, "2030-02-01"), entry_type="refund",
+                                adjusts_revenue_id=1))  # a refund lands meanwhile: the net is now 700
+        report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
+        self.assertEqual(report["adjust"]["outcome"], "skipped")
+        self.assertIn("already applied", report["adjust"]["detail"])
+        self.assertEqual(len([c for c in ledger.calls if c[0] == "adjust"]), 1)
+
+    def test_an_uncommitted_unknown_result_is_retried_with_the_same_key(self):
+        class DownLedger(AdjustingLedger):
+            def add_adjustment(self, *args, **kwargs):
+                self.calls.append(("adjust",) + args)
+                raise TimeoutError()
+
+        rows = [ledger_row(1, "k1", 1000.0, "2030-01-05", source_name="ทำ SEO ตัวอย่าง")]
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "1", "--to", "900",
+                               "--reason", "made-up"])
+        ims.run(args, gmail=FakeGmail({}), ledger=DownLedger(rows))
+        first = log_lines()[-1]["key"]
+        ledger = AdjustingLedger(rows + [ledger_row(2, "k2", 5.0, "2030-01-06")])
+        ledger.rows.append(dict(ledger_row(61, "adj:by-hand", -1.0, "2030-01-07"), entry_type="adjustment",
+                                adjusts_revenue_id=1))  # the sequence on the row moved on meanwhile
+        report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
+        self.assertEqual(report["adjust"]["outcome"], "written")
+        self.assertEqual([c[3] for c in ledger.calls if c[0] == "adjust"], [first])  # the same key, once
+
+    def test_totals_add_exact_cents(self):
+        rows = [ledger_row(i, f"k{i}", 0.1, "2030-01-05", source_name="ทำ SEO ตัวอย่าง") for i in range(1, 11)]
+        rows += [ledger_row(20, "k20", 0.2, "2030-01-06", source_name="ทำ SEO ตัวอย่าง", received=False)]
+        summary = ims.revenue_summary(rows, 2030)
+        self.assertEqual(summary["totals"], {"THB": 1.2})
+        self.assertEqual(summary["received"], {"THB": 1.0})
+        self.assertEqual(summary["months"], {"2030-01": {"SEO รายเดือน": 1.2}})
+        self.assertEqual(summary["pending_rows"][0]["amount"], 0.2)
 
 
 if __name__ == "__main__":
