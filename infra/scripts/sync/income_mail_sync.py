@@ -1166,7 +1166,7 @@ def append_decisions(records: list[dict[str, Any]], path: Path | None = None) ->
     already logged that day is not written again. Returns the number of lines written."""
     path = path or decisions_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    os.chmod(path.parent, 0o700)
+    os.chmod(path.parent, 0o700)  # nosemgrep: insecure-file-permissions -- owner-only dir (stricter than 0o644)
     seen = {(r.get("decision_id"), r.get("outcome"), r.get("day")) for r in _read_log(path)}
     fresh = []
     for record in records:
