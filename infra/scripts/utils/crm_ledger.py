@@ -97,26 +97,30 @@ class CrmLedger:
         return out["outcome"], out["revenue"]
 
     def add_adjustment(self, row_id: int, amount: float, reason: str, key: str,
-                       **extra: Any) -> tuple[str, dict[str, Any]]:
-        """A signed correction of revenue row ``row_id`` (entry_type ``adjustment``), idempotent on ``key``.
+                       **extra: Any) -> tuple[str, dict[str, Any], dict[str, Any]]:
+        """A signed correction of revenue row ``row_id``: POST /ledger/adjustments, idempotent on ``key``.
 
-        crm-api checks the rest (the row exists, the amount is non-zero). ``extra`` passes optional
-        fields such as ``currency`` or ``revenue_date``. A ledger without the adjustment type answers
-        4xx: the caller gets that LedgerError and decides what to report.
+        Returns (outcome, the adjustment row, ``adjusted`` = {"id", "net_amount"} of the corrected row).
+        ``extra`` may carry ``currency`` (must equal the row's), ``revenue_date`` and ``description``.
+        The API answers 404 adjusts_revenue_not_found, 409 adjustment_target_invalid /
+        adjustment_currency_mismatch / adjustment_below_zero / idempotency_key_reused, and 503
+        ledger_schema_missing until its migration runs; those come back as LedgerError.
         """
         row_id = int(row_id)
         amount = round(float(amount), 2)
         if row_id <= 0:
             raise ValueError("an adjustment needs the id of the revenue row it corrects")
-        if amount == 0:
-            raise ValueError("an adjustment amount must not be zero")
-        if not str(reason or "").strip() or not str(key or "").strip():
+        if amount == 0 or amount != amount or abs(amount) == float("inf"):
+            raise ValueError("an adjustment amount must be a non-zero number")
+        clean = plain_reason(reason)
+        if not clean or not str(key or "").strip():
             raise ValueError("an adjustment needs a reason and an idempotency key")
-        body = {k: v for k, v in extra.items() if v is not None} | {
-            "entry_type": "adjustment", "amount": amount, "adjusts_revenue_id": row_id,
-            "idempotency_key": str(key), "reason": str(reason).strip()[:500]}
-        out = self._call("POST", "/revenue", body)
-        return out["outcome"], out["revenue"]
+        if len(str(key)) > 200:
+            raise ValueError("an adjustment idempotency key is at most 200 characters")
+        body = {k: v for k, v in extra.items() if k in ("currency", "revenue_date", "description") and v is not None}
+        body |= {"adjusts_revenue_id": row_id, "amount": amount, "reason": clean, "idempotency_key": str(key)}
+        out = self._call("POST", "/adjustments", body)
+        return out["outcome"], out.get("revenue") or {}, out.get("adjusted") or {}
 
     def revenue_all(self, *, since: str | None = None, until: str | None = None, source_type: str | None = None,
                     client_id: int | None = None, received: bool | None = None
@@ -155,6 +159,14 @@ class CrmLedger:
     def add_client(self, fields: dict[str, Any]) -> tuple[str, dict[str, Any]]:
         out = self._call("POST", "/clients", fields)
         return out["outcome"], out["client"]
+
+
+def plain_reason(text: Any, limit: int = 1000) -> str:
+    """The reason as the adjustment API takes it: plain text, no control characters or markup, at most
+    ``limit`` characters."""
+    value = re.sub(r"[\x00-\x1f\x7f]+", " ", str(text or ""))
+    value = re.sub(r"[<>]", "", value)
+    return re.sub(r"\s+", " ", value).strip()[:limit]
 
 
 def ledger_url(environ: Any = None) -> str:
