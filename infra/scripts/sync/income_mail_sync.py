@@ -13,6 +13,8 @@ each order its current stage and age, flags what is stuck, and matches the order
     python3 income_mail_sync.py --apply --fix-amounts # also amount corrections (see below)
     python3 income_mail_sync.py --publish             # write opportunities/planning/INCOME-STATUS.md
     python3 income_mail_sync.py --alert               # one alert a day, only for news
+    python3 income_mail_sync.py --revenue-report      # also the Revenue Tracker page from the ledger
+    python3 income_mail_sync.py --apply --adjust 12 --to 9500 --reason "..."  # one owner-confirmed correction
 
 Mail stages: ordered (an order or offer exists), paid (the buyer paid, gross), approved (the work
 was approved, net), payout (money sent to the bank, often batched), sale (a shop sale),
@@ -21,11 +23,36 @@ statement (a monthly bill), ended (a contract closed). New platforms are rows in
 Ledger rules: dry run is the default. ``--apply`` writes only safe actions: a new revenue row for
 a clearly parsed paid order that matches no row (key ``<platform>-mail-v1:<ref>``) and
 ``received=true`` once the order is approved or paid out. An amount that differs from the mail
-is only reported unless ``--fix-amounts`` is given. The CRM API takes only ``entry_type
-revenue`` rows with an amount >= 0 (refund, dispute and dispute_fee rows come from the Stripe
-webhook alone), so an increase goes in as an extra revenue row that names the row it adjusts,
-and a decrease is reported as blocked until the CRM has an adjustment entry type: it is never
-written as a fake refund.
+is only reported unless ``--fix-amounts`` is given. A correction, up or down, is a signed entry on
+``POST /ledger/adjustments`` against the ROOT revenue row (never a top-up or adjustment row); the
+answer's ``adjusted.net_amount`` must equal the target, else the decision is ``failed``. 404/409
+answers are refused with their code; 503, 5xx, a timeout or a lost connection are refused as
+"ledger not ready / unknown result" with no second write of any kind. Right before each POST the
+row and its adjustments are read again and the delta is target minus that fresh net (nothing when
+it is already there). Keys start with ``adj:``; old top-up rows still count as corrections, but a
+row that has any is refused ("row has legacy top-up rows; correct them first") because the API net
+does not include them.
+Nothing is ever written as a fake refund. Known limit: one writer at a time. The server does not
+take an expected net, so a correction someone else posts between that fresh read and the POST
+is not seen; run one income watcher (and no hand edits of the same row) at a time.
+``--adjust ROW --to TARGET --reason TEXT`` (with ``--apply``) sets one row's net to an absolute
+amount (delta = target minus the fresh net, nothing when already there, so a re-run after an
+unknown result never applies twice) with one owner-confirmed adjustment of
+any row and nothing else.
+
+Every planned action, written or not, becomes a decision record (rule that fired, outcome,
+evidence ids, policy version ``POLICY_VERSION``) appended to the owner-only JSONL
+``~/.local/state/income-watch/decisions.jsonl``; an identical decision is written once a day.
+Known exceptions live in the owner's ``~/.config/income-watch/exceptions.yaml`` (example:
+``infra/templates/income-watch/exceptions.example.yaml``): ``ignore`` drops an order or ledger
+row from the review lists; ``not_revenue_this_year`` (ledger ``row`` ids only, so it holds after
+the mails age out of the window) also leaves the row out of that year's totals. A missing or
+broken file is a warning, never a failed run.
+
+``--revenue-report`` renders the Revenue Tracker (``REVENUE_PATH``) from the whole ledger: yearly
+totals per currency (adjustments and refunds signed), received or not, THB per month and work
+type, the USD rows, and what still needs a look from this run's findings. ``--publish`` writes it
+to the knowledge store too. It names work types and amounts, never buyers.
 
 Gmail is read with the owner's Google login (``_env.get_google_creds``; Infisical ``/google``);
 nothing is labelled, moved or sent. The published summary holds amounts, work type, a short
@@ -47,6 +74,7 @@ import time
 import urllib.error
 import urllib.parse
 from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
@@ -56,8 +84,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utils"))
 BANGKOK = ZoneInfo("Asia/Bangkok")
 GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
 STATUS_PATH = "opportunities/planning/INCOME-STATUS.md"
+REVENUE_PATH = "projects/money/finance/book-finance/reports/REVENUE.md"
 STATE_FILE = Path(os.environ.get("INCOME_WATCH_STATE")
                   or Path.home() / ".local" / "state" / "income-watch" / "state.json")
+# Bump when a write rule, a reason or an outcome changes meaning: the decision ids change with it.
+POLICY_VERSION = "income-policy-v1"
 # The notifications cell behind the edge gateway (the hub's agent hooks post to the same place).
 NOTIFICATIONS_FALLBACK = "https://gateway.bookchaowalit.com/v1/notifications"
 # The dispatcher sends only known kinds; platform_check goes out as its own Telegram message.
@@ -864,16 +895,148 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
             kind = "mark_received" if own_row(order, row) else "check_received"
             actions.append({"action": kind, "order": order.uid, "platform": order.platform,
                             "row": int(row["id"]), "how": how})
-        if order.gross is not None and abs(float(row.get("amount") or 0) - order.gross) >= DIFF_MIN:
-            diff = round(order.gross - float(row.get("amount") or 0), 2)
+        root = root_row(row, {int(r["id"]): r for r in rows or []})
+        booked = effective_amount(root, rows or [])
+        if order.gross is not None and abs(booked - order.gross) >= DIFF_MIN:
+            diff = round(order.gross - booked, 2)
             # Corrected only on this tool's own key for the order; any other match is shown for review.
+            # Always on the root revenue row: the adjustment API takes no top-up or adjustment row.
             kind = "fix_amount" if own_row(order, row) else "check_amount"
             actions.append({"action": kind, "order": order.uid, "platform": order.platform,
-                            "row": int(row["id"]), "ledger": float(row.get("amount") or 0), "mail": order.gross,
+                            "row": int(root["id"]), "ledger": booked, "mail": order.gross,
                             "diff": diff, "currency": order.currency, "how": how,
-                            "writable": diff > 0, "revenue_date": order.revenue_date.isoformat(),
-                            "row_key": row.get("idempotency_key")})
+                            "writable": True, "revenue_date": order.revenue_date.isoformat(),
+                            "seq": correction_count(root, rows or []) + 1,
+                            "row_key": root.get("idempotency_key")})
     return actions
+
+
+TOPUP_KEY = re.compile(r"^[a-z]+-mail-v1:fix:(\d+)(?::\d+)?(?::to-[0-9.]+)?$")
+
+
+def source_row_id(row: dict[str, Any]) -> int | None:
+    """The revenue row a correction belongs to: ``adjusts_revenue_id`` of an adjustment (or refund),
+    or the row named in this tool's top-up key; None for a row that corrects nothing."""
+    if (row.get("entry_type") or "revenue") != "revenue":
+        try:
+            return int(row.get("adjusts_revenue_id") or 0) or None
+        except (TypeError, ValueError):
+            return None
+    found = TOPUP_KEY.match(str(row.get("idempotency_key") or ""))
+    return int(found.group(1)) if found else None
+
+
+def _corrects(other: dict[str, Any], row_id: int) -> bool:
+    """True when ``other`` is an adjustment or a top-up of row ``row_id`` (refunds are not corrections)."""
+    if (other.get("entry_type") or "revenue") not in ("revenue", "adjustment"):
+        return False
+    return source_row_id(other) == int(row_id)
+
+
+MAX_CHAIN = 10  # corrections of corrections followed this deep at most (a cycle stops sooner)
+
+
+def root_row(row: dict[str, Any], by_id: dict[int, dict[str, Any]]) -> dict[str, Any]:
+    """The revenue row at the start of a correction chain (an adjustment of a top-up of a row ends at
+    that row). A missing source or a cycle stops at the last row reached."""
+    current, seen = row, {int(row["id"])}
+    for _depth in range(MAX_CHAIN):
+        source = source_row_id(current)
+        if source is None or source in seen or source not in by_id:
+            break
+        seen.add(source)
+        current = by_id[source]
+    return current
+
+
+def chain_ids(row: dict[str, Any], by_id: dict[int, dict[str, Any]]) -> list[int]:
+    """The ids from ``row`` up its correction chain to the root (same guard as root_row). A row is
+    out of a year when any id here is excluded, so an excluded row takes its descendants with it."""
+    ids, current = [int(row["id"])], row
+    for _depth in range(MAX_CHAIN):
+        source = source_row_id(current)
+        if source is None or source in ids or source not in by_id:
+            break
+        ids.append(source)
+        current = by_id[source]
+    return ids
+
+
+def _corrections_of(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Adjustments and top-ups whose chain ends at ``row`` (refunds and disputes are not corrections)."""
+    by_id = {int(r["id"]): r for r in rows}
+    by_id.setdefault(int(row["id"]), row)
+    return [other for other in rows if str(other.get("id")) != str(row["id"])
+            and (other.get("entry_type") or "revenue") in ("revenue", "adjustment")
+            and source_row_id(other) is not None and int(root_row(other, by_id)["id"]) == int(row["id"])]
+
+
+def _points_at(other: dict[str, Any], row_id: int, by_id: dict[int, dict[str, Any]]) -> bool:
+    """True when ``other``'s adjusts_revenue_id chain (not a top-up key) reaches ``row_id``."""
+    seen: set[int] = set()
+    current = other
+    for _depth in range(MAX_CHAIN):
+        try:
+            source = int(current.get("adjusts_revenue_id") or 0)
+        except (TypeError, ValueError):
+            return False
+        if not source or source in seen:
+            return False
+        if source == int(row_id):
+            return True
+        seen.add(source)
+        if source not in by_id:
+            return False
+        current = by_id[source]
+    return False
+
+
+def _api_net_rows(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_id = {int(r["id"]): r for r in rows}
+    return [o for o in rows if str(o.get("id")) != str(row["id"]) and _points_at(o, int(row["id"]), by_id)]
+
+
+def ledger_net(row: dict[str, Any], rows: list[dict[str, Any]]) -> float:
+    """The root row's net as the adjustment API computes it (``adjusted.net_amount`` and its
+    below-zero check): its amount plus EVERY row whose adjusts_revenue_id chain leads to it,
+    adjustments, refunds, disputes and dispute fees, signed as stored. Old top-up revenue rows
+    (linked by key only) are separate rows there."""
+    return round(float(row.get("amount") or 0) + sum(float(o.get("amount") or 0) for o in _api_net_rows(row, rows)), 2)
+
+
+LEGACY_TOP_UPS = "row has legacy top-up rows; correct them first"
+
+
+def legacy_top_ups(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[int]:
+    """Ids of old top-up revenue rows (``<platform>-mail-v1:fix:...`` keys) whose chain ends at ``row``."""
+    by_id = {int(r["id"]): r for r in rows}
+    return [int(o["id"]) for o in rows if str(o.get("id")) != str(row["id"])
+            and (o.get("entry_type") or "revenue") == "revenue" and TOPUP_KEY.match(str(o.get("idempotency_key") or ""))
+            and int(root_row(o, by_id)["id"]) == int(row["id"])]
+
+
+def adjustment_count(row: dict[str, Any], rows: list[dict[str, Any]]) -> int:
+    """Adjustment entries already on the root (the sequence of owner correction keys)."""
+    return sum(1 for o in _api_net_rows(row, rows) if o.get("entry_type") == "adjustment")
+
+
+def correction_count(row: dict[str, Any], rows: list[dict[str, Any]]) -> int:
+    return len(_corrections_of(row, rows))
+
+
+def correction_key(platform: str, row_id: int, seq: int, target: float) -> str:
+    """The adjustment key of the ``seq``-th automatic correction of a root row to ``target`` (crm-api
+    wants ``adj:`` keys, at most 200 characters). The sequence keeps a path such as 1,000 -> 1,200 ->
+    1,100 -> 1,200 from reusing an old key; a retry is caught before any write because the freshly read
+    row already equals the target. Older keys (``<platform>-mail-v1:fix|adjust:...``) are still read
+    as corrections."""
+    return f"adj:{platform}-mail-v1:{int(row_id)}:{int(seq)}:to-{float(target):.2f}"[:200]
+
+
+def effective_amount(row: dict[str, Any], rows: list[dict[str, Any]]) -> float:
+    """A revenue row's amount with its corrections (adjustments and top-ups) added."""
+    total = float(row.get("amount") or 0) + sum(float(o.get("amount") or 0) for o in _corrections_of(row, rows))
+    return round(total, 2)
 
 
 SOURCE_LABEL = {s["platform"]: s["label"] for s in SOURCES}
@@ -901,6 +1064,510 @@ def stuck_list(orders: list[Order], matched: dict[str, Any], today: dt.date) -> 
             out.append({"order": order.uid, "reason": "approved_no_payout",
                         "days": (today - order.stages["approved"]).days})
     return out
+
+# ---------------------------------------------------------------------------------------------
+# Known exceptions (the owner's private file)
+# ---------------------------------------------------------------------------------------------
+EXCEPTION_ACTIONS = ("ignore", "not_revenue_this_year")
+
+
+def exceptions_path() -> Path:
+    return Path(os.environ.get("INCOME_WATCH_EXCEPTIONS")
+                or Path.home() / ".config" / "income-watch" / "exceptions.yaml")
+
+
+def _exception_problem(item: Any) -> str | None:
+    if not isinstance(item, dict):
+        return "not a mapping"
+    if any(not isinstance(key, str) for key in item):
+        return "every field name must be text"
+    if ("order" in item) == ("row" in item):
+        return "needs exactly one of 'order' or 'row'"
+    if "order" in item and (isinstance(item["order"], bool) or not isinstance(item["order"], (str, int))
+                            or not str(item["order"]).strip()):
+        return "'order' is empty"
+    if "row" in item and (isinstance(item["row"], bool) or not isinstance(item["row"], int) or item["row"] <= 0):
+        return "'row' must be a positive ledger row id"
+    if item.get("action") not in EXCEPTION_ACTIONS:
+        return "'action' must be one of " + ", ".join(EXCEPTION_ACTIONS)
+    if not isinstance(item.get("reason"), str) or not item["reason"].strip():
+        return "'reason' is missing"
+    year = item.get("year")
+    if year is not None and (isinstance(year, bool) or not isinstance(year, int) or not 2000 <= year <= 2100):
+        return "'year' must be a year such as 2026"
+    unknown = set(item) - {"order", "row", "action", "reason", "year"}
+    if unknown:
+        return "unknown field(s) " + ", ".join(sorted(unknown))
+    return None
+
+
+def load_exceptions(path: Path | None = None) -> tuple[list[dict[str, Any]], list[str]]:
+    """(valid entries, warnings). A missing file is no exceptions; a broken one is a warning, never an error."""
+    path = path or exceptions_path()
+    try:
+        if not path.is_file():
+            return [], []
+        raw = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        return [], [f"exceptions file cannot be read ({type(exc).__name__}); ignored"]
+    try:
+        import yaml  # noqa: PLC0415 - only when the owner keeps a file
+    except ImportError:
+        return [], ["exceptions file needs PyYAML (python3-yaml); ignored"]
+    try:
+        data = yaml.safe_load(raw)
+    except Exception:  # noqa: BLE001 - YAMLError, or ValueError for an unquoted impossible date (2030-02-30)
+        return [], ["exceptions file is not valid YAML; ignored"]
+    if data is None:
+        return [], []
+    items = data.get("exceptions") if isinstance(data, dict) else data
+    if not isinstance(items, list):
+        return [], ["exceptions file: expected a list under 'exceptions'; ignored"]
+    entries: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for number, item in enumerate(items, start=1):
+        try:
+            problem = _exception_problem(item)
+            if problem is None:
+                entry = {"action": item["action"], "reason": item["reason"].strip()}
+                if "order" in item:
+                    entry["order"] = str(item["order"]).strip()
+                else:
+                    entry["row"] = int(item["row"])
+                if item.get("year") is not None:
+                    entry["year"] = int(item["year"])
+        except Exception:  # noqa: BLE001 - any odd value is one skipped entry, never a failed run
+            problem = "cannot be read"
+        if problem:
+            warnings.append(f"exceptions file entry {number}: {problem}; skipped")
+            continue
+        if "order" in entry and entry["action"] == "not_revenue_this_year":
+            warnings.append(f"exceptions file entry {number}: not_revenue_this_year needs the ledger 'row'; "
+                            "an order only silences the review lists (kept as ignore)")
+            entry["action"] = "ignore"
+        entries.append(entry)
+    return entries, warnings
+
+
+def _order_tokens(order: Order) -> set[str]:
+    return {t.lower() for t in (order.uid, order.id, order.ref or "", order.short_ref()) if t}
+
+
+def exception_for(entries: list[dict[str, Any]], order: Order | None, row_ids: Iterable[int | None]
+                  ) -> dict[str, Any] | None:
+    """The first entry that names this order (uid, id, code or short ref) or one of these ledger rows."""
+    rows = {int(r) for r in row_ids if r is not None}
+    for entry in entries:
+        if "order" in entry and order is not None and entry["order"].lower() in _order_tokens(order):
+            return entry
+        if "row" in entry and entry["row"] in rows:
+            return entry
+    return None
+
+
+def apply_exceptions(entries: list[dict[str, Any]], orders: list[Order], matched: dict[str, Any],
+                     actions: list[dict[str, Any]]
+                     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]]]:
+    """(kept actions, excepted actions, order uid -> entry). An excepted action carries its entry
+    under ``exception``; it is neither listed for review nor written."""
+    by_uid = {o.uid: o for o in orders}
+    per_order: dict[str, dict[str, Any]] = {}
+    for order in orders:
+        hit = matched.get(order.uid)
+        entry = exception_for(entries, order, [int(hit[0]["id"])] if hit else [])
+        if entry:
+            per_order[order.uid] = entry
+    kept: list[dict[str, Any]] = []
+    excepted: list[dict[str, Any]] = []
+    for action in actions:
+        entry = per_order.get(action["order"]) or exception_for(entries, by_uid.get(action["order"]),
+                                                                [action.get("row")])
+        if entry:
+            action["exception"] = entry
+            excepted.append(action)
+        else:
+            kept.append(action)
+    return kept, excepted, per_order
+
+
+def excluded_from_year(entry: dict[str, Any] | None, year: int | None) -> bool:
+    """True when an exception keeps something out of ``year``'s totals."""
+    return bool(entry and entry["action"] == "not_revenue_this_year" and year is not None
+                and entry.get("year", year) == year)
+
+
+# ---------------------------------------------------------------------------------------------
+# Decision log (private JSONL)
+# ---------------------------------------------------------------------------------------------
+WRITE_ACTIONS = ("add", "mark_received", "fix_amount")
+NEEDS_OWNER_WHY_TH = {"the amount comes only from an offer mail": "ยอดมาจากอีเมลข้อเสนองานเท่านั้น",
+                      "no ledger row and the gross amount is not in the mails": "ไม่มีแถวในสมุดและอีเมลไม่บอกยอดก่อนหัก"}
+
+
+def decisions_path() -> Path:
+    return Path(os.environ.get("INCOME_WATCH_DECISIONS")
+                or Path.home() / ".local" / "state" / "income-watch" / "decisions.jsonl")
+
+
+def decision_id(order_uid: str, action: str, extra: str = "") -> str:
+    """Stable for one order, action and policy version (``extra`` separates one-off owner writes)."""
+    return hashlib.sha256(f"{POLICY_VERSION}|{order_uid}|{action}|{extra}".encode("utf-8")).hexdigest()[:16]
+
+
+def action_reason(action: dict[str, Any]) -> str:
+    """The rule that fired, in words (no buyer names, no mail text)."""
+    kind = action["action"]
+    if kind == "add":
+        return "add: no blocking row (a)(b)(c)(d)"
+    if kind == "check_add":
+        return "check_add: ledger rows may already hold it " + str(action.get("rows", []))
+    if kind == "mark_received":
+        return "mark_received: own key, order approved or paid out"
+    if kind == "check_received":
+        return f"check_received: {action.get('how')} match, not the tool's own key"
+    if kind == "fix_amount":
+        return "fix_amount: own key, mail amount differs (" + ("increase" if action["diff"] > 0 else "decrease") + ")"
+    if kind == "check_amount":
+        how = action.get("how") or ""
+        return ("check_amount: older key, not the tool's own" if how == "key"
+                else f"check_amount: {how} match only")
+    if kind == "needs_owner":
+        return f"needs_owner: {action.get('why')}"
+    return kind
+
+
+def _evidence(order: Order | None, rows: Iterable[Any]) -> dict[str, list[Any]]:
+    mails = sorted({e.mail_id for e in order.events if e.mail_id}) if order else []
+    return {"mails": mails, "rows": sorted({int(r) for r in rows if r is not None})}
+
+
+def decision_record(*, order_uid: str, platform: str, action: str, outcome: str, reason: str, ref: str | None,
+                    now: dt.datetime, mode: str, evidence: dict[str, list[Any]], risk: str, extra: str = "",
+                    key: str | None = None) -> dict[str, Any]:
+    return {"key": key, "decision_id": decision_id(order_uid, action, extra), "time": now.isoformat(timespec="seconds"),
+            "day": now.date().isoformat(), "order": order_uid, "ref": ref, "platform": platform, "action": action,
+            "outcome": outcome, "reason": reason, "evidence": evidence, "policy_version": POLICY_VERSION,
+            "risk": risk, "mode": mode}
+
+
+def build_decisions(actions: list[dict[str, Any]], orders: list[Order], matched: dict[str, Any], *,
+                    mode: str, now: dt.datetime) -> list[dict[str, Any]]:
+    """One record per planned action: written / failed (written, result not the target) / refused (by
+    the ledger) / report_only / skipped."""
+    by_uid = {o.uid: o for o in orders}
+    records = []
+    for action in actions:
+        kind = action["action"]
+        order = by_uid.get(action["order"])
+        hit = matched.get(action["order"])
+        reason = action_reason(action)
+        if action.get("exception"):
+            entry = action["exception"]
+            outcome = "skipped"
+            reason = f"known exception ({entry['action']}): {entry['reason'][:160]} / {reason}"
+        elif action.get("outcome"):
+            outcome = action["outcome"]
+            reason += f"; {action['result']}" if action.get("result") else ""
+        elif kind in WRITE_ACTIONS:
+            outcome = "skipped"
+            reason += "; dry run" if mode == "dry-run" else "; not part of this run"
+        else:
+            outcome = "report_only"
+        records.append(decision_record(
+            order_uid=action["order"], platform=action["platform"], action=kind, outcome=outcome, reason=reason,
+            ref=order.short_ref() if order else None, now=now, mode=mode,
+            evidence=_evidence(order, [action.get("row"), *(action.get("rows") or []),
+                                       int(hit[0]["id"]) if hit else None]),
+            risk="low" if kind in WRITE_ACTIONS else "needs_owner", key=action.get("key")))
+    return records
+
+
+def _read_log(path: Path) -> list[dict[str, Any]]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return []
+    out = []
+    for line in lines:
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            out.append(item)
+    return out
+
+
+def append_decisions(records: list[dict[str, Any]], path: Path | None = None) -> int:
+    """Append to the owner-only JSONL (dir 0700, file 0600). A decision with the same id and outcome
+    already logged that day is not written again. Returns the number of lines written."""
+    path = path or decisions_path()
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(path.parent, 0o700)  # nosemgrep: insecure-file-permissions -- owner-only dir (stricter than 0o644)
+    seen = {(r.get("decision_id"), r.get("outcome"), r.get("day")) for r in _read_log(path)}
+    fresh = []
+    for record in records:
+        key = (record["decision_id"], record["outcome"], record["day"])
+        if key not in seen:
+            seen.add(key)
+            fresh.append(record)
+    descriptor = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+        for record in fresh:
+            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+    os.chmod(path, 0o600)
+    return len(fresh)
+
+
+def log_decisions(records: list[dict[str, Any]], path: Path | None = None) -> dict[str, Any]:
+    """Log the run's decisions and return the summary for the reports (counts of this run, last writes)."""
+    path = path or decisions_path()
+    summary: dict[str, Any] = {"counts": {}, "logged": 0, "last_writes": []}
+    for record in records:
+        summary["counts"][record["outcome"]] = summary["counts"].get(record["outcome"], 0) + 1
+    try:
+        summary["logged"] = append_decisions(records, path)
+        history = _read_log(path)
+    except OSError as exc:
+        summary["error"] = f"decision log not written ({type(exc).__name__})"
+        history = records
+    writes = [r for r in history if r.get("outcome") == "written"]
+    summary["last_writes"] = [{k: r.get(k) for k in ("time", "platform", "action", "ref")} for r in writes[-5:]][::-1]
+    return summary
+
+
+OUTCOME_TH = {"written": "เขียนแล้ว", "failed": "เขียนแล้วแต่ผลไม่ตรง", "refused": "ถูกปฏิเสธ", "report_only": "รายงานอย่างเดียว", "skipped": "ข้าม"}
+ACTION_TH = {"add": "เพิ่มแถว", "mark_received": "ทำเครื่องหมายได้รับเงิน", "fix_amount": "แก้ยอด",
+             "book": "ลงออเดอร์ที่เจ้าของยืนยัน", "adjust": "ปรับยอดตามที่เจ้าของยืนยัน"}
+
+
+def render_decisions(summary: dict[str, Any]) -> list[str]:
+    """The public 'latest decisions' section: counts and the last writes (platform, action, short ref)."""
+    counts = summary.get("counts") or {}
+    lines = ["", "## การตัดสินใจล่าสุด",
+             "รอบนี้: " + (" · ".join(f"{OUTCOME_TH[k]} {counts[k]}" for k in OUTCOME_TH if k in counts) or "ไม่มี")]
+    if summary.get("error"):
+        lines.append(f"- บันทึกการตัดสินใจไม่สำเร็จ: {summary['error']}")
+    lines.append("เขียนลงสมุดล่าสุด:")
+    for item in summary.get("last_writes") or []:
+        lines.append(f"- {str(item.get('time') or '')[:16].replace('T', ' ')} "
+                     f"{SOURCE_LABEL.get(item.get('platform'), item.get('platform'))} "
+                     f"{ACTION_TH.get(item.get('action'), item.get('action'))} {item.get('ref') or ''}".rstrip())
+    if not summary.get("last_writes"):
+        lines.append("- ยังไม่มี")
+    return lines
+
+
+# ---------------------------------------------------------------------------------------------
+# Revenue Tracker (from the ledger)
+# ---------------------------------------------------------------------------------------------
+REVENUE_FRONTMATTER = ["title: Revenue Tracker", "aliases: [Revenue, Income Tracking, รายได้]",
+                       "tags: [dashboard, revenue, income, tracking, financial]",
+                       "description: รายได้จริงจากทุกช่องทาง สรุปจากบัญชีรายได้ (crm-income ledger)"]
+
+
+def row_work_type(row: dict[str, Any]) -> str:
+    text = f"{row.get('source_name') or ''} {row.get('description') or ''}"
+    return work_type(row_platform(row) or "", text)[0]
+
+
+def signed_amount(row: dict[str, Any]) -> float:
+    """The amount as the ledger stores it. crm-api keeps refund, dispute and dispute_fee rows signed
+    (SUM(amount) matches Stripe's cash, so a won dispute's reinstatement is positive): never re-signed."""
+    return float(row.get("amount") or 0)
+
+
+def revenue_summary(rows: list[dict[str, Any]], year: int, excluded: set[int] | None = None) -> dict[str, Any]:
+    """Totals of one year from every ledger row. Every correction (adjustment, refund naming its row,
+    this tool's top-up row) belongs to its source row: same month, year, work type, received status
+    and exclusion. Rows in ``excluded`` are left out with their corrections."""
+    excluded = excluded or set()
+    by_id = {int(r["id"]): r for r in rows}
+    out: dict[str, Any] = {"year": year, "totals": {}, "received": {}, "pending": {}, "months": {}, "types": {},
+                           "foreign": [], "pending_rows": [], "rows": 0, "corrections": 0, "excluded": 0,
+                           "not_reconciled": 0}
+    pending: dict[int, dict[str, Any]] = {}
+
+    def add(bucket: dict[Any, int], key: Any, cents: int) -> None:
+        bucket[key] = bucket.get(key, 0) + cents
+    for row in sorted(rows, key=lambda r: (str(r.get("revenue_date")), int(r["id"]))):
+        base = root_row(row, by_id)
+        corrective = base is not row
+        day = dt.date.fromisoformat(str(base.get("revenue_date") or row.get("revenue_date"))[:10])
+        if day.year != year:
+            continue
+        if excluded & set(chain_ids(row, by_id)):  # the row, any ancestor or the root is excluded
+            out["excluded"] += 1
+            continue
+        amount = signed_amount(row)
+        cents = int((Decimal(str(row.get("amount") or 0)) * 100).to_integral_value(ROUND_HALF_UP))
+        currency = (row.get("currency") or base.get("currency") or "THB").upper()
+        label = row_work_type(base)
+        received = bool(base.get("received"))
+        out["rows"] += 1
+        out["corrections"] += corrective or (row.get("entry_type") or "revenue") != "revenue"
+        add(out["totals"], currency, cents)  # exact cents; turned into amounts once, at the end
+        add(out["received" if received else "pending"], currency, cents)
+        if not received:
+            item = pending.setdefault(int(base["id"]), {"row": int(base["id"]), "date": day.isoformat(),
+                                                        "type": label, "amount": 0, "currency": currency})
+            item["amount"] += cents
+        if not row.get("cash_reconciled"):
+            out["not_reconciled"] += 1
+        if currency == "THB":
+            add(out["months"].setdefault(day.strftime("%Y-%m"), {}), label, cents)
+            add(out["types"], label, cents)
+        else:
+            out["foreign"].append({"row": int(row["id"]), "date": day.isoformat(), "type": label, "amount": amount,
+                                   "currency": currency, "received": received,
+                                   "entry_type": row.get("entry_type") or "revenue"})
+    def money_of(bucket: dict[Any, int]) -> dict[Any, float]:
+        return {k: float(Decimal(v) / 100) for k, v in bucket.items()}
+
+    for name in ("totals", "received", "pending", "types"):
+        out[name] = money_of(out[name])
+    out["months"] = {month: money_of(values) for month, values in sorted(out["months"].items())}
+    for item in pending.values():
+        item["amount"] = float(Decimal(item["amount"]) / 100)
+    out["pending_rows"] = sorted(pending.values(), key=lambda r: (r["date"], r["row"]))
+    return out
+
+
+def _num(value: float) -> str:
+    return f"{value:,.0f}" if float(value).is_integer() else f"{value:,.2f}"
+
+
+def _money_total(totals: dict[str, float]) -> str:
+    if not totals:
+        return "0"
+    parts = [f"**{totals['THB']:,.2f} บาท**"] if "THB" in totals else []
+    parts += [f"**{_num(v)} {k}**" for k, v in sorted(totals.items()) if k != "THB"]
+    return " + ".join(parts)
+
+
+FRONTMATTER_KEYS = ("title", "aliases", "tags", "created", "updated", "description")
+REVENUE_DESCRIPTION = "description: รายได้จริงจากทุกช่องทาง สรุปจากบัญชีรายได้ (crm-income ledger)"
+
+
+def frontmatter_lines(current: bytes | str | None, today: dt.date) -> list[str]:
+    """Fixed frontmatter (title, aliases, tags, description are constants); only ``created`` is taken
+    from the current page, and only when it is a real date. Nothing else typed there is republished."""
+    text = current.decode("utf-8", "replace") if isinstance(current, bytes) else (current or "")
+    match = re.match(r"---\n(.*?)\n---\n", text, re.DOTALL)
+    created = today.isoformat()
+    for line in (match.group(1).splitlines() if match else []):
+        found = re.fullmatch(r"created:\s*['\"]?(\d{4}-\d{2}-\d{2})['\"]?\s*", line)
+        if found:
+            try:
+                created = dt.date.fromisoformat(found.group(1)).isoformat()
+            except ValueError:
+                pass
+            break
+    return ["---", *REVENUE_FRONTMATTER[:3], f"created: {created}", f"updated: {today.isoformat()}",
+            REVENUE_DESCRIPTION, "---"]
+
+
+def buyer_names(orders: list[Order]) -> set[str]:
+    """Every buyer handle of the run (as written and as a slug) for the scrub of published text."""
+    names: set[str] = set()
+    for order in orders:
+        for event in order.events:
+            for value in (order.buyer, event.buyer):
+                if value and value.strip():
+                    names.add(re.sub(r"\s+", " ", value.strip()))
+                    names.add(slug(value))
+    # Only names with a letter: a handle such as "500" would otherwise eat amounts.
+    return {n for n in names if len(n) >= 3 and n != "unknown" and any(c.isalpha() for c in n)}
+
+
+def scrub_names(text: str, names: Iterable[str]) -> str:
+    """Replace any buyer handle left in a published text: names with at least one letter only, as whole
+    words (no Latin letter or digit next to them), never inside a number such as 1,500.00."""
+    for name in sorted(names, key=len, reverse=True):
+        if not any(c.isalpha() for c in name):
+            continue
+        pattern = (r"(?<![A-Za-z0-9])(?<![0-9][.,])" + re.escape(name) + r"(?![A-Za-z0-9])(?![.,][0-9])")
+        text = re.sub(pattern, "[ลูกค้า]", text, flags=re.IGNORECASE)
+    return text
+
+
+def review_lines(report: dict[str, Any], orders: list[Order], summary: dict[str, Any]) -> list[str]:
+    """'Still to check' from this run's findings: amounts, owner questions, possible missing rows."""
+    by_uid = {o.uid: o for o in orders}
+
+    def name(action: dict[str, Any]) -> str:
+        order = by_uid.get(action["order"])
+        kind = work_type(order.platform, order.work)[0] if order else ""
+        label = SOURCE_LABEL.get(action["platform"], action["platform"])
+        return f"{label} {order.short_ref() if order else ''} {kind}".strip()
+
+    lines: list[str] = []
+    if report.get("ledger_error"):
+        lines.append(f"- สมุดรายได้อ่านไม่ได้รอบนี้ ({report['ledger_error']}): ยังเทียบกับอีเมลไม่ได้")
+    for a in report.get("actions") or []:
+        if a["action"] in ("check_amount", "fix_amount"):
+            lines.append(f"- ยอดในสมุดไม่ตรงกับอีเมล: {name(a)} แถว {a['row']} สมุด {fmt(a['ledger'], a['currency'])} "
+                         f"อีเมล {fmt(a['mail'], a['currency'])} (ต่าง {a['diff']:+,.2f})"
+                         + (" · จับคู่แบบใกล้เคียง ตรวจก่อน" if a["action"] == "check_amount"
+                            else " · แถวของเครื่องมือเอง แก้ได้ด้วย --apply --fix-amounts"))
+        elif a["action"] == "needs_owner":
+            lines.append(f"- ต้องให้เจ้าของดู: {name(a)} — {NEEDS_OWNER_WHY_TH.get(a.get('why'), a.get('why'))}")
+        elif a["action"] == "check_add":
+            lines.append(f"- อาจยังไม่ได้ลงสมุด: {name(a)} {fmt(a['amount'], a['currency'])} "
+                         f"(แถวที่อาจเป็นออเดอร์นี้: {', '.join(str(r) for r in a['rows']) or '-'})")
+        elif a["action"] == "check_received":
+            lines.append(f"- แถว {a['row']} ยังไม่ได้ทำเครื่องหมายว่าได้รับเงิน แต่อีเมลบอกว่าอนุมัติหรือโอนแล้ว ({name(a)})")
+        elif a["action"] == "add":
+            lines.append(f"- ยังไม่ได้ลงสมุด: {name(a)} {fmt(a['fields']['amount'], a['fields']['currency'])} "
+                         f"วันที่ {a['fields']['revenue_date']} (ลงได้ด้วย --apply)")
+    for row in summary["pending_rows"]:
+        lines.append(f"- ยังค้างรับ: แถว {row['row']} {row['date']} {row['type']} {fmt(row['amount'], row['currency'])}")
+    if report.get("unmatched_payouts"):
+        lines.append(f"- เงินโอนเข้าบัญชีที่จับคู่ออเดอร์ไม่ได้: {len(report['unmatched_payouts'])} รายการ (ดู INCOME-STATUS)")
+    if summary["excluded"]:
+        lines.append(f"- ไม่นับในปี {summary['year']} ตามข้อยกเว้นของเจ้าของ: {summary['excluded']} แถว")
+    if report.get("exceptions"):
+        lines.append(f"- ข้อยกเว้นที่เจ้าของกำหนด ข้ามจากรายการตรวจ: {report['exceptions']} รายการ")
+    lines.append(f"- ค่าธรรมเนียมและเงินเข้าธนาคารยังไม่ได้กระทบยอดทีละรายการ: {summary['not_reconciled']} "
+                 f"จาก {summary['rows']} แถว (`cash_reconciled` = false)")
+    return lines
+
+
+def render_revenue(summary: dict[str, Any], report: dict[str, Any], orders: list[Order], today: dt.date,
+                   current: bytes | None) -> str:
+    """The Revenue Tracker page (work types and amounts only, never buyers)."""
+    year = summary["year"]
+    types = sorted(summary["types"], key=lambda t: (-summary["types"][t], t))
+    lines = [*frontmatter_lines(current, today), "", f"# Revenue Tracker — รายได้จริง ปี {year}", "",
+             f"> แหล่งข้อมูล: บัญชีรายได้ `crm-income` (crm-api, `/api/v1/crm/ledger/revenue`) ณ {today.isoformat()}",
+             "> ตัวเลขเป็นยอดที่ลูกค้าจ่าย (gross) ก่อนหักค่าธรรมเนียมแพลตฟอร์ม ไม่ใช่เงินเข้าบัญชีธนาคาร "
+             "แถวปรับยอดและคืนเงินนับตามเครื่องหมาย ในเดือนของแถวที่มันแก้",
+             "> หน้านี้สร้างจากบัญชีโดย `income_mail_sync.py --revenue-report` ถ้าจะแก้ตัวเลข "
+             "ให้แก้ที่บัญชีแล้วสร้างหน้านี้ใหม่", "", "## สรุป", "",
+             f"- รวมทั้งปี: {_money_total(summary['totals'])}",
+             f"- ได้รับแล้ว: {_money_total(summary['received'])} · ยังค้างรับ: {_money_total(summary['pending'])}"]
+    if types:
+        lines.append("- ตามประเภทงาน (บาท): " + ", ".join(f"{t} {_num(summary['types'][t])}" for t in types))
+    if summary["corrections"]:
+        lines.append(f"- แถวปรับยอดหรือคืนเงินที่นับแล้ว: {summary['corrections']}")
+    lines += ["", "## รายเดือน (THB, gross)", ""]
+    if summary["months"]:
+        lines.append("| เดือน | " + " | ".join(types) + " | รวม |")
+        lines.append("|---|" + "---:|" * (len(types) + 1))
+        for month, values in summary["months"].items():
+            cells = [_num(values[t]) if t in values else "-" for t in types]
+            lines.append(f"| {month} | " + " | ".join(cells) + f" | **{_num(float(sum(Decimal(str(v)) for v in values.values())))}** |")
+        lines.append("| **รวม** | " + " | ".join(f"**{_num(summary['types'][t])}**" for t in types)
+                     + f" | **{_num(summary['totals'].get('THB', 0.0))}** |")
+    else:
+        lines.append("- ยังไม่มีแถวเงินบาทในปีนี้")
+    if summary["foreign"]:
+        lines += ["", "## แถวสกุลเงินอื่น", "", "| วันที่ | แถว | งาน | ยอด | ได้รับแล้ว |", "|---|---:|---|---:|---|"]
+        for row in summary["foreign"]:
+            lines.append(f"| {row['date']} | {row['row']} | {row['type']} | {_num(row['amount'])} {row['currency']} | "
+                         f"{'ใช่' if row['received'] else 'ยัง'} |")
+    lines += ["", "## ที่ยังต้องตรวจ (pending verification)", "", *review_lines(report, orders, summary)]
+    return "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -997,11 +1664,14 @@ def fmt(amount: float | None, currency: str) -> str:
 def build_report(orders: list[Order], matched: dict[str, Any], actions: list[dict[str, Any]],
                  stuck: list[dict[str, Any]], gaps: list[dict[str, Any]], unmatched_payouts: list[Event],
                  counts: dict[str, int], since: dt.date, today: dt.date, ledger_error: str | None,
-                 dropped: int) -> dict[str, Any]:
+                 dropped: int, not_revenue: set[str] | None = None) -> dict[str, Any]:
+    """The machine report. ``not_revenue``: order uids the owner keeps out of their year's totals."""
     shown = [o for o in orders if o.last_date >= since]
     stuck_ids = {s["order"]: s for s in stuck}
     months: dict[str, dict[str, float]] = {}
     for order in shown:
+        if order.uid in (not_revenue or set()):
+            continue
         if order.gross is not None and order.revenue_date and order.revenue_date >= since:
             bucket = months.setdefault(order.revenue_date.strftime("%Y-%m"), {})
             bucket[order.currency] = round(bucket.get(order.currency, 0.0) + order.gross, 2)
@@ -1091,8 +1761,8 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
             lines.append(f"- {names[a['action']]}: {ref} (แถว {a['row']})")
         elif a["action"] in ("fix_amount", "check_amount"):
             how = ("ตรวจว่าเป็นออเดอร์เดียวกันก่อน" if a["action"] == "check_amount"
-                   else "แก้ได้ด้วย --apply --fix-amounts (เพิ่มแถวส่วนต่าง)" if a["writable"]
-                   else "ลดยอดไม่ได้ทาง API: crm-api ยังไม่มีประเภทแถวปรับยอด")
+                   else "แก้ได้ด้วย --apply --fix-amounts (เพิ่มแถวส่วนต่าง)" if a["diff"] > 0
+                   else "แก้ได้ด้วย --apply --fix-amounts (แถวปรับยอดลด ถ้าสมุดรองรับแล้ว)")
             lines.append(f"- {names[a['action']]}: {ref} แถว {a['row']} สมุด {fmt(a['ledger'], a['currency'])} "
                          f"อีเมล {fmt(a['mail'], a['currency'])} (ต่าง {a['diff']:+,.2f}) · {how}")
         else:
@@ -1121,6 +1791,10 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
         else:
             for g in report["parser_gaps"][:40]:
                 lines.append(f"- {SOURCE_LABEL.get(g['platform'], g['platform'])} {g['date']}: {g['subject'][:120]}")
+    if report.get("exceptions"):
+        lines += ["", f"ข้อยกเว้นที่เจ้าของกำหนด: ข้ามไป {report['exceptions']} รายการ"]
+    if report.get("decisions"):
+        lines += render_decisions(report["decisions"])
     if applied is not None:
         lines += ["", "## เขียนลงสมุดแล้ว"] + ([f"- {a}" for a in applied] or ["- ไม่มี"])
     lines += ["", "_สร้างโดย platform-ops-cli `infra/scripts/sync/income_mail_sync.py`; ~ = จับคู่แบบใกล้เคียง "
@@ -1131,27 +1805,154 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
 # ---------------------------------------------------------------------------------------------
 # Writes: ledger, knowledge store, alert
 # ---------------------------------------------------------------------------------------------
+ADJUSTMENT_UNKNOWN = "ledger not ready / unknown result"
+ADJUSTMENT_REFUSALS = {
+    "adjusts_revenue_not_found": "the row to adjust is not in the ledger",
+    "adjustment_target_invalid": "the row to adjust is not a revenue row",
+    "adjustment_currency_mismatch": "the currency differs from the row",
+    "adjustment_below_zero": "the row would go below zero",
+    "idempotency_key_reused": "the key was used before for another correction",
+}
+
+
+def write_adjustment(ledger: Any, row_id: int, amount: float, reason: str, key: str,
+                     expected_net: float | None = None, **extra: Any) -> tuple[str, str]:
+    """(outcome, detail) of one POST /ledger/adjustments, written once and never retried here.
+
+    written: the ledger took it and ``adjusted.net_amount`` equals ``expected_net`` when given;
+    failed: written but the net differs; refused: 404/409/other 4xx with its code, and 503, 5xx,
+    a timeout or a lost connection as "ledger not ready / unknown result" (the next run re-reads
+    the row before anything else). Never raises for a ledger answer."""
+    from crm_ledger import LedgerError  # noqa: PLC0415
+
+    adder = getattr(ledger, "add_adjustment", None)
+    if adder is None:
+        return "refused", "this ledger client cannot write adjustments"
+    try:
+        outcome, row, adjusted = adder(row_id, amount, reason, key, **extra)
+    except LedgerError as exc:
+        if exc.status >= 500:
+            return "refused", f"{ADJUSTMENT_UNKNOWN} (HTTP {exc.status} {exc.reason})"
+        if exc.status in (404, 409):
+            return "refused", f"{ADJUSTMENT_REFUSALS.get(exc.reason, 'the ledger refused it')} (HTTP {exc.status} {exc.reason})"
+        return "refused", f"the ledger refused it (HTTP {exc.status} {exc.reason})"
+    except (TimeoutError, OSError) as exc:
+        return "refused", f"{ADJUSTMENT_UNKNOWN} ({type(exc).__name__})"
+    except ValueError as exc:
+        return "refused", str(exc)
+    detail = f"{outcome} (row {row.get('id')})"
+    net = adjusted.get("net_amount")
+    if expected_net is not None:
+        if net is None or abs(float(net) - expected_net) > 0.005:
+            return "failed", f"{detail}, but row {row_id} is now {net}, not the target {expected_net:.2f}"
+        detail += f", row {row_id} now {float(net):.2f}"
+    return "written", detail
+
+
+def unknown_before(key: str, path: Path | None = None) -> bool:
+    """True when the decision log has an earlier attempt with this key whose result is unknown."""
+    return any(r.get("key") == key and ADJUSTMENT_UNKNOWN in str(r.get("reason") or "")
+               for r in _read_log(path or decisions_path()))
+
+
+def adjust_to_target(ledger: Any, row_id: int, target_of: Callable[[dict[str, Any], list[dict[str, Any]]], float],
+                     key_of: Callable[[dict[str, Any], list[dict[str, Any]], float], str], reason: str,
+                     already_done: Callable[[dict[str, Any], list[dict[str, Any]], float], str | None] | None = None,
+                     **extra: Any) -> tuple[str, str, str | None]:
+    """(outcome, detail, key): re-read the root row and its adjustments right before the POST, take
+    delta = target - current net, skip when it is already there, then write once. A row changed by
+    someone else meanwhile is never corrected twice; an idempotent retry of the same target carries
+    the same key."""
+    try:
+        rows, _totals = ledger.revenue_all()  # no single-row endpoint: the whole ledger, fresh
+    except Exception as exc:  # noqa: BLE001 - not written without a fresh read
+        return "refused", f"row {row_id} could not be re-read before the adjustment ({_ledger_error(exc)}); not written", None
+    root = next((r for r in rows if int(r["id"]) == int(row_id)), None)
+    if root is None:
+        return "refused", f"row {row_id} is not in the ledger any more", None
+    if legacy_top_ups(root, rows):
+        # The revenue page counts them, the adjustment API does not: no correction until they are gone.
+        return "refused", LEGACY_TOP_UPS, None
+    net = ledger_net(root, rows)
+    target = round(target_of(root, rows), 2)
+    done = already_done(root, rows, target) if already_done else None
+    if done:
+        return "skipped", done, None
+    delta = round(target - net, 2)
+    if abs(delta) < 0.005:
+        return "skipped", f"row {row_id} is already {net:.2f} (nothing to write)", None
+    key = key_of(root, rows, target)
+    note = "; an earlier attempt had an unknown result, the row was re-read first" if unknown_before(key) else ""
+    outcome, detail = write_adjustment(ledger, row_id, delta, reason, key, expected_net=target, **extra)
+    return outcome, f"{detail} (delta {delta:+.2f} from {net:.2f}){note}", key
+
+
+OWNER_KEY = re.compile(r"^adj:owner-adjust-v1:(\d+):(?:\d+:)?to-(-?[0-9.]+):([0-9a-f]+)$")
+
+
+def owner_key_parts(key: str) -> tuple[int, str, str] | None:
+    """(root, target, reason digest) of an owner adjustment key, or None."""
+    found = OWNER_KEY.match(str(key or ""))
+    return (int(found.group(1)), f"{float(found.group(2)):.2f}", found.group(3)) if found else None
+
+
+def owner_already_applied(root: dict[str, Any], rows: list[dict[str, Any]], target: float, digest: str) -> str | None:
+    """The latest owner adjustment on this root has this target and reason: the correction was already
+    made (a timed-out write that the ledger did commit), even if a refund moved the net since."""
+    mine = [r for r in rows if r.get("entry_type") == "adjustment" and str(r.get("adjusts_revenue_id")) == str(root["id"])
+            and owner_key_parts(r.get("idempotency_key")) and owner_key_parts(r["idempotency_key"])[0] == int(root["id"])]
+    if not mine:
+        return None
+    latest = max(mine, key=lambda r: int(r["id"]))
+    if owner_key_parts(latest["idempotency_key"])[1:] == (f"{target:.2f}", digest):
+        return f"already applied: adjustment row {latest['id']} set row {root['id']} to {target:.2f} (nothing to write)"
+    return None
+
+
+def owner_unknown_key(root_id: int, target: float, digest: str, path: Path | None = None) -> str | None:
+    """The key of an earlier owner attempt with an unknown result for this exact root, target and reason,
+    when it is the latest owner attempt on that root: a re-run sends that same key again."""
+    attempts = [r for r in _read_log(path or decisions_path())
+                if r.get("action") == "adjust" and owner_key_parts(r.get("key"))
+                and owner_key_parts(r["key"])[0] == int(root_id)]
+    if not attempts:
+        return None
+    last = attempts[-1]
+    if ADJUSTMENT_UNKNOWN in str(last.get("reason") or "") and owner_key_parts(last["key"])[1:] == (f"{target:.2f}", digest):
+        return str(last["key"])
+    return None
+
+
 def apply_actions(ledger: Any, actions: list[dict[str, Any]], *, fix_amounts: bool) -> list[str]:
+    """Write the safe actions. Each written, refused, failed or skipped action gets ``outcome`` and ``result``."""
     done: list[str] = []
     for a in actions:
+        if a.get("exception"):
+            continue  # a known exception: the owner said so, nothing is written
         if a["action"] == "add":
             outcome, row = ledger.add_revenue(a["fields"])
+            a["outcome"], a["result"] = "written", f"{outcome} (row {row.get('id')})"
             done.append(f"add {a['fields']['idempotency_key']}: {outcome} (row {row.get('id')})")
         elif a["action"] == "mark_received":
             ledger.update_revenue(a["row"], {"received": True})
+            a["outcome"], a["result"] = "written", "received"
             done.append(f"received row {a['row']}")
+        elif a["action"] == "fix_amount" and not fix_amounts:
+            a["outcome"], a["result"] = "skipped", "needs --fix-amounts"
         elif a["action"] == "fix_amount" and fix_amounts:
-            if not a["writable"]:
-                done.append(f"blocked row {a['row']}: a decrease needs an adjustment entry type in crm-api")
-                continue
-            outcome, row = ledger.add_revenue({
-                "source_type": "other", "source_name": "Amount correction from the platform mails",
-                "amount": a["diff"], "currency": a["currency"], "revenue_date": a["revenue_date"],
-                "description": f"Correction of revenue row {a['row']}: the mail says {a['mail']}, the row {a['ledger']}",
-                "notes": f"Adjusts revenue row {a['row']} (key {a['row_key']}); booked by income_mail_sync",
-                "received": True, "idempotency_key": f"{a['platform']}-mail-v1:fix:{a['row']}",
-            })
-            done.append(f"top-up for row {a['row']}: {outcome} (row {row.get('id')})")
+            mail, platform = a["mail"], a["platform"]
+            # Up or down, one adjustment on the root revenue row; the net target leaves out old
+            # top-up revenue rows, which still count towards the mail amount.
+            outcome, detail, key = adjust_to_target(
+                ledger, a["row"],
+                lambda root, rows, mail=mail: mail - (effective_amount(root, rows) - ledger_net(root, rows)),
+                lambda root, rows, _target, mail=mail, platform=platform: correction_key(
+                    platform, int(root["id"]), correction_count(root, rows) + 1, mail),
+                f"The {platform} mails say {mail}, the row {a['ledger']}; booked by income_mail_sync",
+                currency=a["currency"], revenue_date=a["revenue_date"],
+                description=f"Correction of revenue row {a['row']} from the platform mails")
+            a["outcome"], a["result"], a["key"] = outcome, detail, key
+            done.append(f"amount fix for row {a['row']}: {outcome} - {detail}")
     return done
 
 
@@ -1179,16 +1980,16 @@ def book_order(ledger: Any, orders: list[Order], actions: list[dict[str, Any]], 
     return f"book {key}: {outcome} (row {row.get('id')})"
 
 
-def publish(store: Any, text: str) -> int:
+def publish(store: Any, text: str, path: str = STATUS_PATH) -> int:
     from knowledge_store import StoreConflict  # noqa: PLC0415
 
     for _attempt in range(2):
-        current = store.get(STATUS_PATH)
+        current = store.get(path)
         try:
-            return store.put(STATUS_PATH, text.encode("utf-8"), if_version=current[1] if current else 0)
+            return store.put(path, text.encode("utf-8"), if_version=current[1] if current else 0)
         except StoreConflict:
             continue
-    raise RuntimeError("the status document changed twice while it was written")
+    raise RuntimeError(f"{path} changed twice while it was written")
 
 
 def alert_items(report: dict[str, Any], today: dt.date) -> dict[str, str]:
@@ -1255,9 +2056,72 @@ def _queue_notification(fields: dict[str, Any]) -> tuple[str, Any]:
 # ---------------------------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------------------------
+def _open_ledger(ledger: Any) -> Any:
+    if ledger is None:
+        import crm_ledger  # noqa: PLC0415
+        ledger = crm_ledger.open_crm_ledger()
+    return ledger
+
+
+def _ledger_error(exc: Exception) -> str:
+    return type(exc).__name__ + (f" {getattr(exc, 'status', '')}" if hasattr(exc, "status") else "")
+
+
+def run_adjust(args: argparse.Namespace, today: dt.date, now: dt.datetime, ledger: Any = None
+               ) -> tuple[dict[str, Any], str]:
+    """One owner-confirmed correction to an absolute net (--apply --adjust ROW --to TARGET --reason TEXT),
+    logged as a decision. Re-running it after a timeout ends at the target: the delta always comes
+    from the fresh net, and a row already at the target is skipped."""
+    row_id, target = args.adjust, args.to
+    report: dict[str, Any] = {"schema": "income-mail-sync.v1", "today": today.isoformat(), "mode": "apply",
+                              "ledger_error": None}
+    try:
+        ledger = _open_ledger(ledger)
+        rows, _totals = ledger.revenue_all()
+    except Exception as exc:  # noqa: BLE001 - reported, nothing written
+        report["ledger_error"] = _ledger_error(exc)
+        rows = None
+    asked = next((r for r in rows or [] if int(r["id"]) == row_id), None)
+    # The API corrects root revenue rows only: a top-up or adjustment row id resolves to its root.
+    row = root_row(asked, {int(r["id"]): r for r in rows or []}) if asked else None
+    if row is not None:
+        row_id = int(row["id"])
+    key = None
+    if rows is None:
+        outcome, detail = "refused", f"the ledger cannot be read ({report['ledger_error']})"
+    elif row is None:
+        outcome, detail = "refused", "no such ledger row"
+    elif (row.get("entry_type") or "revenue") != "revenue":
+        outcome, detail = "refused", "the row is not a revenue row"
+    else:
+        reason_digest = _digest(args.reason.strip(), 8)
+        outcome, detail, key = adjust_to_target(
+            ledger, row_id, lambda _root, _rows: target,
+            lambda root, fresh, goal: owner_unknown_key(row_id, goal, reason_digest) or (
+                f"adj:owner-adjust-v1:{row_id}:{adjustment_count(root, fresh) + 1}:to-{goal:.2f}:{reason_digest}"),
+            args.reason, already_done=lambda root, fresh, goal: owner_already_applied(root, fresh, goal, reason_digest),
+            currency=(row.get("currency") or "THB").upper(),
+            revenue_date=str(row.get("revenue_date"))[:10],
+            description=f"Owner-confirmed correction of revenue row {row_id}")
+        if asked is not row:
+            detail += f" (asked for row {int(asked['id'])}, corrected its root row {row_id})"
+    record = decision_record(
+        order_uid=f"ledger-row:{row_id}", platform=(row_platform(row) if row else None) or "ledger", action="adjust",
+        outcome=outcome, reason=f"adjust: owner-confirmed net {target:.2f} (--adjust --to); {detail}",
+        ref=f"row {row_id}", now=now, mode="apply", evidence={"mails": [], "rows": [row_id]}, risk="needs_owner",
+        extra=key or "", key=key)
+    report["adjust"] = {"row": row_id, "target": target, "outcome": outcome, "detail": detail}
+    report["decisions"] = log_decisions([record])
+    return report, f"adjust row {row_id} to {target:,.2f}: {outcome} - {detail}\n"
+
+
 def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = None,
         store: Any = None, queue: Callable[..., Any] | None = None) -> tuple[dict[str, Any], str]:
     today = dt.datetime.now(BANGKOK).date() if args.today is None else dt.date.fromisoformat(args.today)
+    clock = dt.datetime.now(BANGKOK)
+    now = clock if args.today is None else dt.datetime.combine(today, clock.timetz())
+    if args.adjust is not None:
+        return run_adjust(args, today, now, ledger)
     since = dt.date.fromisoformat(args.since) if args.since else today - dt.timedelta(days=60)
     until = dt.date.fromisoformat(args.until) if args.until else None
     gmail = gmail or Gmail()
@@ -1266,39 +2130,110 @@ def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = N
     rows: list[dict[str, Any]] = []
     ledger_error = None
     try:
-        if ledger is None:
-            import crm_ledger  # noqa: PLC0415
-            ledger = crm_ledger.open_crm_ledger()
+        ledger = _open_ledger(ledger)
         # The whole ledger: add blocking and own-key checks must see old rows too; --since limits mails only.
         rows, _totals = ledger.revenue_all()
     except Exception as exc:  # noqa: BLE001 - the mail report is still useful without the ledger
-        ledger_error = type(exc).__name__ + (f" {getattr(exc, 'status', '')}" if hasattr(exc, "status") else "")
+        ledger_error = _ledger_error(exc)
         ledger = None
+    entries, warnings = load_exceptions(Path(args.exceptions).expanduser() if args.exceptions else None)
     matched = match_ledger(orders, rows) if ledger is not None else {}
     actions = plan_actions(orders, matched, since, rows) if ledger is not None else []
-    stuck = stuck_list(orders, matched, today)
+    actions, excepted, per_order = apply_exceptions(entries, orders, matched, actions)
+    stuck = [s for s in stuck_list(orders, matched, today) if s["order"] not in per_order]
+    not_revenue = {o.uid for o in orders if o.revenue_date
+                   and excluded_from_year(per_order.get(o.uid), o.revenue_date.year)}
     report = build_report(orders, matched, actions, stuck, gaps, unmatched_payouts, counts, since, today,
-                          ledger_error, dropped)
+                          ledger_error, dropped, not_revenue=not_revenue)
+    report["exceptions"] = len(excepted)
+    report["warnings"] = warnings
     applied = None
+    extra_decisions: list[dict[str, Any]] = []
     if args.apply and ledger is not None and args.book is not None:
         applied = [book_order(ledger, orders, actions, args.book)]
         report["applied"] = applied
+        found = [o for o in orders if args.book in (o.uid, o.id)]
+        order = found[0] if len(found) == 1 else None
+        extra_decisions.append(decision_record(
+            order_uid=order.uid if order else args.book, platform=order.platform if order else "unknown",
+            action="book", outcome="refused" if ": refused" in applied[0] else "written",
+            reason=f"book: owner-confirmed check_add order (--book); {applied[0].split(': ', 1)[-1]}",
+            ref=order.short_ref() if order else None, now=now, mode="apply",
+            evidence=_evidence(order, []), risk="needs_owner"))
     elif args.apply and ledger is not None:
         applied = apply_actions(ledger, actions, fix_amounts=args.fix_amounts)
         report["applied"] = applied
     report["mode"] = "apply" if args.apply else "dry-run"
+    records = build_decisions(actions + excepted, orders, matched, mode=report["mode"], now=now) + extra_decisions
+    report["decisions"] = log_decisions(records)
+    # Any attempted write, also one refused with an unknown result (5xx, timeout): read the ledger again.
+    wrote = any(r["outcome"] in ("written", "failed", "refused") for r in records)
     text = render_text(report, applied=applied)
-    if args.publish:
-        target = store
-        if target is None:
+    names = buyer_names(orders)
+    target = store
+    opened = store is not None
+    failures: list[dict[str, str]] = []
+
+    def knowledge() -> Any:
+        nonlocal target, opened
+        if not opened:
+            opened = True
             import knowledge_store  # noqa: PLC0415
             target = knowledge_store.open_store(diary=False)
-        if target is None:
-            report["published"] = "skipped: the knowledge store is not configured"
+        return target
+
+    def step(name: str, work: Callable[[], Any]) -> Any:
+        """One publish or alert step: a failure is recorded and the other steps still run."""
+        try:
+            return work()
+        except Exception as exc:  # noqa: BLE001 - reported, logged as a decision, exit code 1 at the end
+            failures.append({"step": name, "error": type(exc).__name__})
+            return None
+
+    if args.revenue_report:
+        if ledger is None:
+            report["revenue"] = "skipped: the ledger cannot be read"
         else:
-            report["published"] = f"version {publish(target, render_text(report, public=True))}"
+            def revenue_page() -> str:
+                fresh = rows
+                if wrote:  # rows written in this run belong on the page: read the whole ledger again
+                    fresh, _totals = ledger.revenue_all()
+                year = args.revenue_year or today.year
+                # Ledger rows only: an order is not in every run's mail window, its row always is.
+                excluded = {e["row"] for e in entries if "row" in e and excluded_from_year(e, year)}
+                summary = revenue_summary(fresh, year, excluded)
+                current = None
+                try:
+                    page = knowledge().get(REVENUE_PATH) if knowledge() is not None else None
+                    current = page[0] if page else None
+                except Exception as exc:  # noqa: BLE001 - the page still renders with the default frontmatter
+                    warnings.append(f"the current Revenue Tracker could not be read ({type(exc).__name__})")
+                report["revenue"] = summary
+                return scrub_names(render_revenue(summary, report, orders, today, current), names)
+
+            revenue_text = step("revenue_report", revenue_page)
+            if revenue_text is not None:
+                text += "\n" + revenue_text
+                if args.publish:
+                    report["revenue_published"] = step("publish_revenue", lambda: (
+                        f"version {publish(knowledge(), revenue_text, REVENUE_PATH)}" if knowledge() is not None
+                        else "skipped: the knowledge store is not configured"))
+    if args.publish:
+        report["published"] = step("publish_status", lambda: (
+            f"version {publish(knowledge(), scrub_names(render_text(report, public=True), names))}"
+            if knowledge() is not None else "skipped: the knowledge store is not configured"))
     if args.alert:
-        report["alert"] = send_alert(report, today, queue=queue)
+        report["alert"] = step("alert", lambda: send_alert(report, today, queue=queue))
+    if failures:
+        report["failures"] = failures
+        failed = [decision_record(
+            order_uid=f"step:{f['step']}", platform="income-watch", action=f["step"], outcome="refused",
+            reason=f"{f['step']}: failed ({f['error']}); the other steps ran", ref=None, now=now,
+            mode=report["mode"], evidence={"mails": [], "rows": []}, risk="needs_owner") for f in failures]
+        logged = log_decisions(failed)
+        for outcome, count in logged["counts"].items():
+            report["decisions"]["counts"][outcome] = report["decisions"]["counts"].get(outcome, 0) + count
+        text += "\n" + "\n".join(f"failed: {f['step']} ({f['error']})" for f in failures) + "\n"
     return report, text
 
 
@@ -1311,7 +2246,17 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--fix-amounts", action="store_true", help="with --apply: amount corrections too")
     parser.add_argument("--book", metavar="PLATFORM:ORDER_ID",
                         help="with --apply: add only this reported check_add order (its own key), nothing else")
+    parser.add_argument("--adjust", metavar="ROW_ID",
+                        help="with --apply, --to and --reason: set this ledger row's net (its root revenue row) "
+                             "to an absolute amount with one owner-confirmed adjustment, nothing else")
+    parser.add_argument("--to", metavar="TARGET", help="the net amount --adjust sets the row to (absolute, >= 0)")
+    parser.add_argument("--reason", help="why the --adjust correction is made (stored on the ledger row)")
     parser.add_argument("--publish", action="store_true", help=f"write {STATUS_PATH} in the knowledge store")
+    parser.add_argument("--revenue-report", action="store_true",
+                        help=f"also render the Revenue Tracker from the ledger (with --publish: {REVENUE_PATH})")
+    parser.add_argument("--revenue-year", type=int, help="year of the Revenue Tracker (default: this year)")
+    parser.add_argument("--exceptions", metavar="PATH",
+                        help="known exceptions file (default: ~/.config/income-watch/exceptions.yaml)")
     parser.add_argument("--alert", action="store_true", help="queue one alert a day when something is new")
     parser.add_argument("--json", action="store_true", help="print JSON instead of the Thai summary")
     parser.add_argument("--max-messages", type=int, default=1000, help="mails read per platform (default 1000)")
@@ -1322,19 +2267,41 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
         parser.error("--book needs an order id")
     if args.book is not None and not args.apply:
         parser.error("--book needs --apply")
+    if (args.reason is not None or args.to is not None) and args.adjust is None:
+        parser.error("--reason and --to go with --adjust")
+    if args.adjust is not None:
+        if not args.apply:
+            parser.error("--adjust needs --apply")
+        if args.book is not None:
+            parser.error("--adjust and --book are separate runs")
+        if not (args.reason or "").strip():
+            parser.error("--adjust needs --reason")
+        if args.to is None:
+            parser.error("--adjust needs --to TARGET (the absolute net amount; the delta form is gone)")
+        try:
+            row_id, target = int(args.adjust), round(float(args.to), 2)
+        except ValueError:
+            parser.error("--adjust needs a row id and --to an amount, e.g. --adjust 12 --to 9500")
+        if row_id <= 0 or target < 0 or target != target or target == float("inf"):
+            parser.error("--adjust needs a positive row id and --to an amount of 0 or more")
+        args.adjust, args.to = row_id, target
     return args
 
 
 def main(argv: Iterable[str] | None = None) -> int:
     args = parse_args(argv)
     report, text = run(args)
+    for warning in report.get("warnings") or []:
+        print(f"warning: {warning}", file=sys.stderr)
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=1))
     else:
         print(text, end="")
-        for key in ("published", "alert"):
+        for key in ("published", "revenue_published", "alert"):
             if key in report:
                 print(f"{key}: {report[key]}")
+    if report.get("adjust", {}).get("outcome") in ("refused", "failed") or report.get("failures"):
+        return 1
     return 1 if report["ledger_error"] and args.apply else 0
 
 
