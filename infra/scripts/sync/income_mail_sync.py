@@ -313,6 +313,7 @@ class Order:
     events: list[Event] = field(default_factory=list)
     payout_id: str | None = None
     ambiguous: bool = False
+    row_claimed: int | None = None  # its own ledger key is taken by another order of this run
 
     def add(self, event: Event) -> None:
         self.events.append(event)
@@ -515,26 +516,49 @@ def _build_upwork(events: list[Event], today: dt.date) -> tuple[list[Order], int
     return orders, dropped
 
 
+# Platforms whose mails have no approval step: a sale is ready to be paid out (Etsy).
+NO_APPROVAL = {s["platform"] for s in SOURCES if not any(r["stage"] == "approved" for r in s["rules"])}
+SALE_FEES = (0.80, 1.0)  # payout/gross of a shop sale (listing, transaction and payment fees)
+
+
+def _settled_on(order: Order) -> dt.date | None:
+    """The date an order became ready for a payout, or None."""
+    if "approved" in order.stages:
+        return order.stages["approved"]
+    if order.platform in NO_APPROVAL and "sale" in order.stages:
+        return order.stages["sale"]
+    return None
+
+
+def _payout_range(order: Order) -> tuple[float, float]:
+    """(lowest, highest) amount this order can add to a payout."""
+    if order.net is not None:
+        return order.net * 0.97, order.net * 1.005
+    if "approved" in order.stages:  # Upwork: gross less its 10% fee
+        return (order.gross or 0) * 0.9 * 0.97, (order.gross or 0) * 0.9 * 1.005
+    return (order.gross or 0) * SALE_FEES[0], (order.gross or 0) * SALE_FEES[1]
+
+
 def _match_payouts(orders: list[Order], payouts: list[Event]) -> list[Event]:
-    """Give each payout the oldest approved orders whose net sum it covers (payouts are batched)."""
+    """Give each payout the oldest settled orders whose amounts it covers (payouts are batched)."""
     unmatched: list[Event] = []
     for payout in sorted(payouts, key=lambda e: e.date):
-        pending = sorted((o for o in orders if "approved" in o.stages and o.payout_id is None
-                          and o.stages["approved"] <= payout.date), key=lambda o: o.stages["approved"])
+        pending = sorted((o for o in orders if o.payout_id is None and _settled_on(o) is not None
+                          and _settled_on(o) <= payout.date), key=_settled_on)
         if not pending or payout.amount is None:
             unmatched.append(payout)
             continue
         chosen: list[Order] | None = None
-        total = 0.0
+        low = high = 0.0
         if pending[0].net is None and pending[0].gross is None:
             chosen = pending[:1]  # the amount is not in the mails: one payout settles the oldest order
         for index, order in enumerate([] if chosen else pending):
-            expected = order.net if order.net is not None else (order.gross or 0) * 0.9  # Upwork keeps 10%
-            total += expected
-            if total * 0.97 - 1 <= payout.amount <= total * 1.005 + 1:
+            order_low, order_high = _payout_range(order)
+            low, high = low + order_low, high + order_high
+            if low - 1 <= payout.amount <= high + 1:
                 chosen = pending[: index + 1]
                 break
-            if total > payout.amount * 1.05:
+            if low > payout.amount * 1.05:
                 break
         if chosen is None:
             unmatched.append(payout)
@@ -582,15 +606,32 @@ def legacy_keys(order: Order) -> set[str]:
 def match_ledger(orders: list[Order], rows: list[dict[str, Any]]) -> dict[str, tuple[dict[str, Any], str]]:
     """order id -> (ledger row, how): exact key, then near (5%, 10 days), then far (5%, 31 days)."""
     revenue_rows = [r for r in rows if (r.get("entry_type") or "revenue") == "revenue"]
+    money_orders = [o for o in orders if o.has_money]
+    matched: dict[str, tuple[dict[str, Any], str]] = {}
+    claimed: set[int] = set()
+    # Exact keys first. An old hand-made key (fastwork-v1:<buyer>:<date>) can fit several orders of
+    # one buyer on one day: the row goes to the one whose amount is closest, never to two orders.
+    for row in revenue_rows:
+        key = str(row.get("idempotency_key"))
+        owners = [o for o in money_orders if key in legacy_keys(o) and o.id not in matched]
+        if not owners:
+            continue
+        ledger_amount = float(row.get("amount") or 0)
+        best = min(owners, key=lambda o: (abs((o.gross if o.gross is not None else o.net or 0) - ledger_amount),
+                                          o.revenue_date))
+        matched[best.id] = (row, "key")
+        claimed.add(int(row["id"]))
+        for other in owners:
+            if other is not best:
+                other.row_claimed = int(row["id"])  # added as its own row, and reported
     candidates: list[tuple[tuple[int, int, float], str, int, str]] = []
-    for order in orders:
-        if not order.has_money:
+    for order in money_orders:
+        if order.id in matched or order.row_claimed is not None:
             continue
         when = order.revenue_date
         amount = order.gross if order.gross is not None else order.net
         for row in revenue_rows:
-            if str(row.get("idempotency_key")) in legacy_keys(order):
-                candidates.append(((0, 0, 0.0), order.id, int(row["id"]), "key"))
+            if int(row["id"]) in claimed:
                 continue
             if (row.get("currency") or "THB").upper() != order.currency:
                 continue
@@ -611,8 +652,7 @@ def match_ledger(orders: list[Order], rows: list[dict[str, Any]]) -> dict[str, t
             elif days <= FAR_DAYS:
                 candidates.append(((2, days, gap), order.id, int(row["id"]), "fuzzy (same cycle)"))
     by_id = {int(r["id"]): r for r in revenue_rows}
-    matched: dict[str, tuple[dict[str, Any], str]] = {}
-    used: set[int] = set()
+    used: set[int] = set(claimed)
     for _score, order_id, row_id, how in sorted(candidates):
         if order_id in matched or row_id in used:
             continue
@@ -625,9 +665,18 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
                  ) -> list[dict[str, Any]]:
     actions: list[dict[str, Any]] = []
     for order in orders:
-        if not order.has_money or (order.revenue_date or since) < since:
+        if not order.has_money:
             continue
         hit = matched.get(order.id)
+        if (order.revenue_date or since) < since:
+            # Paid before the window: only a later stage inside the window may update its booked row.
+            later = max((order.stages[s] for s in ("approved", "payout") if s in order.stages), default=None)
+            if hit and later and later >= since and not hit[0].get("received"):
+                row, how = hit
+                kind = "mark_received" if confident_match(order, row, how) else "check_received"
+                actions.append({"action": kind, "order": order.id, "platform": order.platform,
+                                "row": int(row["id"]), "how": how})
+            continue
         if hit is None:
             if order.gross is None or not ({"paid", "sale"} & set(order.stages) or order.platform == "upwork"):
                 actions.append({"action": "needs_owner", "order": order.id, "platform": order.platform,
@@ -646,7 +695,8 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
                           f"stage {order.stage} on {order.last_date.isoformat()}"),
                 "received": received,
                 "idempotency_key": order_key(order),
-            }})
+            }} | ({"claimed_row": order.row_claimed, "why": "its old-style ledger key is on a row that another "
+                   "order of the same buyer and day matches better"} if order.row_claimed is not None else {}))
             continue
         row, how = hit
         if order.stage in ("approved", "payout") and not row.get("received"):
@@ -656,7 +706,9 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
                             "row": int(row["id"]), "how": how})
         if order.gross is not None and abs(float(row.get("amount") or 0) - order.gross) >= DIFF_MIN:
             diff = round(order.gross - float(row.get("amount") or 0), 2)
-            actions.append({"action": "fix_amount", "order": order.id, "platform": order.platform,
+            # An amount is corrected only on a sure match; a near match is shown for review.
+            kind = "fix_amount" if confident_match(order, row, how) else "check_amount"
+            actions.append({"action": kind, "order": order.id, "platform": order.platform,
                             "row": int(row["id"]), "ledger": float(row.get("amount") or 0), "mail": order.gross,
                             "diff": diff, "currency": order.currency, "how": how,
                             "writable": diff > 0, "revenue_date": order.revenue_date.isoformat(),
@@ -744,9 +796,10 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int
     counts: dict[str, int] = {}
     start = since - dt.timedelta(days=CONTEXT_DAYS)
     for source in SOURCES:
-        query = f"{source['query']} after:{start:%Y/%m/%d}"
+        # Gmail cuts after:/before: on Pacific dates; ask one day wider and cut on the Bangkok date below.
+        query = f"{source['query']} after:{start - dt.timedelta(days=1):%Y/%m/%d}"
         if until:
-            query += f" before:{until + dt.timedelta(days=1):%Y/%m/%d}"
+            query += f" before:{until + dt.timedelta(days=2):%Y/%m/%d}"
         ids = gmail.search(query, limit)
         counts[source["platform"]] = len(ids)
         for message_id in ids:
@@ -759,6 +812,8 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int
                 counts["skipped_gone"] = counts.get("skipped_gone", 0) + 1  # deleted after the search
                 continue
             mail = mail_from_api(message, source["platform"])
+            if mail.date < start or (until and mail.date > until):
+                continue
             parsed = parse_mail(mail, source)
             if isinstance(parsed, Event):
                 events.append(parsed)
@@ -859,6 +914,7 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
     lines += ["", "## สมุดรายได้: ที่ต้องทำ"]
     names = {"add": "เพิ่มแถวใหม่", "mark_received": "ทำเครื่องหมายว่าได้รับเงินแล้ว",
              "check_received": "ตรวจก่อน: แถวที่จับคู่แบบใกล้เคียงยังไม่ได้ทำเครื่องหมายว่าได้รับเงิน",
+             "check_amount": "ยอดไม่ตรงกับอีเมล (จับคู่แบบใกล้เคียง ตรวจก่อน ไม่แก้อัตโนมัติ)",
              "fix_amount": "ยอดไม่ตรงกับอีเมล", "needs_owner": "ต้องให้เจ้าของดู"}
     if not report["actions"]:
         lines.append("- ไม่มี (ตรงกับอีเมลทั้งหมด)")
@@ -868,13 +924,16 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
         if a["action"] == "add":
             f = a["fields"]
             lines.append(f"- {names['add']}: {ref} {fmt(f['amount'], f['currency'])} วันที่ {f['revenue_date']}"
-                         + ("" if public else f" (key {f['idempotency_key']})"))
+                         + ("" if public else f" (key {f['idempotency_key']})")
+                         + (f" · แถว {a['claimed_row']} ที่มีคีย์เดิมเป็นของออเดอร์อื่นของผู้ซื้อคนเดียวกัน"
+                            if a.get("claimed_row") else ""))
         elif a["action"] in ("mark_received", "check_received"):
             lines.append(f"- {names[a['action']]}: {ref} (แถว {a['row']})")
-        elif a["action"] == "fix_amount":
-            how = ("แก้ได้ด้วย --apply --fix-amounts (เพิ่มแถวส่วนต่าง)" if a["writable"]
+        elif a["action"] in ("fix_amount", "check_amount"):
+            how = ("ตรวจว่าเป็นออเดอร์เดียวกันก่อน" if a["action"] == "check_amount"
+                   else "แก้ได้ด้วย --apply --fix-amounts (เพิ่มแถวส่วนต่าง)" if a["writable"]
                    else "ลดยอดไม่ได้ทาง API: crm-api ยังไม่มีประเภทแถวปรับยอด")
-            lines.append(f"- {names['fix_amount']}: {ref} แถว {a['row']} สมุด {fmt(a['ledger'], a['currency'])} "
+            lines.append(f"- {names[a['action']]}: {ref} แถว {a['row']} สมุด {fmt(a['ledger'], a['currency'])} "
                          f"อีเมล {fmt(a['mail'], a['currency'])} (ต่าง {a['diff']:+,.2f}) · {how}")
         else:
             lines.append(f"- {names['needs_owner']}: {ref} — ไม่มีแถวในสมุดและอีเมลไม่บอกยอดก่อนหัก")

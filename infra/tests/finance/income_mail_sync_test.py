@@ -201,16 +201,19 @@ class LedgerTest(unittest.TestCase):
         self.assertNotIn(self.by_ref["TESTBB22"].id, matched)
 
     def test_plan_and_apply(self):
-        rows = [ledger_row(1, "fastwork-v1:buyeralpha:2030-01-05", 1000.0, "2030-01-05"),
+        rows = [ledger_row(1, "fastwork-v1:buyeralpha:2030-01-05", 1010.0, "2030-01-05"),
                 ledger_row(2, "recovery-example:2030-02", 1000.0, "2030-02-01", received=False),
-                ledger_row(5, "manual-gamma", 480.0, "2030-02-12", received=True)]
+                ledger_row(5, "manual-gamma", 480.0, "2030-02-12", received=True,
+                           description="Fastwork buyer buyer-gamma")]
         matched = ims.match_ledger(self.orders, rows)
         actions = ims.plan_actions(self.orders, matched, dt.date(2030, 1, 1))
         kinds = sorted((a["action"], a.get("row")) for a in actions)
         self.assertIn(("check_received", 2), kinds)  # a date/amount-only match is never written
+        self.assertIn(("check_amount", 2), kinds)    # nor is its amount corrected
         self.assertNotIn("mark_received", [k for k, _ in kinds])
         fixes = {a["row"]: a for a in actions if a["action"] == "fix_amount"}
-        self.assertEqual((fixes[2]["diff"], fixes[2]["writable"]), (-20.0, False))
+        self.assertEqual(sorted(fixes), [1, 5])
+        self.assertEqual((fixes[1]["diff"], fixes[1]["writable"]), (-10.0, False))
         self.assertEqual((fixes[5]["diff"], fixes[5]["writable"]), (20.0, True))
         adds = [a["fields"] for a in actions if a["action"] == "add"]
         self.assertEqual([a["idempotency_key"] for a in adds],
@@ -227,7 +230,8 @@ class LedgerTest(unittest.TestCase):
         done = ims.apply_actions(ledger, actions, fix_amounts=True)
         top_up = [c for c in ledger.calls if c[0] == "add" and c[1]["idempotency_key"].endswith(":fix:5")]
         self.assertEqual(top_up[0][1]["amount"], 20.0)
-        self.assertTrue(any("blocked row 2" in line for line in done))  # never a fake refund
+        self.assertTrue(any("blocked row 1" in line for line in done))  # never a fake refund
+        self.assertFalse(any(c[1]["idempotency_key"].endswith(":fix:2") for c in ledger.calls if c[0] == "add"))
         self.assertFalse(any(c[1].get("amount", 0) < 0 for c in ledger.calls if c[0] == "add"))
 
     def test_received_only_on_a_sure_match(self):
@@ -306,6 +310,69 @@ class ReviewFixesTest(unittest.TestCase):
         self.assertEqual(counts["skipped_gone"], 1)
 
 
+class ReviewRoundTwoTest(unittest.TestCase):
+    def test_etsy_payout_settles_sales(self):
+        sale = parse("etsy", "You made a sale on Etsy", "Order number: #9990003\nOrder total: USD $20.00", "2030-03-02", "e1")
+        payout = parse("etsy", "Your Etsy deposit is on its way", "Deposit amount: USD $17.40", "2030-03-09", "e2")
+        orders, unmatched, _d = ims.build_orders([sale, payout], TODAY)
+        self.assertEqual(unmatched, [])
+        self.assertEqual(orders[0].stage, "payout")
+        row = ledger_row(7, "etsy-mail-v1:9990003", 20.0, "2030-03-02", currency="USD", received=False)
+        actions = ims.plan_actions(orders, ims.match_ledger(orders, [row]), dt.date(2030, 3, 1))
+        self.assertEqual([(a["action"], a["row"]) for a in actions], [("mark_received", 7)])
+
+    def test_old_key_row_goes_to_one_order(self):
+        events = [fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-20", "k1"),
+                  fw_paid("buyer-alpha", "250.00", "งานตัวอย่าง", "2030-03-20", "k2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        row = ledger_row(8, "fastwork-v1:buyeralpha:2030-03-20", 250.0, "2030-03-20")
+        matched = ims.match_ledger(orders, [row])
+        self.assertEqual([o.gross for o in orders if o.id in matched], [250.0])
+        actions = ims.plan_actions(orders, matched, dt.date(2030, 3, 1))
+        adds = [a for a in actions if a["action"] == "add"]
+        self.assertEqual([(a["fields"]["amount"], a["claimed_row"]) for a in adds], [(100.0, 8)])
+        report = ims.build_report(orders, matched, actions, [], [], [], {}, dt.date(2030, 3, 1), TODAY, None, 0)
+        self.assertIn("เป็นของออเดอร์อื่น", ims.render_text(report))
+
+    def test_claimed_row_leaves_the_fuzzy_pool(self):
+        events = [fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-20", "c1"),
+                  fw_paid("buyer-beta", "100.00", "งานตัวอย่าง", "2030-03-21", "c2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        alpha = next(o for o in orders if o.buyer == "buyer-alpha")
+        rows = [ledger_row(9, ims.order_key(alpha), 100.0, "2030-03-20")]
+        matched = ims.match_ledger(orders, rows)
+        self.assertEqual({o.buyer: matched[o.id][1] for o in orders if o.id in matched}, {"buyer-alpha": "key"})
+
+    def test_payment_before_window_still_marks_received(self):
+        events = [fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-01-20", "w1"),
+                  fw_approved("TESTWW11", "buyer-alpha", "900.00", "2030-03-05", "w2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        rows = [ledger_row(10, "fastwork-v1:buyeralpha:2030-01-20", 1200.0, "2030-01-20", received=False)]
+        actions = ims.plan_actions(orders, ims.match_ledger(orders, rows), dt.date(2030, 3, 1))
+        self.assertEqual([(a["action"], a["row"]) for a in actions], [("mark_received", 10)])  # no add, no fix
+
+    def test_amount_fix_needs_a_sure_match(self):
+        orders, _u, _d = ims.build_orders([fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-03-20", "f1")],
+                                          TODAY)
+        rows = [ledger_row(11, "manual-row", 1030.0, "2030-03-19")]  # fuzzy: no platform, no buyer
+        actions = ims.plan_actions(orders, ims.match_ledger(orders, rows), dt.date(2030, 3, 1))
+        self.assertEqual([a["action"] for a in actions], ["check_amount"])
+        ledger = FakeLedger()
+        self.assertEqual(ims.apply_actions(ledger, actions, fix_amounts=True), [])
+        self.assertEqual(ledger.calls, [])
+
+    def test_gmail_dates_cut_on_bangkok_days(self):
+        gmail = FakeGmail({"fastwork": [
+            ('ผู้ว่าจ้าง "buyer-alpha" ได้ชำระเงินแล้ว', "งาน: x\nยอดชำระ: 100.00 บาท", "2030-03-20T23:30:00+07:00"),
+            ('ผู้ว่าจ้าง "buyer-beta" ได้ชำระเงินแล้ว', "งาน: x\nยอดชำระ: 200.00 บาท", "2030-03-20T18:30:00+00:00"),
+        ]})
+        events, _gaps, _counts = ims.read_events(gmail, dt.date(2030, 3, 1), dt.date(2030, 3, 20), 100)
+        self.assertEqual([e.buyer for e in events], ["buyer-alpha"])  # 18:30 UTC is already 21 March in Bangkok
+        query = next(q for q in gmail.queries if q.startswith("from:hello@fastwork.co"))
+        self.assertIn("after:2030/01/14", query)
+        self.assertIn("before:2030/03/22", query)
+
+
 class FakeLedger:
     def __init__(self, rows=None):
         self.calls = []
@@ -343,7 +410,8 @@ class FakeGmail:
             raise urllib.error.HTTPError(message_id, 404, "gone", None, io.BytesIO(b""))
         platform, index = message_id.split(":")
         subject, text, day = self.mails[platform][int(index)]
-        stamp = int(dt.datetime.fromisoformat(day + "T12:00:00+07:00").timestamp() * 1000)
+        when = day if "T" in day else day + "T12:00:00+07:00"
+        stamp = int(dt.datetime.fromisoformat(when).timestamp() * 1000)
         return {"id": message_id, "internalDate": str(stamp),
                 "payload": {"mimeType": "text/plain", "headers": [{"name": "Subject", "value": subject}],
                             "body": {"data": base64.urlsafe_b64encode(text.encode()).decode()}}}
@@ -388,7 +456,7 @@ class RunTest(unittest.TestCase):
         self.assertEqual([a["action"] for a in report["actions"]], ["add"])
         self.assertEqual(len(report["parser_gaps"]), 1)
         self.assertIn("เพิ่มแถวใหม่", text)
-        self.assertTrue(all("after:2030/01/15" in q for q in gmail.queries))  # 45 days of context before --since
+        self.assertTrue(all("after:2030/01/14" in q for q in gmail.queries))  # 45 days of context, 1 day margin
 
     def test_apply_publish_alert(self):
         ledger = FakeLedger()
