@@ -313,6 +313,7 @@ class Order:
     stages: dict[str, dt.date] = field(default_factory=dict)
     events: list[Event] = field(default_factory=list)
     payout_id: str | None = None
+    amount_guessed: bool = False  # the amount came from an offer mail, not the approval itself
     ambiguous: bool = False
     row_claimed: int | None = None  # its own ledger key is taken by another order of this run
     plausible_rows: set[int] = field(default_factory=set)  # ledger rows that could be this order's
@@ -503,8 +504,10 @@ def _build_upwork(events: list[Event], today: dt.date) -> tuple[list[Order], int
         setup = [e for e in items if e.stage in ("ordered", "ended")]
         approvals = [e for e in items if e.stage == "approved"]
         for number, approval in enumerate(approvals, start=1):
+            guessed = False
             if approval.amount is None and approval.milestone:
                 approval.amount = offered.get(approval.milestone.strip())
+                guessed = approval.amount is not None
             # The milestone's own name keys it, so a window that starts after an older milestone
             # cannot renumber it (no name: the approval mail itself, which never changes).
             stable = _digest(_norm(approval.milestone) if approval.milestone else "mail:" + approval.mail_id, 6)
@@ -514,6 +517,7 @@ def _build_upwork(events: list[Event], today: dt.date) -> tuple[list[Order], int
                     order.add(event)
             order.add(approval)
             order.ref = f"{key}-{stable}" if not key.startswith("title-") else None
+            order.amount_guessed = guessed
             if approval.amount is None and _norm(approval.work) in shared:
                 order.ambiguous = True  # its offer cannot be told apart: amount unknown, reported
             orders.append(order)
@@ -819,6 +823,12 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
                                 "row": int(row["id"]), "how": how})
             continue
         if hit is None:
+            if order.amount_guessed:
+                # An offer mail carries no contract number, so its amount may belong to another
+                # contract: never write it, the owner confirms.
+                actions.append({"action": "needs_owner", "order": order.uid, "platform": order.platform,
+                                "why": "the amount comes only from an offer mail"})
+                continue
             if order.gross is None or not ({"paid", "sale"} & set(order.stages) or order.platform == "upwork"):
                 actions.append({"action": "needs_owner", "order": order.uid, "platform": order.platform,
                                 "why": "no ledger row and the gross amount is not in the mails"})
@@ -1248,7 +1258,7 @@ def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = N
     report = build_report(orders, matched, actions, stuck, gaps, unmatched_payouts, counts, since, today,
                           ledger_error, dropped)
     applied = None
-    if args.apply and ledger is not None and args.book:
+    if args.apply and ledger is not None and args.book is not None:
         applied = [book_order(ledger, orders, actions, args.book)]
         report["applied"] = applied
     elif args.apply and ledger is not None:
@@ -1286,7 +1296,9 @@ def parse_args(argv: Iterable[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.fix_amounts and not args.apply:
         parser.error("--fix-amounts needs --apply")
-    if args.book and not args.apply:
+    if args.book is not None and not args.book.strip():
+        parser.error("--book needs an order id")
+    if args.book is not None and not args.apply:
         parser.error("--book needs --apply")
     return args
 

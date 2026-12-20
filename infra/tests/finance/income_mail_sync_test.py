@@ -607,6 +607,26 @@ class ReviewRoundFiveTest(unittest.TestCase):
         self.assertEqual([a["action"] for a in actions if a["order"] == milestone.uid], ["needs_owner"])
 
 
+class ReviewRoundSixTest(unittest.TestCase):
+    def test_empty_book_id_is_refused(self):
+        for value in ("", "  "):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                ims.parse_args(["--apply", "--book", value])
+
+    def test_offer_priced_upwork_milestone_is_never_added(self):
+        events = [
+            parse("upwork", "You got a job offer, Test!", 'Client\nClient Q.\nContract title\nExample Funnel Audit\n'
+                  'Estimated budget\n$150.00\n"Step one" - $150.00 - Due', "2030-01-10", "u1"),
+            parse("upwork", 'The milestone "Step one" of contract "Example Funnel Audit" has been approved',
+                  "on contract #12345678", "2030-01-20", "u3"),
+        ]
+        orders, _unmatched, _dropped = ims.build_orders(events, TODAY)
+        self.assertEqual(len(orders), 1)
+        self.assertTrue(orders[0].amount_guessed)
+        actions = ims.plan_actions(orders, {}, dt.date(2030, 1, 1), rows=[])
+        self.assertEqual([a["action"] for a in actions], ["needs_owner"])
+
+
 class WindowLedger:
     """A fake ledger that honours since/until like the API (made-up rows only)."""
 
