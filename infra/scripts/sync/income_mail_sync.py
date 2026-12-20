@@ -214,6 +214,7 @@ class Event:
     net: bool = False
     mail_id: str = ""
     milestones: dict[str, float] = field(default_factory=dict)
+    ambiguous: bool = False  # a payout that fits more than one set of orders
 
 
 def money(value: str | None) -> float | None:
@@ -541,7 +542,12 @@ def _payout_range(order: Order) -> tuple[float, float]:
 
 
 def _match_payouts(orders: list[Order], payouts: list[Event]) -> list[Event]:
-    """Give each payout the oldest settled orders whose amounts it covers (payouts are batched)."""
+    """Give each payout the settled orders it covers, only when exactly one choice fits.
+
+    The choices are each single order whose amount range fits the payout and the oldest orders
+    taken together (payouts are batched). When more than one choice fits, or several orders
+    with no amount wait, the payout settles nothing and is reported as ambiguous.
+    """
     unmatched: list[Event] = []
     for payout in sorted(payouts, key=lambda e: e.date):
         pending = sorted((o for o in orders if o.payout_id is None and o.currency == payout.currency
@@ -549,26 +555,35 @@ def _match_payouts(orders: list[Order], payouts: list[Event]) -> list[Event]:
         if not pending or payout.amount is None:
             unmatched.append(payout)
             continue
-        chosen: list[Order] | None = None
-        low = high = 0.0
-        if pending[0].net is None and pending[0].gross is None:
-            chosen = pending[:1]  # the amount is not in the mails: one payout settles the oldest order
-        for index, order in enumerate([] if chosen else pending):
-            order_low, order_high = _payout_range(order)
-            low, high = low + order_low, high + order_high
-            if low - 1 <= payout.amount <= high + 1:
-                chosen = pending[: index + 1]
-                break
-            if low > payout.amount * 1.05:
-                break
-        if chosen is None:
+        options: list[list[Order]] = []
+        unknown = [o for o in pending if o.net is None and o.gross is None]
+        if unknown:
+            if len(pending) == 1:
+                options.append(pending[:1])  # the amount is not in the mails: the only waiting order
+            else:
+                options += [[o] for o in pending]  # cannot tell which: ambiguous
+        else:
+            for order in pending:
+                low, high = _payout_range(order)
+                if low - 1 <= payout.amount <= high + 1:
+                    options.append([order])
+            low = high = 0.0
+            for index, order in enumerate(pending):
+                order_low, order_high = _payout_range(order)
+                low, high = low + order_low, high + order_high
+                if index and low - 1 <= payout.amount <= high + 1:
+                    options.append(pending[: index + 1])
+                    break
+                if low > payout.amount * 1.05:
+                    break
+        if len(options) != 1:
+            payout.ambiguous = len(options) > 1
             unmatched.append(payout)
             continue
-        for order in chosen:
+        for order in options[0]:
             order.payout_id = payout.mail_id or payout.date.isoformat()
             order.add(payout)
     return unmatched
-
 
 # ---------------------------------------------------------------------------------------------
 # Ledger matching and the plan
@@ -707,8 +722,48 @@ def match_ledger(orders: list[Order], rows: list[dict[str, Any]]) -> dict[str, t
     return matched
 
 
-def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], str]], since: dt.date
-                 ) -> list[dict[str, Any]]:
+ADD_GATE_AMOUNT = 0.5   # an add is blocked by any row within 50% of the amount ...
+ADD_GATE_DAYS = 60      # ... and 60 days of the date (same currency, platform same or unknown)
+OWN_KEY = re.compile(r"^[a-z]+-mail-v1:")
+
+
+def own_row(order: Order, row: dict[str, Any]) -> bool:
+    """True when the row is one this tool created for this very order (its own exact key)."""
+    key = str(row.get("idempotency_key") or "")
+    return bool(OWN_KEY.match(key)) and key == order_key(order)
+
+
+def add_blockers(order: Order, rows: list[dict[str, Any]]) -> list[int]:
+    """Ledger rows that might already hold this order; an add is written only when there is none.
+
+    Deliberately wide: same currency and platform (or none named) with the amount within 50% and
+    the date within 60 days, or any row whose key or text names the order code or buyer.
+    """
+    names = _order_names(order) | ({slug(order.ref)} if order.ref else set())
+    names.discard("unknown")
+    amount = order.gross if order.gross is not None else order.net
+    blockers = []
+    for row in rows:
+        if (row.get("entry_type") or "revenue") != "revenue":
+            continue
+        if row_handles(row) & names or str(row.get("idempotency_key")) in legacy_keys(order):
+            blockers.append(int(row["id"]))
+            continue
+        if (row.get("currency") or "THB").upper() != order.currency or row_platform(row) not in (None, order.platform):
+            continue
+        days = abs((dt.date.fromisoformat(str(row["revenue_date"])[:10]) - order.revenue_date).days)
+        ledger_amount = float(row.get("amount") or 0)
+        if days <= ADD_GATE_DAYS and (amount is None or abs(ledger_amount - amount) <= ADD_GATE_AMOUNT * amount):
+            blockers.append(int(row["id"]))
+    return blockers
+
+
+def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], str]], since: dt.date,
+                 rows: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """The plan. Matching only shapes the report; a write needs one of three plain rules:
+    add (no ledger row could hold the order, see add_blockers), mark_received and fix_amount
+    (the row carries this tool's own exact key for the order). Everything else is check_*.
+    ``rows=None`` means the ledger is unknown, so nothing is added."""
     actions: list[dict[str, Any]] = []
     for order in orders:
         if not order.has_money:
@@ -719,20 +774,20 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
             later = max((order.stages[s] for s in ("approved", "payout") if s in order.stages), default=None)
             if hit and later and later >= since and not hit[0].get("received"):
                 row, how = hit
-                kind = "mark_received" if confident_match(order, row, how) else "check_received"
+                kind = "mark_received" if own_row(order, row) else "check_received"
                 actions.append({"action": kind, "order": order.id, "platform": order.platform,
                                 "row": int(row["id"]), "how": how})
-            continue
-        if hit is None and order.plausible_rows:
-            # A row could already be this order's (another key, or one taken by a rival): report only.
-            actions.append({"action": "check_add", "order": order.id, "platform": order.platform,
-                            "rows": sorted(order.plausible_rows), "amount": order.gross,
-                            "currency": order.currency})
             continue
         if hit is None:
             if order.gross is None or not ({"paid", "sale"} & set(order.stages) or order.platform == "upwork"):
                 actions.append({"action": "needs_owner", "order": order.id, "platform": order.platform,
                                 "why": "no ledger row and the gross amount is not in the mails"})
+                continue
+            blockers = sorted(set(order.plausible_rows) | set(add_blockers(order, rows or [])))
+            if blockers or rows is None:
+                # A row could already be this order's: report only, never add.
+                actions.append({"action": "check_add", "order": order.id, "platform": order.platform,
+                                "rows": blockers, "amount": order.gross, "currency": order.currency})
                 continue
             label, source_type = work_type(order.platform, order.work)
             received = order.stage in ("approved", "payout")
@@ -751,14 +806,14 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
             continue
         row, how = hit
         if order.stage in ("approved", "payout") and not row.get("received"):
-            # Only a sure match is written; a match on date and amount alone is shown for review.
-            kind = "mark_received" if confident_match(order, row, how) else "check_received"
+            # Written only on this tool's own key for the order; any other match is shown for review.
+            kind = "mark_received" if own_row(order, row) else "check_received"
             actions.append({"action": kind, "order": order.id, "platform": order.platform,
                             "row": int(row["id"]), "how": how})
         if order.gross is not None and abs(float(row.get("amount") or 0) - order.gross) >= DIFF_MIN:
             diff = round(order.gross - float(row.get("amount") or 0), 2)
-            # An amount is corrected only on a sure match; a near match is shown for review.
-            kind = "fix_amount" if confident_match(order, row, how) else "check_amount"
+            # Corrected only on this tool's own key for the order; any other match is shown for review.
+            kind = "fix_amount" if own_row(order, row) else "check_amount"
             actions.append({"action": kind, "order": order.id, "platform": order.platform,
                             "row": int(row["id"]), "ledger": float(row.get("amount") or 0), "mail": order.gross,
                             "diff": diff, "currency": order.currency, "how": how,
@@ -913,7 +968,8 @@ def build_report(orders: list[Order], matched: dict[str, Any], actions: list[dic
         } for o in sorted(shown, key=lambda o: (o.platform, o.revenue_date or o.last_date))],
         "actions": actions, "stuck": stuck, "parser_gaps": gaps,
         "unmatched_payouts": [{"platform": e.platform, "date": e.date.isoformat(), "amount": e.amount,
-                               "currency": e.currency} for e in unmatched_payouts if e.date >= since],
+                               "currency": e.currency, "ambiguous": e.ambiguous}
+                              for e in unmatched_payouts if e.date >= since],
         "months": dict(sorted(months.items())),
     }
 
@@ -996,7 +1052,8 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
     if report["unmatched_payouts"]:
         lines += ["", "## เงินโอนเข้าบัญชีที่จับคู่ออเดอร์ไม่ได้"]
         for p in report["unmatched_payouts"]:
-            lines.append(f"- {SOURCE_LABEL.get(p['platform'], p['platform'])} {p['date']} {fmt(p['amount'], p['currency'])}")
+            lines.append(f"- {SOURCE_LABEL.get(p['platform'], p['platform'])} {p['date']} {fmt(p['amount'], p['currency'])}"
+                         + (" (เข้าได้กับหลายออเดอร์ ไม่จับคู่)" if p.get("ambiguous") else ""))
     lines += ["", "## ยอดตามเดือน (ยอดที่ลูกค้าจ่าย ก่อนหักค่าธรรมเนียม)"]
     for month, totals in report["months"].items():
         lines.append(f"- {month}: " + ", ".join(fmt(v, k) for k, v in sorted(totals.items())))
@@ -1139,7 +1196,7 @@ def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = N
         ledger_error = type(exc).__name__ + (f" {getattr(exc, 'status', '')}" if hasattr(exc, "status") else "")
         ledger = None
     matched = match_ledger(orders, rows) if ledger is not None else {}
-    actions = plan_actions(orders, matched, since) if ledger is not None else []
+    actions = plan_actions(orders, matched, since, rows) if ledger is not None else []
     stuck = stuck_list(orders, matched, today)
     report = build_report(orders, matched, actions, stuck, gaps, unmatched_payouts, counts, since, today,
                           ledger_error, dropped)
