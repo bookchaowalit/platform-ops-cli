@@ -30,7 +30,9 @@ answers are refused with their code; 503, 5xx, a timeout or a lost connection ar
 "ledger not ready / unknown result" with no second write of any kind. Right before each POST the
 row and its adjustments are read again and the delta is target minus that fresh net (nothing when
 it is already there). Keys start with ``adj:``; old top-up rows still count as corrections.
-Nothing is ever written as a fake refund.
+Nothing is ever written as a fake refund. Known limit: one writer at a time. The server does not
+take an expected net, so a correction someone else posts between that fresh read and the POST
+is not seen; run one income watcher (and no hand edits of the same row) at a time.
 ``--adjust ROW --to TARGET --reason TEXT`` (with ``--apply``) sets one row's net to an absolute
 amount (delta = target minus the fresh net, nothing when already there, so a re-run after an
 unknown result never applies twice) with one owner-confirmed adjustment of
@@ -944,6 +946,19 @@ def root_row(row: dict[str, Any], by_id: dict[int, dict[str, Any]]) -> dict[str,
     return current
 
 
+def chain_ids(row: dict[str, Any], by_id: dict[int, dict[str, Any]]) -> list[int]:
+    """The ids from ``row`` up its correction chain to the root (same guard as root_row). A row is
+    out of a year when any id here is excluded, so an excluded row takes its descendants with it."""
+    ids, current = [int(row["id"])], row
+    for _depth in range(MAX_CHAIN):
+        source = source_row_id(current)
+        if source is None or source in ids or source not in by_id:
+            break
+        ids.append(source)
+        current = by_id[source]
+    return ids
+
+
 def _corrections_of(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Adjustments and top-ups whose chain ends at ``row`` (refunds and disputes are not corrections)."""
     by_id = {int(r["id"]): r for r in rows}
@@ -1333,7 +1348,7 @@ def revenue_summary(rows: list[dict[str, Any]], year: int, excluded: set[int] | 
         day = dt.date.fromisoformat(str(base.get("revenue_date") or row.get("revenue_date"))[:10])
         if day.year != year:
             continue
-        if int(row["id"]) in excluded or int(base["id"]) in excluded:
+        if excluded & set(chain_ids(row, by_id)):  # the row, any ancestor or the root is excluded
             out["excluded"] += 1
             continue
         amount = signed_amount(row)
@@ -2052,7 +2067,8 @@ def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = N
     report["mode"] = "apply" if args.apply else "dry-run"
     records = build_decisions(actions + excepted, orders, matched, mode=report["mode"], now=now) + extra_decisions
     report["decisions"] = log_decisions(records)
-    wrote = any(r["outcome"] == "written" for r in records)
+    # Any attempted write, also one refused with an unknown result (5xx, timeout): read the ledger again.
+    wrote = any(r["outcome"] in ("written", "failed", "refused") for r in records)
     text = render_text(report, applied=applied)
     names = buyer_names(orders)
     target = store

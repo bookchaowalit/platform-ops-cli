@@ -1616,5 +1616,43 @@ class OwnerTargetTest(unittest.TestCase):
             ims.run = original_run
 
 
+
+class CodexRoundSevenTest(unittest.TestCase):
+    def setUp(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+
+    def test_exclusion_covers_the_whole_chain(self):
+        root = ledger_row(30, "k30", 1000.0, "2030-01-10", source_name="ทำ SEO ตัวอย่าง")
+        top_up = ledger_row(31, "fastwork-mail-v1:fix:30", 100.0, "2030-03-01", source_name="Amount correction")
+        on_top_up = dict(ledger_row(33, "adj:x", -20.0, "2030-04-02"), entry_type="adjustment", adjusts_revenue_id=31)
+        deeper = dict(ledger_row(34, "adj:y", -5.0, "2030-04-03"), entry_type="adjustment", adjusts_revenue_id=33)
+        rows = [root, top_up, on_top_up, deeper]
+        by_id = {int(r["id"]): r for r in rows}
+        self.assertEqual(ims.chain_ids(deeper, by_id), [34, 33, 31, 30])
+        # Excluding the legacy top-up drops it and every correction below it; the root stays.
+        summary = ims.revenue_summary(rows, 2030, excluded={31})
+        self.assertEqual((summary["totals"], summary["excluded"]), ({"THB": 1000.0}, 3))
+        self.assertEqual(ims.revenue_summary(rows, 2030, excluded={33})["totals"], {"THB": 1100.0})
+        self.assertEqual(ims.revenue_summary(rows, 2030, excluded={30})["excluded"], 4)
+
+    def test_page_rereads_after_an_unknown_result(self):
+        class TimeoutLedger(AdjustingLedger):
+            def add_adjustment(self, *args, **kwargs):
+                self.calls.append(("adjust",) + args)
+                raise TimeoutError()
+
+        orders, _u, _d = ims.build_orders([fw_paid("buyer-alpha", "1,000.00", "ทำ SEO ตัวอย่าง", "2030-03-27", "fastwork:0")], TODAY)
+        own = ledger_row(26, ims.order_key(orders[0]), 1100.0, "2030-03-27")
+        ledger = TimeoutLedger(revenue_rows() + [own])
+        mails = {"fastwork": [('ผู้ว่าจ้าง "buyer-alpha" ได้ชำระเงินแล้ว', "งาน: ทำ SEO ตัวอย่าง\nยอดชำระ: 1,000.00 บาท",
+                               "2030-03-27")]}
+        report, _text = ims.run(ims.parse_args(["--today", TODAY.isoformat(), "--since", "2030-03-01", "--apply",
+                                                "--fix-amounts", "--revenue-report", "--revenue-year", "2030"]),
+                                gmail=FakeGmail(mails), ledger=ledger)
+        self.assertEqual([a["outcome"] for a in report["actions"]], ["refused"])
+        # The run's read, the fresh read before the POST, then a third read for the page.
+        self.assertEqual([c[0] for c in ledger.calls], ["read", "read", "adjust", "read"])
+
+
 if __name__ == "__main__":
     unittest.main()
