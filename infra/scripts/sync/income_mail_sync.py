@@ -1169,6 +1169,12 @@ def book_order(ledger: Any, orders: list[Order], actions: list[dict[str, Any]], 
     rows, _totals = ledger.revenue_all()
     if any(same_order_key(order, str(r.get("idempotency_key") or "")) for r in rows):
         return f"book {order_id}: refused, this order is already booked ({key} or an older key for it)"
+    ref = slug(order.ref) if order.ref else None
+    if ref and ref != "unknown":
+        named = [int(r["id"]) for r in rows if (r.get("entry_type") or "revenue") == "revenue" and ref in row_handles(r)]
+        if named:
+            return (f"book {order_id}: refused, ledger row(s) {named} already name this order code; "
+                    "fix that row instead of adding another")
     outcome, row = ledger.add_revenue(add_fields(order))
     return f"book {key}: {outcome} (row {row.get('id')})"
 

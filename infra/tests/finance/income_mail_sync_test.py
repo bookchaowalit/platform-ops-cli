@@ -644,6 +644,23 @@ class ReviewRoundSevenTest(unittest.TestCase):
         self.assertFalse(ims.same_order_key(order, other["idempotency_key"]))
 
 
+class ReviewRoundEightTest(unittest.TestCase):
+    def test_book_refuses_when_a_row_names_the_order_code(self):
+        events = [
+            parse("upwork", 'The milestone "Step one" of contract "Example Funnel Audit" has been approved',
+                  "Amount $90.00 on contract #12345678", "2030-01-20", "u3"),
+        ]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        order = orders[0]
+        code = ims.slug(order.ref)
+        row = ledger_row(5, "manual-entry", 50.0, "2030-01-20", currency="USD", description=f"Upwork {code} part")
+        ledger = StoringLedger([row])
+        actions = [{"action": "check_add", "order": order.uid, "platform": "upwork"}]
+        outcome = ims.book_order(ledger, orders, actions, order.uid)
+        self.assertIn("refused", outcome)
+        self.assertEqual([c for c in ledger.calls if c[0] == "add"], [])
+
+
 class WindowLedger:
     """A fake ledger that honours since/until like the API (made-up rows only)."""
 
