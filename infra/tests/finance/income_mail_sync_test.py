@@ -974,13 +974,13 @@ class ExceptionsTest(unittest.TestCase):
         self.assertEqual((entries, len(warnings)), ([], 1))
         entries, warnings = ims.load_exceptions(self.write(
             "exceptions:\n"
-            "  - {order: 'fastwork:TESTAB12', action: not_revenue_this_year, year: 2030, reason: paid last year}\n"
+            "  - {row: 9000, action: not_revenue_this_year, year: 2030, reason: paid last year}\n"
             "  - {row: 9001, action: ignore, reason: checked by hand}\n"
             "  - {row: 9002, action: delete, reason: x}\n"
             "  - {order: x, row: 1, action: ignore, reason: x}\n"
             "  - {row: 9003, action: ignore}\n"))
         self.assertEqual(entries, [
-            {"action": "not_revenue_this_year", "reason": "paid last year", "order": "fastwork:TESTAB12", "year": 2030},
+            {"action": "not_revenue_this_year", "reason": "paid last year", "row": 9000, "year": 2030},
             {"action": "ignore", "reason": "checked by hand", "row": 9001}])
         self.assertEqual(len(warnings), 3)
         self.assertTrue(all("skipped" in w for w in warnings))
@@ -1018,7 +1018,7 @@ class ExceptionsTest(unittest.TestCase):
         orders, _u, _d = ims.build_orders(events, TODAY)
         row = ledger_row(7, "manual-seo", 1000.0, "2030-03-02", description="Fastwork SEO")
         matched = ims.match_ledger(orders, [row])
-        entries = [{"order": "TESTXX11", "action": "not_revenue_this_year", "reason": "x"}]
+        entries = [{"row": 7, "action": "not_revenue_this_year", "reason": "x"}]
         _kept, excepted, per_order = ims.apply_exceptions(entries, orders, matched, [])
         self.assertEqual((excepted, list(per_order)), ([], [orders[0].uid]))
         self.assertTrue(ims.excluded_from_year(per_order[orders[0].uid], 2030))
@@ -1068,8 +1068,9 @@ class RevenueReportTest(unittest.TestCase):
                   "ledger_error": None, "unmatched_payouts": [], "exceptions": 0}
         page = ims.render_revenue(summary, report, [], TODAY, self.CURRENT)
         head = page.split("---\n")[1]
-        self.assertIn("title: Revenue Tracker\naliases: [Revenue]\ntags: [dashboard]\ncreated: 2030-01-06\n"
+        self.assertIn("\n".join(ims.REVENUE_FRONTMATTER[:3]) + "\ncreated: 2030-01-06\n"
                       f"updated: {TODAY.isoformat()}\n{ims.REVENUE_DESCRIPTION}", head)
+        self.assertNotIn("aliases: [Revenue]\n", head)  # aliases and tags are constants, never copied
         self.assertNotIn("description: example", head)  # the description is always the generated text
         self.assertIn("# Revenue Tracker — รายได้จริง ปี 2030", page)
         self.assertIn("รวมทั้งปี: **1,350.00 บาท** + **150 USD**", page)
@@ -1173,7 +1174,7 @@ class AdjustmentTest(unittest.TestCase):
         self.assertEqual(fix["outcome"], "skipped")
         ims.apply_actions(ledger, actions, fix_amounts=True)
         adjust = [c for c in ledger.calls if c[0] == "adjust"]
-        self.assertEqual([(c[1], c[2], c[3]) for c in adjust], [(26, -100.0, "fastwork-mail-v1:adjust:26")])
+        self.assertEqual([(c[1], c[2], c[3]) for c in adjust], [(26, -100.0, "fastwork-mail-v1:adjust:26:to-1000.00")])
         self.assertEqual(fix["outcome"], "written")
         self.assertTrue(done)
         # The correction counts: the next plan sees 1,000 and asks nothing more.
@@ -1241,7 +1242,7 @@ class CodexRoundOneTest(unittest.TestCase):
             published = store.docs[path][0].decode()
             self.assertNotIn("buyer-alpha", published.lower())
             self.assertNotIn("buyeralpha", published.lower())
-        self.assertIn("title: Revenue Tracker [ลูกค้า]", store.docs[ims.REVENUE_PATH][0].decode())
+        self.assertIn("title: Revenue Tracker\n", store.docs[ims.REVENUE_PATH][0].decode())
         # ASCII handles are replaced as whole words only.
         self.assertEqual(ims.scrub_names("Ann paid; Joann too; ANN", {"ann"}), "[ลูกค้า] paid; Joann too; [ลูกค้า]")
         self.assertEqual(ims.scrub_names("ลูกค้าทดสอบสมมุติ จ่ายแล้ว", {"ทดสอบสมมุติ"}), "ลูกค้า[ลูกค้า] จ่ายแล้ว")
@@ -1291,6 +1292,64 @@ class CodexRoundOneTest(unittest.TestCase):
                 self.assertEqual(ims.main(["--today", TODAY.isoformat()]), 1)
         finally:
             ims.run = original_run
+
+
+
+class CodexRoundTwoTest(unittest.TestCase):
+    def setUp(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+
+    def test_frontmatter_is_fixed_except_a_valid_created_date(self):
+        old = ("---\ntitle: Tracker of an-old-buyer\naliases: [an-old-buyer]\ntags: [an-old-buyer]\n"
+               "created: 2030-01-06\n---\n").encode()
+        lines = ims.frontmatter_lines(old, TODAY)
+        self.assertNotIn("an-old-buyer", "\n".join(lines))
+        self.assertEqual(lines, ["---", "title: Revenue Tracker", "aliases: [Revenue, Income Tracking, รายได้]",
+                                 "tags: [dashboard, revenue, income, tracking, financial]", "created: 2030-01-06",
+                                 f"updated: {TODAY.isoformat()}", ims.REVENUE_DESCRIPTION, "---"])
+        for bad in ("created: 2030-13-45", "created: an-old-buyer", "created: 2030-01-06 an-old-buyer"):
+            lines = ims.frontmatter_lines(f"---\n{bad}\n---\n", TODAY)
+            self.assertIn(f"created: {TODAY.isoformat()}", lines, bad)
+
+    def test_a_second_decrease_gets_its_own_key_and_a_retry_is_a_no_op(self):
+        def plan(mail_amount, ledger):
+            events = [fw_paid("buyer-alpha", mail_amount, "งานตัวอย่าง", "2030-03-02", "v1"),
+                      fw_approved("TESTVV11", "buyer-alpha", "800.00", "2030-03-09", "v2")]
+            orders, _u, _d = ims.build_orders(events, TODAY)
+            return ims.plan_actions(orders, ims.match_ledger(orders, ledger.rows), dt.date(2030, 3, 1), ledger.rows)
+
+        events = [fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-03-02", "v1")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        ledger = AdjustingLedger([ledger_row(26, ims.order_key(orders[0]), 1100.0, "2030-03-02")])
+        ims.apply_actions(ledger, plan("1,000.00", ledger), fix_amounts=True)   # 1,100 -> 1,000
+        self.assertEqual(plan("1,000.00", ledger), [])                           # the same target again: nothing
+        ims.apply_actions(ledger, plan("950.00", ledger), fix_amounts=True)      # a later correction: 1,000 -> 950
+        adjust = [(c[2], c[3]) for c in ledger.calls if c[0] == "adjust"]
+        self.assertEqual(adjust, [(-100.0, "fastwork-mail-v1:adjust:26:to-1000.00"),
+                                  (-50.0, "fastwork-mail-v1:adjust:26:to-950.00")])
+        self.assertEqual(ims.effective_amount(ledger.rows[0], ledger.rows), 950.0)
+        # Top-ups use the same shape and still count as corrections, old key form included.
+        self.assertTrue(ims._corrects({"idempotency_key": "fastwork-mail-v1:fix:26:to-1200.00"}, 26))
+        self.assertTrue(ims._corrects({"idempotency_key": "fastwork-mail-v1:fix:26"}, 26))
+        self.assertFalse(ims._corrects({"idempotency_key": "fastwork-mail-v1:fix:261:to-1.00"}, 26))
+
+    def test_not_revenue_this_year_works_from_rows_without_the_mails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "exceptions.yaml"
+            path.write_text("exceptions:\n"
+                            "  - {order: TESTXX11, action: not_revenue_this_year, reason: x}\n"
+                            "  - {row: 1, action: not_revenue_this_year, year: 2030, reason: paid last year}\n",
+                            encoding="utf-8")
+            entries, warnings = ims.load_exceptions(path)
+            self.assertEqual([e["action"] for e in entries], ["ignore", "not_revenue_this_year"])
+            self.assertEqual(len(warnings), 1)
+            self.assertIn("needs the ledger 'row'", warnings[0])
+            # No mail of that order in this run's window: row 1 still leaves the 2030 totals.
+            report, _text = ims.run(ims.parse_args(["--today", TODAY.isoformat(), "--revenue-report",
+                                                    "--revenue-year", "2030", "--exceptions", str(path)]),
+                                    gmail=FakeGmail({}), ledger=StoringLedger(revenue_rows()))
+        self.assertEqual(report["revenue"]["excluded"], 2)   # row 1 and its adjustment row 3
+        self.assertEqual(report["revenue"]["totals"]["THB"], 450.0)
 
 
 if __name__ == "__main__":

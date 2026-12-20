@@ -35,8 +35,9 @@ evidence ids, policy version ``POLICY_VERSION``) appended to the owner-only JSON
 ``~/.local/state/income-watch/decisions.jsonl``; an identical decision is written once a day.
 Known exceptions live in the owner's ``~/.config/income-watch/exceptions.yaml`` (example:
 ``infra/templates/income-watch/exceptions.example.yaml``): ``ignore`` drops an order or ledger
-row from the review lists, ``not_revenue_this_year`` also leaves it out of that year's totals. A
-missing or broken file is a warning, never a failed run.
+row from the review lists; ``not_revenue_this_year`` (ledger ``row`` ids only, so it holds after
+the mails age out of the window) also leaves the row out of that year's totals. A missing or
+broken file is a warning, never a failed run.
 
 ``--revenue-report`` renders the Revenue Tracker (``REVENUE_PATH``) from the whole ledger: yearly
 totals per currency (adjustments and refunds signed), received or not, THB per month and work
@@ -901,7 +902,14 @@ def _corrects(other: dict[str, Any], row_id: int) -> bool:
     this tool's top-up revenue row for it (key ``<platform>-mail-v1:fix:<row>``)."""
     if (other.get("entry_type") or "revenue") == "adjustment":
         return str(other.get("adjusts_revenue_id") or "") == str(row_id)
-    return bool(re.fullmatch(rf"[a-z]+-mail-v1:fix:{row_id}", str(other.get("idempotency_key") or "")))
+    return bool(re.fullmatch(rf"[a-z]+-mail-v1:fix:{row_id}(?::to-[0-9.]+)?", str(other.get("idempotency_key") or "")))
+
+
+def correction_key(platform: str, kind: str, row_id: int, target: float) -> str:
+    """The key of one automatic correction of a row to one target amount: a retry of the same target
+    is the same key, a later correction to another target is a new one (the delta is always taken
+    from the row's current amount with its corrections, see effective_amount)."""
+    return f"{platform}-mail-v1:{kind}:{int(row_id)}:to-{float(target):.2f}"
 
 
 def effective_amount(row: dict[str, Any], rows: list[dict[str, Any]]) -> float:
@@ -1009,6 +1017,10 @@ def load_exceptions(path: Path | None = None) -> tuple[list[dict[str, Any]], lis
             warnings.append(f"exceptions file entry {number}: {problem}; skipped")
             continue
         entry = {"action": item["action"], "reason": item["reason"].strip()}
+        if "order" in item and entry["action"] == "not_revenue_this_year":
+            warnings.append(f"exceptions file entry {number}: not_revenue_this_year needs the ledger 'row'; "
+                            "an order only silences the review lists (kept as ignore)")
+            entry["action"] = "ignore"
         if "order" in item:
             entry["order"] = str(item["order"]).strip()
         else:
@@ -1305,20 +1317,21 @@ REVENUE_DESCRIPTION = "description: รายได้จริงจากท�
 
 
 def frontmatter_lines(current: bytes | str | None, today: dt.date) -> list[str]:
-    """The page's frontmatter: only the allow-listed one-line keys of the current page (title,
-    aliases, tags, created), ``updated`` set to today and the fixed generated description, so text
-    someone typed into another field is never republished."""
+    """Fixed frontmatter (title, aliases, tags, description are constants); only ``created`` is taken
+    from the current page, and only when it is a real date. Nothing else typed there is republished."""
     text = current.decode("utf-8", "replace") if isinstance(current, bytes) else (current or "")
     match = re.match(r"---\n(.*?)\n---\n", text, re.DOTALL)
-    kept: dict[str, str] = {}
+    created = today.isoformat()
     for line in (match.group(1).splitlines() if match else []):
-        key = line.split(":", 1)[0].strip()
-        if ":" in line and not line[:1].isspace() and key in FRONTMATTER_KEYS[:4] and key not in kept:
-            kept[key] = f"{key}:{line.split(':', 1)[1]}"
-    defaults = {"title": REVENUE_FRONTMATTER[0], "aliases": REVENUE_FRONTMATTER[1], "tags": REVENUE_FRONTMATTER[2],
-                "created": f"created: {today.isoformat()}"}
-    fields = [kept.get(key, defaults[key]) for key in FRONTMATTER_KEYS[:4]]
-    return ["---", *fields, f"updated: {today.isoformat()}", REVENUE_DESCRIPTION, "---"]
+        found = re.fullmatch(r"created:\s*['\"]?(\d{4}-\d{2}-\d{2})['\"]?\s*", line)
+        if found:
+            try:
+                created = dt.date.fromisoformat(found.group(1)).isoformat()
+            except ValueError:
+                pass
+            break
+    return ["---", *REVENUE_FRONTMATTER[:3], f"created: {created}", f"updated: {today.isoformat()}",
+            REVENUE_DESCRIPTION, "---"]
 
 
 def buyer_names(orders: list[Order]) -> set[str]:
@@ -1702,7 +1715,7 @@ def apply_actions(ledger: Any, actions: list[dict[str, Any]], *, fix_amounts: bo
                 outcome, detail = write_adjustment(
                     ledger, a["row"], a["diff"],
                     f"The {a['platform']} mails say {a['mail']}, the row {a['ledger']}; booked by income_mail_sync",
-                    f"{a['platform']}-mail-v1:adjust:{a['row']}", currency=a["currency"],
+                    correction_key(a["platform"], "adjust", a["row"], a["mail"]), currency=a["currency"],
                     revenue_date=a["revenue_date"],
                     description=f"Correction of revenue row {a['row']} from the platform mails")
                 a["outcome"], a["result"] = outcome, detail
@@ -1713,7 +1726,7 @@ def apply_actions(ledger: Any, actions: list[dict[str, Any]], *, fix_amounts: bo
                 "amount": a["diff"], "currency": a["currency"], "revenue_date": a["revenue_date"],
                 "description": f"Correction of revenue row {a['row']}: the mail says {a['mail']}, the row {a['ledger']}",
                 "notes": f"Adjusts revenue row {a['row']} (key {a['row_key']}); booked by income_mail_sync",
-                "received": True, "idempotency_key": f"{a['platform']}-mail-v1:fix:{a['row']}",
+                "received": True, "idempotency_key": correction_key(a["platform"], "fix", a["row"], a["mail"]),
             })
             a["outcome"], a["result"] = "written", f"top-up {outcome} (row {row.get('id')})"
             done.append(f"top-up for row {a['row']}: {outcome} (row {row.get('id')})")
@@ -1947,9 +1960,8 @@ def run(args: argparse.Namespace, *, gmail: Gmail | None = None, ledger: Any = N
                 if wrote:  # rows written in this run belong on the page: read the whole ledger again
                     fresh, _totals = ledger.revenue_all()
                 year = args.revenue_year or today.year
+                # Ledger rows only: an order is not in every run's mail window, its row always is.
                 excluded = {e["row"] for e in entries if "row" in e and excluded_from_year(e, year)}
-                excluded |= {int(matched[uid][0]["id"]) for uid, e in per_order.items()
-                             if uid in matched and excluded_from_year(e, year)}
                 summary = revenue_summary(fresh, year, excluded)
                 current = None
                 try:
