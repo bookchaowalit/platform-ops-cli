@@ -5,11 +5,15 @@ Every buyer, amount, order code and mail text here is made up (this repository i
 """
 from __future__ import annotations
 
+import atexit
 import base64
 import contextlib
 import datetime as dt
 import io
 import json
+import os
+import shutil
+import stat
 import sys
 import tempfile
 import unittest
@@ -19,6 +23,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "infra/scripts/sync"), str(ROOT / "infra/scripts/utils")]
 import income_mail_sync as ims  # noqa: E402
+
+# Never touch the owner's real decision log or exceptions file from a test run.
+_SANDBOX = tempfile.mkdtemp(prefix="income-watch-test-")
+atexit.register(shutil.rmtree, _SANDBOX, True)
+os.environ["INCOME_WATCH_DECISIONS"] = str(Path(_SANDBOX) / "state" / "decisions.jsonl")
+os.environ["INCOME_WATCH_EXCEPTIONS"] = str(Path(_SANDBOX) / "no-exceptions.yaml")
 
 TODAY = dt.date(2030, 3, 31)
 SOURCE = {s["platform"]: s for s in ims.SOURCES}
@@ -843,12 +853,355 @@ class TimerTest(unittest.TestCase):
         service = (folder / "income-mail-sync.service").read_text(encoding="utf-8")
         timer = (folder / "income-mail-sync.timer").read_text(encoding="utf-8")
         exec_line = next(line for line in service.splitlines() if line.startswith("ExecStart="))
-        self.assertIn('income_mail_sync.py" --publish --alert', exec_line)
+        self.assertIn('income_mail_sync.py" --publish --alert --revenue-report', exec_line)
         self.assertNotIn("--apply", exec_line)  # the timer reports and alerts; writes are explicit runs
         self.assertNotIn("--fix-amounts", exec_line)
         self.assertIn("Type=oneshot", service)
         self.assertIn("OnCalendar=*-*-* 08:43:00 Asia/Bangkok", timer)
         self.assertIn("Persistent=true", timer)
+
+
+
+class AdjustingLedger(StoringLedger):
+    """A fake ledger with the adjustment entry type, or one that answers 4xx (not deployed yet)."""
+
+    def __init__(self, rows, status=None):
+        super().__init__(rows)
+        self.status = status
+
+    def add_adjustment(self, row_id, amount, reason, key, **extra):
+        self.calls.append(("adjust", row_id, amount, key, extra))
+        if self.status:
+            import crm_ledger
+            raise crm_ledger.LedgerError(self.status, "invalid_field")
+        row = dict(extra, id=100 + len(self.rows), entry_type="adjustment", adjusts_revenue_id=row_id,
+                   amount=amount, idempotency_key=key)
+        self.rows.append(row)
+        return "created", row
+
+
+def log_lines():
+    path = Path(os.environ["INCOME_WATCH_DECISIONS"])
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+class DecisionLogTest(unittest.TestCase):
+    MAILS = RunTest.MAILS
+
+    def setUp(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+
+    def args(self, *extra):
+        return ims.parse_args(["--today", TODAY.isoformat(), "--since", "2030-03-01", *extra])
+
+    def test_decision_ids_are_stable(self):
+        first = ims.decision_id("fastwork:TESTAB12", "add")
+        self.assertEqual(first, ims.decision_id("fastwork:TESTAB12", "add"))
+        self.assertEqual(len(first), 16)
+        self.assertNotEqual(first, ims.decision_id("fastwork:TESTAB12", "check_add"))
+        self.assertNotEqual(first, ims.decision_id("upwork:TESTAB12", "add"))
+        original = ims.POLICY_VERSION
+        ims.POLICY_VERSION = "income-policy-test"
+        try:
+            self.assertNotEqual(first, ims.decision_id("fastwork:TESTAB12", "add"))
+        finally:
+            ims.POLICY_VERSION = original
+
+    def test_runs_log_each_decision_once_a_day(self):
+        report, _text = ims.run(self.args(), gmail=FakeGmail(self.MAILS), ledger=FakeLedger())
+        self.assertEqual(report["decisions"]["counts"], {"skipped": 1})
+        records = log_lines()
+        self.assertEqual(len(records), 1)
+        record = records[0]
+        self.assertEqual((record["action"], record["outcome"], record["risk"], record["policy_version"]),
+                         ("add", "skipped", "low", ims.POLICY_VERSION))
+        self.assertIn("add: no blocking row", record["reason"])
+        self.assertIn("dry run", record["reason"])
+        self.assertEqual(record["evidence"], {"mails": ["fastwork:0"], "rows": []})
+        self.assertEqual(record["day"], TODAY.isoformat())
+        path = Path(os.environ["INCOME_WATCH_DECISIONS"])
+        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(path.parent.stat().st_mode), 0o700)
+        # The same run again the same day adds nothing; the write is a new outcome and is logged.
+        report, _text = ims.run(self.args(), gmail=FakeGmail(self.MAILS), ledger=FakeLedger())
+        self.assertEqual(report["decisions"]["logged"], 0)
+        store = FakeStore()
+        report, _text = ims.run(self.args("--apply", "--publish"), gmail=FakeGmail(self.MAILS), ledger=FakeLedger(),
+                                store=store)
+        self.assertEqual(report["decisions"]["counts"], {"written": 1})
+        self.assertEqual([r["outcome"] for r in log_lines()], ["skipped", "written"])
+        self.assertEqual(log_lines()[0]["decision_id"], log_lines()[1]["decision_id"])
+        published = store.docs[ims.STATUS_PATH][0].decode()
+        self.assertIn("## การตัดสินใจล่าสุด", published)
+        self.assertIn("เขียนแล้ว 1", published)
+        self.assertIn("Fastwork เพิ่มแถว #", published)
+        self.assertNotIn("buyer", published)
+
+    def test_report_only_and_needs_owner_risk(self):
+        actions = [{"action": "check_amount", "order": "fastwork:x", "platform": "fastwork", "row": 3, "how": "fuzzy",
+                    "diff": -5.0},
+                   {"action": "needs_owner", "order": "upwork:y", "platform": "upwork",
+                    "why": "the amount comes only from an offer mail"}]
+        now = dt.datetime(2030, 3, 31, 9, 0, tzinfo=ims.BANGKOK)
+        records = ims.build_decisions(actions, [], {}, mode="dry-run", now=now)
+        self.assertEqual([(r["outcome"], r["risk"]) for r in records],
+                         [("report_only", "needs_owner"), ("report_only", "needs_owner")])
+        self.assertEqual(records[0]["reason"], "check_amount: fuzzy match only")
+        self.assertEqual(records[0]["evidence"]["rows"], [3])
+
+    def test_unwritable_log_never_fails_the_run(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            blocker = Path(tmp) / "file"
+            blocker.write_text("x")
+            summary = ims.log_decisions([], blocker / "decisions.jsonl")
+        self.assertIn("error", summary)
+
+
+class ExceptionsTest(unittest.TestCase):
+    def write(self, text):
+        handle = tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False, encoding="utf-8")
+        handle.write(text)
+        handle.close()
+        self.addCleanup(os.unlink, handle.name)
+        return Path(handle.name)
+
+    def test_missing_broken_and_valid_files(self):
+        self.assertEqual(ims.load_exceptions(Path(_SANDBOX) / "nothing.yaml"), ([], []))
+        entries, warnings = ims.load_exceptions(self.write("exceptions: [unclosed"))
+        self.assertEqual(entries, [])
+        self.assertEqual(len(warnings), 1)
+        entries, warnings = ims.load_exceptions(self.write("exceptions: 5"))
+        self.assertEqual((entries, len(warnings)), ([], 1))
+        entries, warnings = ims.load_exceptions(self.write(
+            "exceptions:\n"
+            "  - {order: 'fastwork:TESTAB12', action: not_revenue_this_year, year: 2030, reason: paid last year}\n"
+            "  - {row: 9001, action: ignore, reason: checked by hand}\n"
+            "  - {row: 9002, action: delete, reason: x}\n"
+            "  - {order: x, row: 1, action: ignore, reason: x}\n"
+            "  - {row: 9003, action: ignore}\n"))
+        self.assertEqual(entries, [
+            {"action": "not_revenue_this_year", "reason": "paid last year", "order": "fastwork:TESTAB12", "year": 2030},
+            {"action": "ignore", "reason": "checked by hand", "row": 9001}])
+        self.assertEqual(len(warnings), 3)
+        self.assertTrue(all("skipped" in w for w in warnings))
+
+    def test_example_template_is_valid(self):
+        entries, warnings = ims.load_exceptions(ROOT / "infra/templates/income-watch/exceptions.example.yaml")
+        self.assertEqual(warnings, [])
+        self.assertEqual(len(entries), 2)
+
+    def test_ignore_drops_the_finding_and_records_a_known_exception(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+        ledger = StoringLedger([ledger_row(40, "recovery-x:2030-03", 1080.0, "2030-03-25")])  # blocks the add
+        args = ["--today", TODAY.isoformat(), "--since", "2030-03-01"]
+        report, _text = ims.run(ims.parse_args(args), gmail=FakeGmail(BookTest.MAILS), ledger=ledger)
+        self.assertEqual([a["action"] for a in report["actions"]], ["check_add"])
+        order_id = report["actions"][0]["order"]
+        path = self.write(f"exceptions:\n  - order: '{order_id}'\n    action: ignore\n    reason: known case\n")
+        report, text = ims.run(ims.parse_args(args + ["--exceptions", str(path)]), gmail=FakeGmail(BookTest.MAILS),
+                               ledger=ledger)
+        self.assertEqual(report["actions"], [])
+        self.assertEqual(report["exceptions"], 1)
+        self.assertIn("ข้อยกเว้นที่เจ้าของกำหนด", text)
+        last = log_lines()[-1]
+        self.assertEqual((last["action"], last["outcome"]), ("check_add", "skipped"))
+        self.assertIn("known exception (ignore): known case", last["reason"])
+        # A broken file is a warning, never a failed run.
+        report, _text = ims.run(ims.parse_args(args + ["--exceptions", str(self.write("- [x"))]),
+                                gmail=FakeGmail(BookTest.MAILS), ledger=ledger)
+        self.assertEqual([a["action"] for a in report["actions"]], ["check_add"])
+        self.assertEqual(len(report["warnings"]), 1)
+
+    def test_not_revenue_this_year_leaves_the_totals(self):
+        events = [fw_paid("buyer-alpha", "1,000.00", "ทำ SEO ตัวอย่าง", "2030-03-02", "x1"),
+                  fw_approved("TESTXX11", "buyer-alpha", "900.00", "2030-03-09", "x2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        row = ledger_row(7, "manual-seo", 1000.0, "2030-03-02", description="Fastwork SEO")
+        matched = ims.match_ledger(orders, [row])
+        entries = [{"order": "TESTXX11", "action": "not_revenue_this_year", "reason": "x"}]
+        _kept, excepted, per_order = ims.apply_exceptions(entries, orders, matched, [])
+        self.assertEqual((excepted, list(per_order)), ([], [orders[0].uid]))
+        self.assertTrue(ims.excluded_from_year(per_order[orders[0].uid], 2030))
+        self.assertFalse(ims.excluded_from_year({"action": "ignore"}, 2030))
+        self.assertFalse(ims.excluded_from_year(dict(entries[0], year=2029), 2030))
+        report = ims.build_report(orders, matched, [], [], [], [], {}, dt.date(2030, 3, 1), TODAY, None, 0,
+                                  not_revenue={orders[0].uid})
+        self.assertEqual(report["months"], {})
+        summary = ims.revenue_summary([row], 2030, excluded={7})
+        self.assertEqual((summary["totals"], summary["excluded"]), ({}, 1))
+
+
+def revenue_rows():
+    """Made-up ledger rows: revenue, a signed adjustment, a refund, a USD row and another year."""
+    return [
+        ledger_row(1, "k1", 1000.0, "2030-01-05", source_name="ทำ SEO ตัวอย่าง", description="Fastwork order - SEO"),
+        ledger_row(2, "k2", 500.0, "2030-02-10", received=False, source_name="เว็บไซต์หน้าเดียว ตัวอย่าง"),
+        dict(ledger_row(3, "k3", -100.0, "2030-03-20"), entry_type="adjustment", adjusts_revenue_id=1),
+        dict(ledger_row(4, "k4", 50.0, "2030-03-21"), entry_type="refund", adjusts_revenue_id=2),
+        ledger_row(5, "k5", 150.0, "2030-02-01", currency="USD", source_name="Shopify funnel example"),
+        ledger_row(6, "k6", 999.0, "2029-12-30", source_name="ทำ SEO ตัวอย่าง"),
+    ]
+
+
+class RevenueReportTest(unittest.TestCase):
+    CURRENT = ("---\ntitle: Revenue Tracker\naliases: [Revenue]\ntags: [dashboard]\ncreated: 2030-01-06\n"
+               "updated: 2030-02-01\ndescription: example\n---\n\n# old body\n").encode()
+
+    def test_totals_with_an_adjustment_and_a_refund(self):
+        summary = ims.revenue_summary(revenue_rows(), 2030)
+        self.assertEqual(summary["totals"], {"THB": 1350.0, "USD": 150.0})
+        self.assertEqual(summary["received"], {"THB": 850.0, "USD": 150.0})
+        self.assertEqual(summary["pending"], {"THB": 500.0})
+        # A correction counts in the month and work type of the row it corrects.
+        self.assertEqual(summary["months"], {"2030-01": {"SEO รายเดือน": 900.0}, "2030-02": {"เว็บหน้าเดียว": 450.0}})
+        self.assertEqual(summary["corrections"], 2)
+        self.assertEqual([(r["row"], r["amount"], r["currency"]) for r in summary["foreign"]], [(5, 150.0, "USD")])
+        self.assertEqual(summary["not_reconciled"], 5)
+        self.assertEqual(ims.revenue_summary(revenue_rows(), 2029)["totals"], {"THB": 999.0})
+
+    def test_page_keeps_the_frontmatter_and_names_no_buyer(self):
+        summary = ims.revenue_summary(revenue_rows(), 2030)
+        report = {"actions": [{"action": "check_amount", "order": "fastwork:x", "platform": "fastwork", "row": 1,
+                               "ledger": 900.0, "mail": 950.0, "diff": 50.0, "currency": "THB", "how": "fuzzy"},
+                              {"action": "needs_owner", "order": "upwork:y", "platform": "upwork",
+                               "why": "the amount comes only from an offer mail"}],
+                  "ledger_error": None, "unmatched_payouts": [], "exceptions": 0}
+        page = ims.render_revenue(summary, report, [], TODAY, self.CURRENT)
+        head = page.split("---\n")[1]
+        self.assertIn("title: Revenue Tracker\naliases: [Revenue]\ntags: [dashboard]\ncreated: 2030-01-06\n"
+                      f"updated: {TODAY.isoformat()}\ndescription: example", head)
+        self.assertIn("# Revenue Tracker — รายได้จริง ปี 2030", page)
+        self.assertIn("รวมทั้งปี: **1,350.00 บาท** + **150 USD**", page)
+        self.assertIn("| 2030-01 | 900 | - | **900** |", page)
+        self.assertIn("| 2030-02-01 | 5 | Shopify funnel | 150 USD | ใช่ |", page)
+        self.assertIn("ยอดในสมุดไม่ตรงกับอีเมล: Fastwork แถว 1", page)
+        self.assertIn("ยอดมาจากอีเมลข้อเสนองานเท่านั้น", page)
+        self.assertIn("ยังค้างรับ: แถว 2", page)
+        self.assertIn("5 จาก 5 แถว", page)
+        self.assertNotIn("old body", page)
+        default = ims.render_revenue(summary, report, [], TODAY, None)
+        self.assertTrue(default.startswith("---\ntitle: Revenue Tracker\n"))
+
+    def test_run_publishes_both_pages(self):
+        store = FakeStore()
+        store.docs[ims.REVENUE_PATH] = (self.CURRENT, 3)
+        ledger = StoringLedger(revenue_rows())
+        report, text = ims.run(ims.parse_args(["--today", TODAY.isoformat(), "--since", "2030-03-01",
+                                               "--revenue-report", "--publish", "--revenue-year", "2030"]),
+                               gmail=FakeGmail(RunTest.MAILS), ledger=ledger, store=store)
+        self.assertEqual(report["revenue_published"], "version 4")
+        page = store.docs[ims.REVENUE_PATH][0].decode()
+        self.assertIn("created: 2030-01-06", page)
+        self.assertIn("ยังไม่ได้ลงสมุด: Fastwork #", page)  # this run's add, shown with its short ref
+        self.assertNotIn("buyer", page)
+        self.assertIn("# Revenue Tracker", text)
+        self.assertNotIn("add", [c[0] for c in ledger.calls])
+        # A dry run without --publish reads the page but writes nothing.
+        store = FakeStore()
+        report, _text = ims.run(ims.parse_args(["--today", TODAY.isoformat(), "--revenue-report"]),
+                                gmail=FakeGmail(RunTest.MAILS), ledger=StoringLedger(revenue_rows()), store=store)
+        self.assertEqual(store.docs, {})
+        self.assertEqual(report["revenue"]["year"], 2030)
+
+
+class AdjustmentTest(unittest.TestCase):
+    def setUp(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+
+    def test_adjust_arguments(self):
+        for argv in (["--adjust", "12", "-500", "--reason", "x"],                  # needs --apply
+                     ["--apply", "--adjust", "12", "-500"],                         # needs --reason
+                     ["--apply", "--adjust", "12", "0", "--reason", "x"],          # zero
+                     ["--apply", "--adjust", "x", "5", "--reason", "x"],           # not a row id
+                     ["--apply", "--adjust", "12", "5", "--reason", "x", "--book", "a:b"],
+                     ["--reason", "x"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                ims.parse_args(argv)
+        args = ims.parse_args(["--apply", "--adjust", "12", "-500.5", "--reason", "made-up correction"])
+        self.assertEqual(args.adjust, (12, -500.5))
+
+    def adjust(self, ledger, row="1", delta="-100"):
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", row, delta,
+                               "--reason", "made-up correction"])
+        return ims.run(args, gmail=FakeGmail({}), ledger=ledger)
+
+    def test_adjust_writes_one_signed_correction(self):
+        ledger = AdjustingLedger(revenue_rows())
+        report, text = self.adjust(ledger)
+        self.assertEqual(report["adjust"]["outcome"], "written")
+        call = [c for c in ledger.calls if c[0] == "adjust"]
+        self.assertEqual(len(call), 1)
+        self.assertEqual(call[0][1:3], (1, -100.0))
+        self.assertTrue(call[0][3].startswith("owner-adjust-v1:1:-100.00:"))
+        self.assertEqual((call[0][4]["currency"], call[0][4]["revenue_date"]), ("THB", "2030-01-05"))
+        self.assertNotIn("add", [c[0] for c in ledger.calls])
+        record = log_lines()[-1]
+        self.assertEqual((record["action"], record["outcome"], record["risk"], record["evidence"]["rows"]),
+                         ("adjust", "written", "needs_owner", [1]))
+        self.assertIn("written", text)
+
+    def test_adjust_on_a_missing_row_is_refused(self):
+        ledger = AdjustingLedger(revenue_rows())
+        report, _text = self.adjust(ledger, row="77")
+        self.assertEqual((report["adjust"]["outcome"], report["adjust"]["detail"]), ("refused", "no such ledger row"))
+        self.assertEqual([c for c in ledger.calls if c[0] == "adjust"], [])
+
+    def test_4xx_means_not_supported_yet(self):
+        report, _text = self.adjust(AdjustingLedger(revenue_rows(), status=404))
+        self.assertEqual(report["adjust"]["outcome"], "refused")
+        self.assertIn(ims.ADJUSTMENT_MISSING, report["adjust"]["detail"])
+        self.assertEqual(log_lines()[-1]["outcome"], "refused")
+        # A ledger client without the method at all is reported the same way.
+        self.assertEqual(ims.write_adjustment(FakeLedger(), 1, -5.0, "r", "k")[0], "refused")
+
+    def own_decrease(self, status=None):
+        events = [fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-03-02", "v1"),
+                  fw_approved("TESTVV11", "buyer-alpha", "900.00", "2030-03-09", "v2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        own = ledger_row(26, ims.order_key(orders[0]), 1100.0, "2030-03-02", received=False)
+        ledger = AdjustingLedger([own], status=status)
+        actions = ims.plan_actions(orders, ims.match_ledger(orders, ledger.rows), dt.date(2030, 3, 1), ledger.rows)
+        return orders, ledger, actions
+
+    def test_fix_amount_decrease_uses_an_adjustment(self):
+        orders, ledger, actions = self.own_decrease()
+        fix = next(a for a in actions if a["action"] == "fix_amount")
+        self.assertEqual((fix["diff"], fix["writable"]), (-100.0, True))
+        done = ims.apply_actions(ledger, actions, fix_amounts=False)
+        self.assertEqual([c[0] for c in ledger.calls], ["update"])  # only the received mark
+        self.assertEqual(fix["outcome"], "skipped")
+        ims.apply_actions(ledger, actions, fix_amounts=True)
+        adjust = [c for c in ledger.calls if c[0] == "adjust"]
+        self.assertEqual([(c[1], c[2], c[3]) for c in adjust], [(26, -100.0, "fastwork-mail-v1:adjust:26")])
+        self.assertEqual(fix["outcome"], "written")
+        self.assertTrue(done)
+        # The correction counts: the next plan sees 1,000 and asks nothing more.
+        again = ims.plan_actions(orders, ims.match_ledger(orders, ledger.rows), dt.date(2030, 3, 1), ledger.rows)
+        self.assertNotIn("fix_amount", [a["action"] for a in again])
+
+    def test_fix_amount_decrease_4xx_is_reported_and_the_run_goes_on(self):
+        _orders, ledger, actions = self.own_decrease(status=400)
+        done = ims.apply_actions(ledger, actions, fix_amounts=True)
+        fix = next(a for a in actions if a["action"] == "fix_amount")
+        self.assertEqual(fix["outcome"], "refused")
+        self.assertIn(ims.ADJUSTMENT_MISSING, fix["result"])
+        self.assertIn("update", [c[0] for c in ledger.calls])  # the other action still ran
+        self.assertTrue(any(ims.ADJUSTMENT_MISSING in line for line in done))
+
+    def test_client_posts_the_adjustment_shape(self):
+        import crm_ledger
+        client = crm_ledger.CrmLedger("https://ledger.example.invalid", "x" * 20)
+        sent = []
+        client._call = lambda method, path, body=None, params=None: (sent.append((method, path, body)) or
+                                                                     {"outcome": "created", "revenue": {"id": 9}})
+        self.assertEqual(client.add_adjustment(4, -12.345, " made-up ", "key-1", currency="THB"),
+                         ("created", {"id": 9}))
+        self.assertEqual(sent, [("POST", "/revenue", {"currency": "THB", "entry_type": "adjustment", "amount": -12.35,
+                                                       "adjusts_revenue_id": 4, "idempotency_key": "key-1",
+                                                       "reason": "made-up"})])
+        for bad in ((4, 0, "r", "k"), (0, 5, "r", "k"), (4, 5, " ", "k")):
+            with self.assertRaises(ValueError):
+                client.add_adjustment(*bad)
 
 
 if __name__ == "__main__":

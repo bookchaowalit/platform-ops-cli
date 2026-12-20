@@ -1,0 +1,19 @@
+# Known exceptions for the income watcher (income_mail_sync.py). EXAMPLE ONLY: made-up ids.
+# Copy to ~/.config/income-watch/exceptions.yaml (chmod 600) and keep the real file out of every
+# repository. Each entry names ONE order (`order`: <platform>:<id>, the order code or the short ref
+# shown in INCOME-STATUS.md) or ONE ledger row (`row`: its id), an `action` and a `reason`.
+#
+#   ignore                 drop it from the review lists (check_*, needs_owner, stuck); the run
+#                          records a "known exception" decision and writes nothing for it
+#   not_revenue_this_year  the same, and leave it out of that year's totals (`year`, default: the
+#                          year the order or row falls in)
+#
+# A broken file or entry is a warning in the run's output; the scheduled run never fails on it.
+exceptions:
+  - order: "fastwork:TESTAB12"
+    action: not_revenue_this_year
+    year: 2030
+    reason: "approved in 2030, the buyer paid in 2029 (counted last year)"
+  - row: 9001
+    action: ignore
+    reason: "booked by hand, the amount was checked against the bank statement"

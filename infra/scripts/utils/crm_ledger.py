@@ -96,6 +96,28 @@ class CrmLedger:
         out = self._call("POST", "/revenue", fields)
         return out["outcome"], out["revenue"]
 
+    def add_adjustment(self, row_id: int, amount: float, reason: str, key: str,
+                       **extra: Any) -> tuple[str, dict[str, Any]]:
+        """A signed correction of revenue row ``row_id`` (entry_type ``adjustment``), idempotent on ``key``.
+
+        crm-api checks the rest (the row exists, the amount is non-zero). ``extra`` passes optional
+        fields such as ``currency`` or ``revenue_date``. A ledger without the adjustment type answers
+        4xx: the caller gets that LedgerError and decides what to report.
+        """
+        row_id = int(row_id)
+        amount = round(float(amount), 2)
+        if row_id <= 0:
+            raise ValueError("an adjustment needs the id of the revenue row it corrects")
+        if amount == 0:
+            raise ValueError("an adjustment amount must not be zero")
+        if not str(reason or "").strip() or not str(key or "").strip():
+            raise ValueError("an adjustment needs a reason and an idempotency key")
+        body = {k: v for k, v in extra.items() if v is not None} | {
+            "entry_type": "adjustment", "amount": amount, "adjusts_revenue_id": row_id,
+            "idempotency_key": str(key), "reason": str(reason).strip()[:500]}
+        out = self._call("POST", "/revenue", body)
+        return out["outcome"], out["revenue"]
+
     def revenue_all(self, *, since: str | None = None, until: str | None = None, source_type: str | None = None,
                     client_id: int | None = None, received: bool | None = None
                     ) -> tuple[list[dict[str, Any]], dict[str, float]]:

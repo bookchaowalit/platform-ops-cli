@@ -1,6 +1,10 @@
-# Not installed by default. It runs WITHOUT --apply: report (INCOME-STATUS.md) and one alert a day.
+# Not installed by default. It runs WITHOUT --apply: report (INCOME-STATUS.md), the Revenue Tracker
+# page rebuilt from the ledger (--revenue-report, REVENUE.md) and one alert a day. Each run appends
+# its decisions to ~/.local/state/income-watch/decisions.jsonl and reads the owner's known
+# exceptions from ~/.config/income-watch/exceptions.yaml (example: exceptions.example.yaml here).
 # Ledger writes happen only in an explicit run: `income_mail_sync.py --apply` (safe rules) or
-# `--apply --book <platform>:<order-id>` for one reported order.
+# `--apply --book <platform>:<order-id>` for one reported order, `--apply --adjust ROW DELTA --reason ..`
+# for one owner-confirmed correction.
 # Install on the workstation (WSL):
 #   cp infra/templates/income-watch/income-mail-sync.{service,timer} ~/.config/systemd/user/
 #   systemctl --user daemon-reload && systemctl --user start income-mail-sync.service
@@ -18,8 +22,8 @@ Type=oneshot
 WorkingDirectory=%h/code/bookchaowalit-empire
 Environment=SECRETS_PROVIDER=infisical INFISICAL_CLI_ENABLED=1
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-# Report and alert only, no ledger writes (see the header).
-ExecStart=/bin/bash -c '[ -r "$HOME/.config/solo-empire/environment.sh" ] && . "$HOME/.config/solo-empire/environment.sh"; exec python3 "$HOME/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/scripts/sync/income_mail_sync.py" --publish --alert'
+# Reports and alert only, no ledger writes (see the header).
+ExecStart=/bin/bash -c '[ -r "$HOME/.config/solo-empire/environment.sh" ] && . "$HOME/.config/solo-empire/environment.sh"; exec python3 "$HOME/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/scripts/sync/income_mail_sync.py" --publish --alert --revenue-report'
 TimeoutStartSec=15min
 UMask=0077
 NoNewPrivileges=true
