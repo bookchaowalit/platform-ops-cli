@@ -115,8 +115,8 @@ class CrmLedger:
         clean = plain_reason(reason)
         if not clean or not str(key or "").strip():
             raise ValueError("an adjustment needs a reason and an idempotency key")
-        if len(str(key)) > 200:
-            raise ValueError("an adjustment idempotency key is at most 200 characters")
+        if len(str(key)) > 200 or not str(key).startswith("adj:"):
+            raise ValueError("an adjustment idempotency key starts with 'adj:' and is at most 200 characters")
         body = {k: v for k, v in extra.items() if k in ("currency", "revenue_date", "description") and v is not None}
         body |= {"adjusts_revenue_id": row_id, "amount": amount, "reason": clean, "idempotency_key": str(key)}
         out = self._call("POST", "/adjustments", body)

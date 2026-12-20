@@ -880,6 +880,7 @@ class AdjustingLedger(StoringLedger):
         if self.status:
             import crm_ledger
             raise crm_ledger.LedgerError(self.status, self.code or self.CODES.get(self.status, "error"))
+        assert key.startswith("adj:") and len(key) <= 200, key
         target = next(r for r in self.rows if r["id"] == row_id)
         assert (target.get("entry_type") or "revenue") == "revenue" and not ims.source_row_id(target), \
             "adjustments target root revenue rows only"
@@ -1147,7 +1148,7 @@ class AdjustmentTest(unittest.TestCase):
         call = [c for c in ledger.calls if c[0] == "adjust"]
         self.assertEqual(len(call), 1)
         self.assertEqual(call[0][1:3], (1, -100.0))
-        self.assertTrue(call[0][3].startswith("owner-adjust-v1:1:-100.00:"))
+        self.assertTrue(call[0][3].startswith("adj:owner-adjust-v1:1:to-800.00:"))  # row 1 nets 900 (a -100 adjustment)
         self.assertEqual((call[0][4]["currency"], call[0][4]["revenue_date"]), ("THB", "2030-01-05"))
         self.assertNotIn("add", [c[0] for c in ledger.calls])
         record = log_lines()[-1]
@@ -1164,7 +1165,7 @@ class AdjustmentTest(unittest.TestCase):
     def test_503_means_not_supported_yet(self):
         report, _text = self.adjust(AdjustingLedger(revenue_rows(), status=503))
         self.assertEqual(report["adjust"]["outcome"], "refused")
-        self.assertIn(ims.ADJUSTMENT_MISSING, report["adjust"]["detail"])
+        self.assertIn(ims.ADJUSTMENT_UNKNOWN, report["adjust"]["detail"])
         self.assertEqual(log_lines()[-1]["outcome"], "refused")
         # A ledger client without the method at all is reported the same way.
         self.assertEqual(ims.write_adjustment(FakeLedger(), 1, -5.0, "r", "k")[0], "refused")
@@ -1187,7 +1188,7 @@ class AdjustmentTest(unittest.TestCase):
         self.assertEqual(fix["outcome"], "skipped")
         ims.apply_actions(ledger, actions, fix_amounts=True)
         adjust = [c for c in ledger.calls if c[0] == "adjust"]
-        self.assertEqual([(c[1], c[2], c[3]) for c in adjust], [(26, -100.0, "fastwork-mail-v1:adjust:26:1:to-1000.00")])
+        self.assertEqual([(c[1], c[2], c[3]) for c in adjust], [(26, -100.0, "adj:fastwork-mail-v1:26:1:to-1000.00")])
         self.assertEqual(fix["outcome"], "written")
         self.assertTrue(done)
         # The correction counts: the next plan sees 1,000 and asks nothing more.
@@ -1199,9 +1200,9 @@ class AdjustmentTest(unittest.TestCase):
         done = ims.apply_actions(ledger, actions, fix_amounts=True)
         fix = next(a for a in actions if a["action"] == "fix_amount")
         self.assertEqual(fix["outcome"], "refused")
-        self.assertIn(ims.ADJUSTMENT_MISSING, fix["result"])
+        self.assertIn(ims.ADJUSTMENT_UNKNOWN, fix["result"])
         self.assertIn("update", [c[0] for c in ledger.calls])  # the other action still ran
-        self.assertTrue(any(ims.ADJUSTMENT_MISSING in line for line in done))
+        self.assertTrue(any(ims.ADJUSTMENT_UNKNOWN in line for line in done))
 
     def test_client_posts_the_adjustment_shape(self):
         import crm_ledger
@@ -1210,13 +1211,14 @@ class AdjustmentTest(unittest.TestCase):
         client._call = lambda method, path, body=None, params=None: (sent.append((method, path, body)) or
                                                                      {"outcome": "created", "revenue": {"id": 9},
                                                                       "adjusted": {"id": 4, "net_amount": 87.65}})
-        self.assertEqual(client.add_adjustment(4, -12.345, " made-up\n<b>note</b>\x07 ", "key-1", currency="THB",
+        self.assertEqual(client.add_adjustment(4, -12.345, " made-up\n<b>note</b>\x07 ", "adj:key-1", currency="THB",
                                                source_type="ignored"),
                          ("created", {"id": 9}, {"id": 4, "net_amount": 87.65}))
         self.assertEqual(sent, [("POST", "/adjustments", {"currency": "THB", "amount": -12.35, "adjusts_revenue_id": 4,
-                                                           "idempotency_key": "key-1", "reason": "made-up bnote/b"})])
+                                                           "idempotency_key": "adj:key-1", "reason": "made-up bnote/b"})])
         self.assertEqual(len(crm_ledger.plain_reason("x" * 2000)), 1000)
-        for bad in ((4, 0, "r", "k"), (0, 5, "r", "k"), (4, 5, " ", "k"), (4, 5, "r", "k" * 201)):
+        for bad in ((4, 0, "r", "adj:k"), (0, 5, "r", "adj:k"), (4, 5, " ", "adj:k"), (4, 5, "r", "adj:" + "k" * 197),
+                    (4, 5, "r", "fastwork-mail-v1:adjust:4:1:to-5.00")):  # crm-api wants adj: keys
             with self.assertRaises(ValueError):
                 client.add_adjustment(*bad)
 
@@ -1340,8 +1342,8 @@ class CodexRoundTwoTest(unittest.TestCase):
         self.assertEqual(plan("1,000.00", ledger), [])                           # the same target again: nothing
         ims.apply_actions(ledger, plan("950.00", ledger), fix_amounts=True)      # a later correction: 1,000 -> 950
         adjust = [(c[2], c[3]) for c in ledger.calls if c[0] == "adjust"]
-        self.assertEqual(adjust, [(-100.0, "fastwork-mail-v1:adjust:26:1:to-1000.00"),
-                                  (-50.0, "fastwork-mail-v1:adjust:26:2:to-950.00")])
+        self.assertEqual(adjust, [(-100.0, "adj:fastwork-mail-v1:26:1:to-1000.00"),
+                                  (-50.0, "adj:fastwork-mail-v1:26:2:to-950.00")])
         self.assertEqual(ims.effective_amount(ledger.rows[0], ledger.rows), 950.0)
         # Top-ups use the same shape and still count as corrections, old key form included.
         self.assertTrue(ims._corrects({"idempotency_key": "fastwork-mail-v1:fix:26:to-1200.00"}, 26))
@@ -1383,8 +1385,8 @@ class CodexRoundThreeTest(unittest.TestCase):
             self.assertEqual(ims.effective_amount(own, ledger.rows), ims.money(target))
             self.assertEqual(plan(target, ledger), [])  # a retry of the same target writes nothing
         keys = [c[1]["idempotency_key"] if c[0] == "add" else c[3] for c in ledger.calls if c[0] in ("add", "adjust")]
-        self.assertEqual(keys, ["fastwork-mail-v1:adjust:26:1:to-1200.00", "fastwork-mail-v1:adjust:26:2:to-1100.00",
-                                "fastwork-mail-v1:adjust:26:3:to-1200.00"])  # increases use the endpoint too
+        self.assertEqual(keys, ["adj:fastwork-mail-v1:26:1:to-1200.00", "adj:fastwork-mail-v1:26:2:to-1100.00",
+                                "adj:fastwork-mail-v1:26:3:to-1200.00"])  # increases use the endpoint too
 
     def test_top_up_rows_follow_their_source_row(self):
         source = ledger_row(30, "k30", 1000.0, "2030-01-10", received=False, source_name="ทำ SEO ตัวอย่าง")
@@ -1466,7 +1468,7 @@ class AdjustmentApiTest(unittest.TestCase):
                                     (409, "adjustment_currency_mismatch", "currency differs"),
                                     (409, "adjustment_below_zero", "below zero"),
                                     (409, "idempotency_key_reused", "key was used before"),
-                                    (503, "ledger_schema_missing", ims.ADJUSTMENT_MISSING),
+                                    (503, "ledger_schema_missing", ims.ADJUSTMENT_UNKNOWN),
                                     (401, "unauthorized", "refused it")):
             ledger = AdjustingLedger(revenue_rows(), status=status, code=code)
             outcome, detail = ims.write_adjustment(ledger, 1, -5.0, "made-up", "k")
@@ -1500,26 +1502,76 @@ class AdjustmentApiTest(unittest.TestCase):
         ledger = AdjustingLedger([own, top])
         actions = ims.plan_actions(orders, ims.match_ledger(orders, ledger.rows), dt.date(2030, 3, 1), ledger.rows)
         fix = next(a for a in actions if a["action"] == "fix_amount")
-        self.assertEqual((fix["row"], fix["diff"], fix["net_target"]), (26, -50.0, 950.0))
+        self.assertEqual((fix["row"], fix["diff"]), (26, -50.0))
         ims.apply_actions(ledger, actions, fix_amounts=True)
         self.assertEqual(fix["outcome"], "written")
         self.assertEqual(ims.effective_amount(own, ledger.rows), 1000.0)
 
-    def test_increase_falls_back_to_a_top_up_only_while_the_endpoint_is_missing(self):
+    def test_increase_uses_the_endpoint_and_never_falls_back(self):
         orders, _u, _d = ims.build_orders([fw_paid("buyer-alpha", "1,200.00", "งานตัวอย่าง", "2030-03-02", "v1")], TODAY)
         own = ledger_row(26, ims.order_key(orders[0]), 1000.0, "2030-03-02")
-        for status, kinds in ((503, ["adjust", "add"]), (409, ["adjust"])):
+        for status in (503, 500, 409):
             ledger = AdjustingLedger([own], status=status)
             actions = ims.plan_actions(orders, ims.match_ledger(orders, ledger.rows), dt.date(2030, 3, 1), ledger.rows)
             ims.apply_actions(ledger, actions, fix_amounts=True)
-            self.assertEqual([c[0] for c in ledger.calls if c[0] != "read"], kinds)
-        self.assertEqual(ledger.calls[-1][0], "adjust")
-        fallback = AdjustingLedger([own], status=503)
-        actions = ims.plan_actions(orders, ims.match_ledger(orders, fallback.rows), dt.date(2030, 3, 1), fallback.rows)
-        ims.apply_actions(fallback, actions, fix_amounts=True)
-        added = [c[1] for c in fallback.calls if c[0] == "add"]
-        self.assertEqual(added[0]["idempotency_key"], "fastwork-mail-v1:fix:26:1:to-1200.00")
+            self.assertEqual([c[0] for c in ledger.calls if c[0] != "read"], ["adjust"])  # one write, nothing else
+            self.assertEqual(actions[0]["outcome"], "refused")
+            if status >= 500:
+                self.assertIn(ims.ADJUSTMENT_UNKNOWN, actions[0]["result"])
+
+
+class CodexRoundFiveTest(unittest.TestCase):
+    def setUp(self):
+        Path(os.environ["INCOME_WATCH_DECISIONS"]).unlink(missing_ok=True)
+
+    def test_keys_start_with_adj_and_stay_short(self):
+        key = ims.correction_key("fastwork", 26, 3, 1200)
+        self.assertEqual(key, "adj:fastwork-mail-v1:26:3:to-1200.00")
+        self.assertLessEqual(len(ims.correction_key("x" * 300, 1, 1, 1)), 200)
+        # Older keys still read as corrections.
+        self.assertTrue(ims._corrects({"idempotency_key": "fastwork-mail-v1:fix:26:1:to-1200.00"}, 26))
+
+    def test_timeout_is_an_unknown_result_and_the_next_attempt_rereads(self):
+        class TimeoutLedger(AdjustingLedger):
+            def add_adjustment(self, *args, **kwargs):
+                self.calls.append(("adjust",) + args)
+                raise TimeoutError()
+
+        args = ims.parse_args(["--today", TODAY.isoformat(), "--apply", "--adjust", "1", "-100", "--reason", "made-up"])
+        report, _text = ims.run(args, gmail=FakeGmail({}), ledger=TimeoutLedger(revenue_rows()))
+        self.assertEqual(report["adjust"]["outcome"], "refused")
+        self.assertIn(ims.ADJUSTMENT_UNKNOWN, report["adjust"]["detail"])
+        first = log_lines()[-1]
+        self.assertTrue(first["key"].startswith("adj:owner-adjust-v1:1:to-800.00:"))
+        self.assertTrue(ims.unknown_before(first["key"]))
+        # The same correction again: the row is read fresh first, the same key is sent once.
+        ledger = AdjustingLedger(revenue_rows())
+        report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
+        self.assertEqual(report["adjust"]["outcome"], "written")
+        self.assertIn("re-read first", report["adjust"]["detail"])
+        self.assertEqual([c[3] for c in ledger.calls if c[0] == "adjust"], [first["key"]])
+        self.assertEqual([c[0] for c in ledger.calls][:2], ["read", "read"])  # the run's read, then the fresh one
+
+    def test_delta_comes_from_the_row_read_right_before_the_post(self):
+        orders, _u, _d = ims.build_orders([fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-03-02", "v1")], TODAY)
+        own = ledger_row(26, ims.order_key(orders[0]), 1100.0, "2030-03-02")
+        ledger = AdjustingLedger([own])
+        actions = ims.plan_actions(orders, ims.match_ledger(orders, ledger.rows), dt.date(2030, 3, 1), ledger.rows)
+        self.assertEqual(actions[0]["diff"], -100.0)
+        # Someone else corrects the row by -30 between the plan and the write: only -70 is sent.
+        ledger.rows.append(dict(ledger_row(90, "adj:by-hand", -30.0, "2030-03-10"), entry_type="adjustment",
+                                adjusts_revenue_id=26))
+        ims.apply_actions(ledger, actions, fix_amounts=True)
+        self.assertEqual([(c[1], c[2], c[3]) for c in ledger.calls if c[0] == "adjust"],
+                         [(26, -70.0, "adj:fastwork-mail-v1:26:2:to-1000.00")])
         self.assertEqual(actions[0]["outcome"], "written")
+        # The row already at the target: nothing is written.
+        again = AdjustingLedger([own, dict(ledger_row(91, "adj:other", -100.0, "2030-03-10"), entry_type="adjustment",
+                                           adjusts_revenue_id=26)])
+        stale = [dict(actions[0], outcome=None, result=None)]
+        ims.apply_actions(again, stale, fix_amounts=True)
+        self.assertEqual([c for c in again.calls if c[0] == "adjust"], [])
+        self.assertEqual(stale[0]["outcome"], "skipped")
 
 
 if __name__ == "__main__":

@@ -26,9 +26,11 @@ a clearly parsed paid order that matches no row (key ``<platform>-mail-v1:<ref>`
 is only reported unless ``--fix-amounts`` is given. A correction, up or down, is a signed entry on
 ``POST /ledger/adjustments`` against the ROOT revenue row (never a top-up or adjustment row); the
 answer's ``adjusted.net_amount`` must equal the target, else the decision is ``failed``. 404/409
-answers are refused with their code; 503 (``ledger_schema_missing``) means the ledger has no
-adjustments yet: a decrease is refused, an increase falls back to the old top-up revenue row (old
-top-up rows still count as corrections). Nothing is ever written as a fake refund.
+answers are refused with their code; 503, 5xx, a timeout or a lost connection are refused as
+"ledger not ready / unknown result" with no second write of any kind. Right before each POST the
+row and its adjustments are read again and the delta is target minus that fresh net (nothing when
+it is already there). Keys start with ``adj:``; old top-up rows still count as corrections.
+Nothing is ever written as a fake refund.
 ``--adjust ROW DELTA --reason TEXT`` (with ``--apply``) writes one owner-confirmed adjustment of
 any row and nothing else.
 
@@ -898,7 +900,6 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
                             "diff": diff, "currency": order.currency, "how": how,
                             "writable": True, "revenue_date": order.revenue_date.isoformat(),
                             "seq": correction_count(root, rows or []) + 1,
-                            "net_target": round(ledger_net(root, rows or []) + diff, 2),
                             "row_key": root.get("idempotency_key")})
     return actions
 
@@ -961,11 +962,13 @@ def correction_count(row: dict[str, Any], rows: list[dict[str, Any]]) -> int:
     return len(_corrections_of(row, rows))
 
 
-def correction_key(platform: str, kind: str, row_id: int, seq: int, target: float) -> str:
-    """The key of the ``seq``-th automatic correction of a row (to ``target``). The sequence keeps a
-    path such as 1,000 -> 1,200 -> 1,100 -> 1,200 from reusing an old key; a retry is caught before any
-    write because the row's amount with its corrections already equals the target (plan_actions)."""
-    return f"{platform}-mail-v1:{kind}:{int(row_id)}:{int(seq)}:to-{float(target):.2f}"
+def correction_key(platform: str, row_id: int, seq: int, target: float) -> str:
+    """The adjustment key of the ``seq``-th automatic correction of a root row to ``target`` (crm-api
+    wants ``adj:`` keys, at most 200 characters). The sequence keeps a path such as 1,000 -> 1,200 ->
+    1,100 -> 1,200 from reusing an old key; a retry is caught before any write because the freshly read
+    row already equals the target. Older keys (``<platform>-mail-v1:fix|adjust:...``) are still read
+    as corrections."""
+    return f"adj:{platform}-mail-v1:{int(row_id)}:{int(seq)}:to-{float(target):.2f}"[:200]
 
 
 def effective_amount(row: dict[str, Any], rows: list[dict[str, Any]]) -> float:
@@ -1177,9 +1180,9 @@ def _evidence(order: Order | None, rows: Iterable[Any]) -> dict[str, list[Any]]:
 
 
 def decision_record(*, order_uid: str, platform: str, action: str, outcome: str, reason: str, ref: str | None,
-                    now: dt.datetime, mode: str, evidence: dict[str, list[Any]], risk: str, extra: str = ""
-                    ) -> dict[str, Any]:
-    return {"decision_id": decision_id(order_uid, action, extra), "time": now.isoformat(timespec="seconds"),
+                    now: dt.datetime, mode: str, evidence: dict[str, list[Any]], risk: str, extra: str = "",
+                    key: str | None = None) -> dict[str, Any]:
+    return {"key": key, "decision_id": decision_id(order_uid, action, extra), "time": now.isoformat(timespec="seconds"),
             "day": now.date().isoformat(), "order": order_uid, "ref": ref, "platform": platform, "action": action,
             "outcome": outcome, "reason": reason, "evidence": evidence, "policy_version": POLICY_VERSION,
             "risk": risk, "mode": mode}
@@ -1213,7 +1216,7 @@ def build_decisions(actions: list[dict[str, Any]], orders: list[Order], matched:
             ref=order.short_ref() if order else None, now=now, mode=mode,
             evidence=_evidence(order, [action.get("row"), *(action.get("rows") or []),
                                        int(hit[0]["id"]) if hit else None]),
-            risk="low" if kind in WRITE_ACTIONS else "needs_owner"))
+            risk="low" if kind in WRITE_ACTIONS else "needs_owner", key=action.get("key")))
     return records
 
 
@@ -1731,7 +1734,7 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
 # ---------------------------------------------------------------------------------------------
 # Writes: ledger, knowledge store, alert
 # ---------------------------------------------------------------------------------------------
-ADJUSTMENT_MISSING = "adjustment not supported by the ledger yet"
+ADJUSTMENT_UNKNOWN = "ledger not ready / unknown result"
 ADJUSTMENT_REFUSALS = {
     "adjusts_revenue_not_found": "the row to adjust is not in the ledger",
     "adjustment_target_invalid": "the row to adjust is not a revenue row",
@@ -1743,25 +1746,27 @@ ADJUSTMENT_REFUSALS = {
 
 def write_adjustment(ledger: Any, row_id: int, amount: float, reason: str, key: str,
                      expected_net: float | None = None, **extra: Any) -> tuple[str, str]:
-    """(outcome, detail) of one adjustment of a root revenue row.
+    """(outcome, detail) of one POST /ledger/adjustments, written once and never retried here.
 
-    written: the ledger took it (created, or existing for the same key and amount) and its
-    ``adjusted.net_amount`` equals ``expected_net`` when given; failed: written but the net differs;
-    refused: 404/409/other 4xx, 503 ledger_schema_missing ("not supported yet"), a ledger error or a
-    ledger client without ``add_adjustment``. Never raises for a ledger answer."""
+    written: the ledger took it and ``adjusted.net_amount`` equals ``expected_net`` when given;
+    failed: written but the net differs; refused: 404/409/other 4xx with its code, and 503, 5xx,
+    a timeout or a lost connection as "ledger not ready / unknown result" (the next run re-reads
+    the row before anything else). Never raises for a ledger answer."""
     from crm_ledger import LedgerError  # noqa: PLC0415
 
     adder = getattr(ledger, "add_adjustment", None)
     if adder is None:
-        return "refused", ADJUSTMENT_MISSING
+        return "refused", "this ledger client cannot write adjustments"
     try:
         outcome, row, adjusted = adder(row_id, amount, reason, key, **extra)
     except LedgerError as exc:
-        if exc.status == 503:
-            return "refused", f"{ADJUSTMENT_MISSING} (HTTP 503 {exc.reason})"
+        if exc.status >= 500:
+            return "refused", f"{ADJUSTMENT_UNKNOWN} (HTTP {exc.status} {exc.reason})"
         if exc.status in (404, 409):
             return "refused", f"{ADJUSTMENT_REFUSALS.get(exc.reason, 'the ledger refused it')} (HTTP {exc.status} {exc.reason})"
         return "refused", f"the ledger refused it (HTTP {exc.status} {exc.reason})"
+    except (TimeoutError, OSError) as exc:
+        return "refused", f"{ADJUSTMENT_UNKNOWN} ({type(exc).__name__})"
     except ValueError as exc:
         return "refused", str(exc)
     detail = f"{outcome} (row {row.get('id')})"
@@ -1773,8 +1778,39 @@ def write_adjustment(ledger: Any, row_id: int, amount: float, reason: str, key: 
     return "written", detail
 
 
+def unknown_before(key: str, path: Path | None = None) -> bool:
+    """True when the decision log has an earlier attempt with this key whose result is unknown."""
+    return any(r.get("key") == key and ADJUSTMENT_UNKNOWN in str(r.get("reason") or "")
+               for r in _read_log(path or decisions_path()))
+
+
+def adjust_to_target(ledger: Any, row_id: int, target_of: Callable[[dict[str, Any], list[dict[str, Any]]], float],
+                     key_of: Callable[[dict[str, Any], list[dict[str, Any]], float], str], reason: str,
+                     **extra: Any) -> tuple[str, str, str | None]:
+    """(outcome, detail, key): re-read the root row and its adjustments right before the POST, take
+    delta = target - current net, skip when it is already there, then write once. A row changed by
+    someone else meanwhile is never corrected twice; an idempotent retry of the same target carries
+    the same key."""
+    try:
+        rows, _totals = ledger.revenue_all()  # no single-row endpoint: the whole ledger, fresh
+    except Exception as exc:  # noqa: BLE001 - not written without a fresh read
+        return "refused", f"row {row_id} could not be re-read before the adjustment ({_ledger_error(exc)}); not written", None
+    root = next((r for r in rows if int(r["id"]) == int(row_id)), None)
+    if root is None:
+        return "refused", f"row {row_id} is not in the ledger any more", None
+    net = ledger_net(root, rows)
+    target = round(target_of(root, rows), 2)
+    delta = round(target - net, 2)
+    if abs(delta) < 0.005:
+        return "skipped", f"row {row_id} is already {net:.2f} (nothing to write)", None
+    key = key_of(root, rows, target)
+    note = "; an earlier attempt had an unknown result, the row was re-read first" if unknown_before(key) else ""
+    outcome, detail = write_adjustment(ledger, row_id, delta, reason, key, expected_net=target, **extra)
+    return outcome, f"{detail} (delta {delta:+.2f} from {net:.2f}){note}", key
+
+
 def apply_actions(ledger: Any, actions: list[dict[str, Any]], *, fix_amounts: bool) -> list[str]:
-    """Write the safe actions. Each written, refused or failed action gets ``outcome`` and ``result``."""
+    """Write the safe actions. Each written, refused, failed or skipped action gets ``outcome`` and ``result``."""
     done: list[str] = []
     for a in actions:
         if a.get("exception"):
@@ -1790,26 +1826,19 @@ def apply_actions(ledger: Any, actions: list[dict[str, Any]], *, fix_amounts: bo
         elif a["action"] == "fix_amount" and not fix_amounts:
             a["outcome"], a["result"] = "skipped", "needs --fix-amounts"
         elif a["action"] == "fix_amount" and fix_amounts:
-            # Both directions go to the adjustment endpoint, on the root revenue row.
-            outcome, detail = write_adjustment(
-                ledger, a["row"], a["diff"],
-                f"The {a['platform']} mails say {a['mail']}, the row {a['ledger']}; booked by income_mail_sync",
-                correction_key(a["platform"], "adjust", a["row"], a.get("seq", 1), a["mail"]),
-                expected_net=a.get("net_target"), currency=a["currency"], revenue_date=a["revenue_date"],
+            mail, platform = a["mail"], a["platform"]
+            # Up or down, one adjustment on the root revenue row; the net target leaves out old
+            # top-up revenue rows, which still count towards the mail amount.
+            outcome, detail, key = adjust_to_target(
+                ledger, a["row"],
+                lambda root, rows, mail=mail: mail - (effective_amount(root, rows) - ledger_net(root, rows)),
+                lambda root, rows, _target, mail=mail, platform=platform: correction_key(
+                    platform, int(root["id"]), correction_count(root, rows) + 1, mail),
+                f"The {platform} mails say {mail}, the row {a['ledger']}; booked by income_mail_sync",
+                currency=a["currency"], revenue_date=a["revenue_date"],
                 description=f"Correction of revenue row {a['row']} from the platform mails")
-            if outcome == "refused" and ADJUSTMENT_MISSING in detail and a["diff"] > 0:
-                # Until the ledger has adjustments, an increase still goes in as a top-up revenue row.
-                outcome, row = ledger.add_revenue({
-                    "source_type": "other", "source_name": "Amount correction from the platform mails",
-                    "amount": a["diff"], "currency": a["currency"], "revenue_date": a["revenue_date"],
-                    "description": f"Correction of revenue row {a['row']}: the mail says {a['mail']}, the row {a['ledger']}",
-                    "notes": f"Adjusts revenue row {a['row']} (key {a['row_key']}); booked by income_mail_sync",
-                    "received": True,
-                    "idempotency_key": correction_key(a["platform"], "fix", a["row"], a.get("seq", 1), a["mail"]),
-                })
-                outcome, detail = "written", f"top-up {outcome} (row {row.get('id')}); {ADJUSTMENT_MISSING}"
-            a["outcome"], a["result"] = outcome, detail
-            done.append(f"{'increase' if a['diff'] > 0 else 'decrease'} for row {a['row']}: {outcome} - {detail}")
+            a["outcome"], a["result"], a["key"] = outcome, detail, key
+            done.append(f"amount fix for row {a['row']}: {outcome} - {detail}")
     return done
 
 
@@ -1941,7 +1970,7 @@ def run_adjust(args: argparse.Namespace, today: dt.date, now: dt.datetime, ledge
     row = root_row(asked, {int(r["id"]): r for r in rows or []}) if asked else None
     if row is not None:
         row_id = int(row["id"])
-    key = f"owner-adjust-v1:{row_id}:{delta:+.2f}:{_digest(args.reason.strip(), 8)}"
+    key = None
     if rows is None:
         outcome, detail = "refused", f"the ledger cannot be read ({report['ledger_error']})"
     elif row is None:
@@ -1949,9 +1978,13 @@ def run_adjust(args: argparse.Namespace, today: dt.date, now: dt.datetime, ledge
     elif (row.get("entry_type") or "revenue") != "revenue":
         outcome, detail = "refused", "the row is not a revenue row"
     else:
-        outcome, detail = write_adjustment(
-            ledger, row_id, delta, args.reason, key, expected_net=round(ledger_net(row, rows) + delta, 2),
-            currency=(row.get("currency") or "THB").upper(), revenue_date=str(row.get("revenue_date"))[:10],
+        target = round(ledger_net(row, rows) + delta, 2)  # the owner's delta, from the net read now
+        reason_digest = _digest(args.reason.strip(), 8)
+        outcome, detail, key = adjust_to_target(
+            ledger, row_id, lambda _root, _rows: target,
+            lambda _root, _rows, goal: f"adj:owner-adjust-v1:{row_id}:to-{goal:.2f}:{reason_digest}",
+            args.reason, currency=(row.get("currency") or "THB").upper(),
+            revenue_date=str(row.get("revenue_date"))[:10],
             description=f"Owner-confirmed correction of revenue row {row_id}")
         if asked is not row:
             detail += f" (asked for row {int(asked['id'])}, corrected its root row {row_id})"
@@ -1959,7 +1992,7 @@ def run_adjust(args: argparse.Namespace, today: dt.date, now: dt.datetime, ledge
         order_uid=f"ledger-row:{row_id}", platform=(row_platform(row) if row else None) or "ledger", action="adjust",
         outcome=outcome, reason=f"adjust: owner-confirmed correction {delta:+.2f} (--adjust); {detail}",
         ref=f"row {row_id}", now=now, mode="apply", evidence={"mails": [], "rows": [row_id]}, risk="needs_owner",
-        extra=key)
+        extra=key or "", key=key)
     report["adjust"] = {"row": row_id, "delta": delta, "outcome": outcome, "detail": detail}
     report["decisions"] = log_decisions([record])
     return report, f"adjust row {row_id} by {delta:+,.2f}: {outcome} - {detail}\n"
