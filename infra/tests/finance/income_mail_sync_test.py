@@ -627,6 +627,23 @@ class ReviewRoundSixTest(unittest.TestCase):
         self.assertEqual([a["action"] for a in actions], ["needs_owner"])
 
 
+class ReviewRoundSevenTest(unittest.TestCase):
+    def test_renamed_upwork_key_blocks_add_and_book(self):
+        events = [
+            parse("upwork", 'The milestone "Step one" of contract "Example Funnel Audit" has been approved',
+                  "Amount $90.00 on contract #12345678", "2030-01-20", "u3"),
+        ]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        order = orders[0]
+        own = ims.order_key(order)
+        tail = own.rsplit("-", 1)[-1]
+        old = ledger_row(7, f"upwork-mail-v1:title-example-funnel-audit-{tail}", 90.0, "2025-01-01", currency="USD")
+        self.assertTrue(ims.same_order_key(order, old["idempotency_key"]))
+        self.assertIn(7, ims.add_blockers(order, [old]))
+        other = ledger_row(8, "upwork-mail-v1:title-example-funnel-audit-zzzzzz", 90.0, "2025-01-01", currency="USD")
+        self.assertFalse(ims.same_order_key(order, other["idempotency_key"]))
+
+
 class WindowLedger:
     """A fake ledger that honours since/until like the API (made-up rows only)."""
 

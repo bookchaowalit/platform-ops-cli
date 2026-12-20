@@ -747,6 +747,19 @@ def own_row(order: Order, row: dict[str, Any]) -> bool:
     return bool(OWN_KEY.match(key)) and key == order_key(order)
 
 
+def same_order_key(order: Order, key: str) -> bool:
+    """True when ``key`` is this tool's own key for this order under any naming: its exact key, or
+    one for the same platform ending in the same stable order digest (an Upwork order first keyed by
+    its title and later by its contract number keeps the milestone digest)."""
+    if not OWN_KEY.match(key) or not key.startswith(f"{order.platform}-mail-v1:"):
+        return False
+    own = order_key(order)
+    if key == own:
+        return True
+    tail = own.rsplit("-", 1)[-1]
+    return len(tail) >= 6 and key.rsplit("-", 1)[-1] == tail
+
+
 def add_blockers(order: Order, rows: list[dict[str, Any]], buyers: set[str] | None = None) -> list[int]:
     """Ledger rows that might already hold this order; an add is written only when there is none.
 
@@ -763,6 +776,9 @@ def add_blockers(order: Order, rows: list[dict[str, Any]], buyers: set[str] | No
     blockers = []
     for row in rows:
         if (row.get("entry_type") or "revenue") != "revenue":
+            continue
+        if same_order_key(order, str(row.get("idempotency_key") or "")):
+            blockers.append(int(row["id"]))  # (d) this tool already booked it, maybe under an older name
             continue
         handles = row_handles(row)
         named = handles & buyers
@@ -1151,8 +1167,8 @@ def book_order(ledger: Any, orders: list[Order], actions: list[dict[str, Any]], 
         return f"book {order_id}: refused, not a reported check_add order"
     key = order_key(order)
     rows, _totals = ledger.revenue_all()
-    if any(str(r.get("idempotency_key")) == key for r in rows):
-        return f"book {order_id}: refused, {key} already exists"
+    if any(same_order_key(order, str(r.get("idempotency_key") or "")) for r in rows):
+        return f"book {order_id}: refused, this order is already booked ({key} or an older key for it)"
     outcome, row = ledger.add_revenue(add_fields(order))
     return f"book {key}: {outcome} (row {row.get('id')})"
 
