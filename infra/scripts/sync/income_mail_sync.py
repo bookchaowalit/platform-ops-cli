@@ -76,7 +76,9 @@ FAR_DAYS = 31             # second fuzzy pass: one billing cycle (monthly rows b
 DIFF_MIN = 1.0            # an amount difference below this is rounding
 RATE_RETRIES = 5          # Gmail rate-limit retries per message
 
-AMOUNT = r"(?P<amount>\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)"
+# 9,823.00 · 1234.50 · 12,50 (decimal comma) · 1.234,56; money() decides which mark is the decimal one.
+AMOUNT_RE = r"\d{1,3}(?:[,.]\d{3})+(?:[.,]\d{1,2})?(?!\d)|\d+(?:[.,]\d{1,2})?(?!\d)"
+AMOUNT = r"(?P<amount>" + AMOUNT_RE + ")"
 
 # ---------------------------------------------------------------------------------------------
 # Source rules: one row per platform. A rule matches the subject, then reads named groups
@@ -215,10 +217,15 @@ class Event:
 
 
 def money(value: str | None) -> float | None:
+    """A number from mail text: the last ',' or '.' followed by 1-2 digits is the decimal mark."""
     if not value:
         return None
+    text = value.strip()
+    decimal = re.search(r"[.,](\d{1,2})$", text)
+    whole = text[: decimal.start()] if decimal else text
+    whole = re.sub(r"[.,]", "", whole)
     try:
-        return round(float(value.replace(",", "")), 2)
+        return round(float(whole + ("." + decimal.group(1) if decimal else "")), 2)
     except ValueError:
         return None
 
@@ -281,7 +288,7 @@ def parse_mail(mail: Mail, source: dict[str, Any]) -> Event | str | None:
                       milestone=found.get("milestone"), net=bool(rule.get("net")), mail_id=mail.id)
         if rule.get("milestones"):
             event.milestones = {name.strip(): money(value) or 0.0 for name, value in re.findall(
-                r'"([^"\n]+)"\s*-\s*\$(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)', mail.text)}
+                r'"([^"\n]+)"\s*-\s*\$\s*(' + AMOUNT_RE + ")", mail.text)}
         if event.stage == "approved" and event.amount is None and event.milestone:
             dollars = re.search(r"\$\s*" + AMOUNT, event.milestone)  # "Phase 1 ($150 / 2 days)"
             event.amount = money(dollars.group("amount")) if dollars else None
@@ -305,6 +312,7 @@ class Order:
     stages: dict[str, dt.date] = field(default_factory=dict)
     events: list[Event] = field(default_factory=list)
     payout_id: str | None = None
+    ambiguous: bool = False
 
     def add(self, event: Event) -> None:
         self.events.append(event)
@@ -344,12 +352,25 @@ class Order:
 
     def short_ref(self) -> str:
         if self.ref:
-            return self.ref[-8:]
+            return self.ref[-12:]
         return "#" + hashlib.sha256(self.id.encode()).hexdigest()[:6]
 
 
 def slug(value: str | None) -> str:
-    return re.sub(r"[^a-z0-9]+", "", (value or "").lower()) or "unknown"
+    """A key-safe buyer handle. ASCII handles stay readable (and match the hand-made ledger keys);
+    a handle with other letters (Thai) keeps its ASCII part plus a hash of the whole name, so two
+    different buyers never share a slug."""
+    name = re.sub(r"\s+", " ", (value or "").strip()).lower()
+    base = re.sub(r"[^a-z0-9]+", "", name)
+    if not name:
+        return "unknown"
+    if re.fullmatch(r"[\x20-\x7e]+", name) and base:
+        return base
+    return (base + "-" if base else "") + _digest(name, 8)
+
+
+def _digest(value: str, size: int = 8) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:size]
 
 
 def _norm(value: str | None) -> str:
@@ -379,7 +400,9 @@ def _build_paid_then_approved(events: list[Event], today: dt.date) -> tuple[list
         if event.stage == "payout":
             continue
         if event.stage in ("paid", "sale") and not event.ref:
-            order = Order(event.platform, f"{slug(event.buyer)}-{event.date.isoformat()}", event.currency)
+            # The payment mail is the order's identity: two payments of one buyer on one day stay two.
+            order = Order(event.platform, f"{slug(event.buyer)}-{event.date.isoformat()}-{_digest(event.mail_id, 6)}",
+                          event.currency)
             order.add(event)
             loose.append(order)
             continue
@@ -393,17 +416,16 @@ def _build_paid_then_approved(events: list[Event], today: dt.date) -> tuple[list
         if order is None:
             order = by_ref[key] = Order(event.platform, key, event.currency)
         order.add(event)
-    # An approval belongs to the oldest earlier payment of the same buyer that has no approval yet.
+    # An approval takes the earlier open payment of the same buyer that fits it (see _pick_payment).
     for order in sorted(by_ref.values(), key=lambda o: o.stages.get("approved", dt.date.max)):
         if "approved" not in order.stages or "paid" in order.stages:
             continue
-        for paid in loose:
-            if (paid.platform == order.platform and "paid" in paid.stages and paid.ref is None
-                    and slug(paid.buyer) == slug(order.buyer) and paid.stages["paid"] <= order.stages["approved"]):
-                for event in paid.events:
-                    order.add(event)
-                loose.remove(paid)
-                break
+        paid = _pick_payment(order, loose)
+        if paid is None:
+            continue
+        for event in paid.events:
+            order.add(event)
+        loose.remove(paid)
     # A payment still alone takes its code from that buyer's latest unused order mail of the last 30 days.
     for paid in loose:
         if "paid" not in paid.stages:
@@ -419,6 +441,35 @@ def _build_paid_then_approved(events: list[Event], today: dt.date) -> tuple[list
     kept = [o for o in orders if o.has_money or o.stage == "statement"
             or (today - o.last_date).days <= INQUIRY_DAYS]
     return kept, len(orders) - len(kept)
+
+
+FEE_RATIO = (0.75, 1.05)  # net/gross seen on Fastwork (fees, coupons); outside it a payment is another order
+
+
+def _pick_payment(order: Order, loose: list[Order]) -> Order | None:
+    """The open payment an approval settles, or None when none fits or the choice is ambiguous.
+
+    Candidates: same buyer, paid on or before the approval (and on or after the order mail with
+    the same code, when there is one), net/gross within FEE_RATIO. Several candidates with the
+    same gross are interchangeable for the ledger, so the oldest is taken; different amounts
+    that all fit are ambiguous and stay apart (reported as such).
+    """
+    approved = order.stages["approved"]
+    ordered = order.stages.get("ordered")
+    candidates = [p for p in loose if p.platform == order.platform and "paid" in p.stages and p.ref is None
+                  and slug(p.buyer) == slug(order.buyer) and p.stages["paid"] <= approved
+                  and (ordered is None or p.stages["paid"] >= ordered)]
+    if order.net is not None:
+        candidates = [p for p in candidates if p.gross
+                      and FEE_RATIO[0] <= order.net / p.gross <= FEE_RATIO[1]]
+    if not candidates:
+        return None
+    if len({p.gross for p in candidates}) > 1:
+        order.ambiguous = True
+        for p in candidates:
+            p.ambiguous = True
+        return None
+    return min(candidates, key=lambda p: p.stages["paid"])
 
 
 def _build_upwork(events: list[Event], today: dt.date) -> tuple[list[Order], int]:
@@ -443,12 +494,15 @@ def _build_upwork(events: list[Event], today: dt.date) -> tuple[list[Order], int
         for number, approval in enumerate(approvals, start=1):
             if approval.amount is None and approval.milestone:
                 approval.amount = offered.get(approval.milestone.strip())
-            order = Order("upwork", f"{key}-m{number}", approval.currency)
+            # The milestone's own name keys it, so a window that starts after an older milestone
+            # cannot renumber it (no name: the approval mail itself, which never changes).
+            stable = _digest(_norm(approval.milestone) if approval.milestone else "mail:" + approval.mail_id, 6)
+            order = Order("upwork", f"{key}-{stable}", approval.currency)
             for event in (setup if number == 1 else []):
                 if event.stage != "ended":
                     order.add(event)
             order.add(approval)
-            order.ref = f"{key}-m{number}" if not key.startswith("title-") else None
+            order.ref = f"{key}-{stable}" if not key.startswith("title-") else None
             orders.append(order)
         if not approvals:
             order = Order("upwork", key, setup[0].currency if setup else "USD")
@@ -509,10 +563,12 @@ def order_key(order: Order) -> str:
     """The ledger idempotency key of a row this script creates.
 
     A Fastwork paid mail carries no order code (the code arrives later with the approval), so a
-    paid order is keyed by buyer and payment date, which never changes for that mail.
+    paid order is keyed by buyer, payment date and a hash of that payment mail's id: it never
+    changes, and two payments of one buyer on one day get two keys.
     """
     if "paid" in order.stages and order.platform == "fastwork":
-        return f"fastwork-mail-v1:{slug(order.buyer)}-{order.stages['paid'].isoformat()}"
+        paid_mail = next(e.mail_id for e in order.events if e.stage == "paid")
+        return f"fastwork-mail-v1:{slug(order.buyer)}-{order.stages['paid'].isoformat()}-{_digest(paid_mail, 6)}"
     return f"{order.platform}-mail-v1:{order.ref or order.id}"
 
 
@@ -594,7 +650,9 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
             continue
         row, how = hit
         if order.stage in ("approved", "payout") and not row.get("received"):
-            actions.append({"action": "mark_received", "order": order.id, "platform": order.platform,
+            # Only a sure match is written; a match on date and amount alone is shown for review.
+            kind = "mark_received" if confident_match(order, row, how) else "check_received"
+            actions.append({"action": kind, "order": order.id, "platform": order.platform,
                             "row": int(row["id"]), "how": how})
         if order.gross is not None and abs(float(row.get("amount") or 0) - order.gross) >= DIFF_MIN:
             diff = round(order.gross - float(row.get("amount") or 0), 2)
@@ -607,6 +665,21 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
 
 
 SOURCE_LABEL = {s["platform"]: s["label"] for s in SOURCES}
+
+
+def confident_match(order: Order, row: dict[str, Any], how: str) -> bool:
+    """An exact key, or: the row names this platform and this buyer or contract, and the amount fits."""
+    if how == "key":
+        return True
+    if row_platform(row) != order.platform:
+        return False
+    text = re.sub(r"[^a-z0-9]+", "", " ".join(str(row.get(k) or "") for k in
+                                               ("idempotency_key", "source_name", "description")).lower())
+    names = {slug(order.buyer).split("-")[0]} | ({order.ref.split("-")[0].lower()} if order.ref else set())
+    if not any(len(name) >= 3 and name in text for name in names if name != "unknown"):
+        return False
+    amount = order.gross if order.gross is not None else order.net
+    return amount is not None and abs(float(row.get("amount") or 0) - amount) <= AMOUNT_TOLERANCE * max(amount, 1.0)
 
 
 def stuck_list(orders: list[Order], matched: dict[str, Any], today: dt.date) -> list[dict[str, Any]]:
@@ -659,6 +732,7 @@ class Gmail:
             except urllib.error.HTTPError as exc:  # Gmail answers 403/429 when the per-user rate is exceeded
                 if exc.code not in (403, 429) or attempt == RATE_RETRIES:
                     raise
+                exc.close()
                 self.sleep(2 ** (attempt + 1))
         raise AssertionError("unreachable")
 
@@ -676,7 +750,15 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int
         ids = gmail.search(query, limit)
         counts[source["platform"]] = len(ids)
         for message_id in ids:
-            mail = mail_from_api(gmail.message(message_id), source["platform"])
+            try:
+                message = gmail.message(message_id)
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                exc.close()
+                counts["skipped_gone"] = counts.get("skipped_gone", 0) + 1  # deleted after the search
+                continue
+            mail = mail_from_api(message, source["platform"])
             parsed = parse_mail(mail, source)
             if isinstance(parsed, Event):
                 events.append(parsed)
@@ -724,6 +806,7 @@ def build_report(orders: list[Order], matched: dict[str, Any], actions: list[dic
             "ledger_match": matched[o.id][1] if o.id in matched else None,
             "stuck": stuck_ids.get(o.id, {}).get("reason"),
             "before_window": bool(o.revenue_date and o.revenue_date < since),
+            "ambiguous": o.ambiguous,
         } for o in sorted(shown, key=lambda o: (o.platform, o.revenue_date or o.last_date))],
         "actions": actions, "stuck": stuck, "parser_gaps": gaps,
         "unmatched_payouts": [{"platform": e.platform, "date": e.date.isoformat(), "amount": e.amount,
@@ -775,6 +858,7 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
         lines.append("- ไม่มี")
     lines += ["", "## สมุดรายได้: ที่ต้องทำ"]
     names = {"add": "เพิ่มแถวใหม่", "mark_received": "ทำเครื่องหมายว่าได้รับเงินแล้ว",
+             "check_received": "ตรวจก่อน: แถวที่จับคู่แบบใกล้เคียงยังไม่ได้ทำเครื่องหมายว่าได้รับเงิน",
              "fix_amount": "ยอดไม่ตรงกับอีเมล", "needs_owner": "ต้องให้เจ้าของดู"}
     if not report["actions"]:
         lines.append("- ไม่มี (ตรงกับอีเมลทั้งหมด)")
@@ -785,8 +869,8 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
             f = a["fields"]
             lines.append(f"- {names['add']}: {ref} {fmt(f['amount'], f['currency'])} วันที่ {f['revenue_date']}"
                          + ("" if public else f" (key {f['idempotency_key']})"))
-        elif a["action"] == "mark_received":
-            lines.append(f"- {names['mark_received']}: {ref} (แถว {a['row']})")
+        elif a["action"] in ("mark_received", "check_received"):
+            lines.append(f"- {names[a['action']]}: {ref} (แถว {a['row']})")
         elif a["action"] == "fix_amount":
             how = ("แก้ได้ด้วย --apply --fix-amounts (เพิ่มแถวส่วนต่าง)" if a["writable"]
                    else "ลดยอดไม่ได้ทาง API: crm-api ยังไม่มีประเภทแถวปรับยอด")
@@ -794,6 +878,12 @@ def render_text(report: dict[str, Any], *, public: bool = False, applied: list[s
                          f"อีเมล {fmt(a['mail'], a['currency'])} (ต่าง {a['diff']:+,.2f}) · {how}")
         else:
             lines.append(f"- {names['needs_owner']}: {ref} — ไม่มีแถวในสมุดและอีเมลไม่บอกยอดก่อนหัก")
+    ambiguous = [o for o in report["orders"] if o["ambiguous"]]
+    if ambiguous:
+        lines += ["", "## จับคู่การจ่ายเงินกับการอนุมัติไม่ได้แน่ชัด (ต้องให้เจ้าของดู)"]
+        for o in ambiguous:
+            lines.append(f"- {SOURCE_LABEL[o['platform']]} {o['ref']} {o['work_type']} {STAGE_TH.get(o['stage'], o['stage'])} "
+                         f"{fmt(o['gross'] if o['gross'] is not None else o['net'], o['currency'])}")
     if report["unmatched_payouts"]:
         lines += ["", "## เงินโอนเข้าบัญชีที่จับคู่ออเดอร์ไม่ได้"]
         for p in report["unmatched_payouts"]:

@@ -164,12 +164,17 @@ class OrdersTest(unittest.TestCase):
         orders, unmatched, dropped = ims.build_orders(events, TODAY)
         self.assertEqual(dropped, 1)  # the contract that ended unpaid
         self.assertEqual(unmatched, [])
-        by_id = {o.id: o for o in orders}
-        self.assertEqual(sorted(by_id), ["12345678-m1", "12345678-m2"])
-        self.assertEqual(by_id["12345678-m1"].gross, 80.0)  # the price came from the offer
-        self.assertIsNone(by_id["12345678-m2"].gross)
-        self.assertEqual(by_id["12345678-m1"].stage, "payout")
-        self.assertEqual(by_id["12345678-m2"].stage, "payout")  # one payout settles one unpriced milestone
+        by_name = {o.events[-1].milestone if o.events[-1].stage == "approved" else
+                   next(e.milestone for e in o.events if e.stage == "approved"): o for o in orders}
+        self.assertEqual(sorted(by_name), ["Step one", "Step two"])
+        self.assertTrue(all(o.id.startswith("12345678-") for o in orders))
+        self.assertEqual(by_name["Step one"].gross, 80.0)  # the price came from the offer
+        self.assertIsNone(by_name["Step two"].gross)
+        self.assertEqual(by_name["Step one"].stage, "payout")
+        self.assertEqual(by_name["Step two"].stage, "payout")  # one payout settles one unpriced milestone
+        # A window that no longer holds the first milestone keeps the second one's id (no renumbering).
+        later, _u, _d = ims.build_orders([e for e in events if e.mail_id in ("u4", "u6")], TODAY)
+        self.assertEqual([o.id for o in later], [by_name["Step two"].id])
 
 
 def ledger_row(row_id, key, amount, day, currency="THB", received=True, **extra):
@@ -202,20 +207,21 @@ class LedgerTest(unittest.TestCase):
         matched = ims.match_ledger(self.orders, rows)
         actions = ims.plan_actions(self.orders, matched, dt.date(2030, 1, 1))
         kinds = sorted((a["action"], a.get("row")) for a in actions)
-        self.assertIn(("mark_received", 2), kinds)
+        self.assertIn(("check_received", 2), kinds)  # a date/amount-only match is never written
+        self.assertNotIn("mark_received", [k for k, _ in kinds])
         fixes = {a["row"]: a for a in actions if a["action"] == "fix_amount"}
         self.assertEqual((fixes[2]["diff"], fixes[2]["writable"]), (-20.0, False))
         self.assertEqual((fixes[5]["diff"], fixes[5]["writable"]), (20.0, True))
         adds = [a["fields"] for a in actions if a["action"] == "add"]
-        self.assertEqual([a["idempotency_key"] for a in adds], ["fastwork-mail-v1:buyerdelta-2030-03-28"])
+        self.assertEqual([a["idempotency_key"] for a in adds],
+                         [f"fastwork-mail-v1:buyerdelta-2030-03-28-{ims._digest('p4', 6)}"])
         self.assertEqual((adds[0]["amount"], adds[0]["received"], adds[0]["source_type"]), (300.0, False, "subscription"))
         self.assertNotIn("{", adds[0]["notes"])  # the API rejects JSON-looking notes
 
         ledger = FakeLedger()
         done = ims.apply_actions(ledger, actions, fix_amounts=False)
-        self.assertEqual([c[0] for c in ledger.calls], ["add", "update"])
-        self.assertEqual(ledger.calls[1], ("update", 2, {"received": True}))
-        self.assertEqual(len(done), 2)
+        self.assertEqual([c[0] for c in ledger.calls], ["add"])
+        self.assertEqual(len(done), 1)
 
         ledger = FakeLedger()
         done = ims.apply_actions(ledger, actions, fix_amounts=True)
@@ -223,6 +229,16 @@ class LedgerTest(unittest.TestCase):
         self.assertEqual(top_up[0][1]["amount"], 20.0)
         self.assertTrue(any("blocked row 2" in line for line in done))  # never a fake refund
         self.assertFalse(any(c[1].get("amount", 0) < 0 for c in ledger.calls if c[0] == "add"))
+
+    def test_received_only_on_a_sure_match(self):
+        rows = [ledger_row(1, "fastwork-v1:buyeralpha:2030-01-05", 1000.0, "2030-01-05"),
+                ledger_row(2, "manual-2030-02", 990.0, "2030-02-03", received=False,
+                           description="Fastwork buyer buyer-alpha - SEO"),
+                ledger_row(3, "manual-gamma", 500.0, "2030-02-10", received=False, description="Fastwork job")]
+        matched = ims.match_ledger(self.orders, rows)
+        actions = {a.get("row"): a["action"] for a in ims.plan_actions(self.orders, matched, dt.date(2030, 1, 1))
+                   if a["action"] in ("mark_received", "check_received")}
+        self.assertEqual(actions, {2: "mark_received", 3: "check_received"})  # row 3 names no buyer
 
     def test_needs_owner_when_gross_is_unknown(self):
         events = [fw_approved("TESTDD44", "buyer-eps", "640.00", "2030-03-10", "a9")]
@@ -234,6 +250,60 @@ class LedgerTest(unittest.TestCase):
         stuck = ims.stuck_list(self.orders, {}, dt.date(2030, 4, 30))
         reasons = {(s["reason"]) for s in stuck}
         self.assertEqual(reasons, {"approved_no_payout", "paid_not_approved"})
+
+
+class ReviewFixesTest(unittest.TestCase):
+    def test_amount_formats(self):
+        self.assertEqual([ims.money(v) for v in ("9,823.00", "1234.50", "12,50", "1.234,56", "1,234", "150")],
+                         [9823.0, 1234.5, 12.5, 1234.56, 1234.0, 150.0])
+        offer = parse("upwork", "You got a job offer, Test!", 'Contract title\nExample Build\n'
+                      '"Big step" - $1234.50 - Due Mar 9\n"Small step" - $1,000.25 - Due')
+        self.assertEqual(offer.milestones, {"Big step": 1234.5, "Small step": 1000.25})
+        priced = parse("upwork", 'The milestone "Phase ($1234.50)" of contract "Example Build" has been approved', "")
+        self.assertEqual(priced.amount, 1234.5)
+        sale = parse("etsy", "You made a sale on Etsy", "Order number: #9990002\nOrder total: EUR 12,50")
+        self.assertEqual((sale.amount, sale.currency), (12.5, "EUR"))
+
+    def test_buyer_slugs_and_keys_never_collide(self):
+        self.assertEqual(ims.slug("Buyer Alpha"), "buyeralpha")
+        thai_a, thai_b = ims.slug("ผู้ซื้อหนึ่ง"), ims.slug("ผู้ซื้อสอง")
+        self.assertNotEqual(thai_a, thai_b)
+        self.assertNotIn("unknown", thai_a + thai_b)
+        events = [fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-20", "x1"),
+                  fw_paid("buyer-alpha", "100.00", "งานตัวอย่าง", "2030-03-20", "x2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        self.assertEqual(len({o.id for o in orders}), 2)
+        self.assertEqual(len({ims.order_key(o) for o in orders}), 2)
+
+    def test_out_of_order_approvals_pair_by_amount(self):
+        events = [fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-03-01", "q1"),
+                  fw_paid("buyer-alpha", "5,000.00", "งานตัวอย่าง", "2030-03-03", "q2"),
+                  fw_approved("TESTQQ22", "buyer-alpha", "4,500.00", "2030-03-10", "q3"),  # the second job first
+                  fw_approved("TESTQQ11", "buyer-alpha", "900.00", "2030-03-20", "q4")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        by_ref = {o.ref: o for o in orders}
+        self.assertEqual(by_ref["TESTQQ22"].gross, 5000.0)
+        self.assertEqual(by_ref["TESTQQ11"].gross, 1000.0)
+
+    def test_ambiguous_pairing_stays_apart(self):
+        events = [fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-03-01", "r1"),
+                  fw_paid("buyer-alpha", "1,050.00", "งานตัวอย่าง", "2030-03-02", "r2"),
+                  fw_approved("TESTRR11", "buyer-alpha", "950.00", "2030-03-10", "r3")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        approval = next(o for o in orders if o.ref == "TESTRR11")
+        self.assertIsNone(approval.gross)
+        self.assertTrue(approval.ambiguous)
+        report = ims.build_report(orders, {}, [], [], [], [], {}, dt.date(2030, 3, 1), TODAY, None, 0)
+        self.assertIn("ต้องให้เจ้าของดู", ims.render_text(report))
+
+    def test_deleted_mail_is_skipped(self):
+        gmail = FakeGmail({"fastwork": [
+            ('ผู้ว่าจ้าง "buyer-alpha" ได้ชำระเงินแล้ว', "งาน: x\nยอดชำระ: 100.00 บาท", "2030-03-20"),
+            ('ผู้ว่าจ้าง "buyer-beta" ได้ชำระเงินแล้ว', "งาน: x\nยอดชำระ: 200.00 บาท", "2030-03-21")]})
+        gmail.gone = {"fastwork:0"}
+        events, _gaps, counts = ims.read_events(gmail, dt.date(2030, 3, 1), None, 100)
+        self.assertEqual([e.buyer for e in events], ["buyer-beta"])
+        self.assertEqual(counts["skipped_gone"], 1)
 
 
 class FakeLedger:
@@ -266,7 +336,11 @@ class FakeGmail:
         platform = next(s["platform"] for s in ims.SOURCES if query.startswith(s["query"]))
         return [f"{platform}:{i}" for i in range(len(self.mails.get(platform, [])))]
 
+    gone: set = set()
+
     def message(self, message_id):
+        if message_id in self.gone:
+            raise urllib.error.HTTPError(message_id, 404, "gone", None, io.BytesIO(b""))
         platform, index = message_id.split(":")
         subject, text, day = self.mails[platform][int(index)]
         stamp = int(dt.datetime.fromisoformat(day + "T12:00:00+07:00").timestamp() * 1000)
