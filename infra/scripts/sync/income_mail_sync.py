@@ -893,23 +893,43 @@ def plan_actions(orders: list[Order], matched: dict[str, tuple[dict[str, Any], s
                             "row": int(row["id"]), "ledger": booked, "mail": order.gross,
                             "diff": diff, "currency": order.currency, "how": how,
                             "writable": True, "revenue_date": order.revenue_date.isoformat(),
+                            "seq": correction_count(row, rows or []) + 1,
                             "row_key": row.get("idempotency_key")})
     return actions
 
 
+TOPUP_KEY = re.compile(r"^[a-z]+-mail-v1:fix:(\d+)(?::\d+)?(?::to-[0-9.]+)?$")
+
+
+def source_row_id(row: dict[str, Any]) -> int | None:
+    """The revenue row a correction belongs to: ``adjusts_revenue_id`` of an adjustment (or refund),
+    or the row named in this tool's top-up key; None for a row that corrects nothing."""
+    if (row.get("entry_type") or "revenue") != "revenue":
+        try:
+            return int(row.get("adjusts_revenue_id") or 0) or None
+        except (TypeError, ValueError):
+            return None
+    found = TOPUP_KEY.match(str(row.get("idempotency_key") or ""))
+    return int(found.group(1)) if found else None
+
+
 def _corrects(other: dict[str, Any], row_id: int) -> bool:
-    """True when ``other`` is a correction of row ``row_id``: an adjustment entry naming it, or
-    this tool's top-up revenue row for it (key ``<platform>-mail-v1:fix:<row>``)."""
-    if (other.get("entry_type") or "revenue") == "adjustment":
-        return str(other.get("adjusts_revenue_id") or "") == str(row_id)
-    return bool(re.fullmatch(rf"[a-z]+-mail-v1:fix:{row_id}(?::to-[0-9.]+)?", str(other.get("idempotency_key") or "")))
+    """True when ``other`` is an adjustment or a top-up of row ``row_id`` (refunds are not corrections)."""
+    if (other.get("entry_type") or "revenue") not in ("revenue", "adjustment"):
+        return False
+    return source_row_id(other) == int(row_id)
 
 
-def correction_key(platform: str, kind: str, row_id: int, target: float) -> str:
-    """The key of one automatic correction of a row to one target amount: a retry of the same target
-    is the same key, a later correction to another target is a new one (the delta is always taken
-    from the row's current amount with its corrections, see effective_amount)."""
-    return f"{platform}-mail-v1:{kind}:{int(row_id)}:to-{float(target):.2f}"
+def correction_count(row: dict[str, Any], rows: list[dict[str, Any]]) -> int:
+    row_id = int(row["id"])
+    return sum(1 for other in rows if str(other.get("id")) != str(row_id) and _corrects(other, row_id))
+
+
+def correction_key(platform: str, kind: str, row_id: int, seq: int, target: float) -> str:
+    """The key of the ``seq``-th automatic correction of a row (to ``target``). The sequence keeps a
+    path such as 1,000 -> 1,200 -> 1,100 -> 1,200 from reusing an old key; a retry is caught before any
+    write because the row's amount with its corrections already equals the target (plan_actions)."""
+    return f"{platform}-mail-v1:{kind}:{int(row_id)}:{int(seq)}:to-{float(target):.2f}"
 
 
 def effective_amount(row: dict[str, Any], rows: list[dict[str, Any]]) -> float:
@@ -999,7 +1019,7 @@ def load_exceptions(path: Path | None = None) -> tuple[list[dict[str, Any]], lis
         return [], ["exceptions file needs PyYAML (python3-yaml); ignored"]
     try:
         data = yaml.safe_load(raw)
-    except yaml.YAMLError:
+    except Exception:  # noqa: BLE001 - YAMLError, or ValueError for an unquoted impossible date (2030-02-30)
         return [], ["exceptions file is not valid YAML; ignored"]
     if data is None:
         return [], []
@@ -1011,22 +1031,23 @@ def load_exceptions(path: Path | None = None) -> tuple[list[dict[str, Any]], lis
     for number, item in enumerate(items, start=1):
         try:
             problem = _exception_problem(item)
+            if problem is None:
+                entry = {"action": item["action"], "reason": item["reason"].strip()}
+                if "order" in item:
+                    entry["order"] = str(item["order"]).strip()
+                else:
+                    entry["row"] = int(item["row"])
+                if item.get("year") is not None:
+                    entry["year"] = int(item["year"])
         except Exception:  # noqa: BLE001 - any odd value is one skipped entry, never a failed run
             problem = "cannot be read"
         if problem:
             warnings.append(f"exceptions file entry {number}: {problem}; skipped")
             continue
-        entry = {"action": item["action"], "reason": item["reason"].strip()}
-        if "order" in item and entry["action"] == "not_revenue_this_year":
+        if "order" in entry and entry["action"] == "not_revenue_this_year":
             warnings.append(f"exceptions file entry {number}: not_revenue_this_year needs the ledger 'row'; "
                             "an order only silences the review lists (kept as ignore)")
             entry["action"] = "ignore"
-        if "order" in item:
-            entry["order"] = str(item["order"]).strip()
-        else:
-            entry["row"] = int(item["row"])
-        if item.get("year") is not None:
-            entry["year"] = int(item["year"])
         entries.append(entry)
     return entries, warnings
 
@@ -1259,17 +1280,19 @@ def signed_amount(row: dict[str, Any]) -> float:
 
 
 def revenue_summary(rows: list[dict[str, Any]], year: int, excluded: set[int] | None = None) -> dict[str, Any]:
-    """Totals of one year from every ledger row. A correction (adjustment, refund) counts in the
-    month, year and work type of the row it corrects; rows in ``excluded`` (and their corrections)
-    are left out."""
+    """Totals of one year from every ledger row. Every correction (adjustment, refund naming its row,
+    this tool's top-up row) belongs to its source row: same month, year, work type, received status
+    and exclusion. Rows in ``excluded`` are left out with their corrections."""
     excluded = excluded or set()
     by_id = {int(r["id"]): r for r in rows}
     out: dict[str, Any] = {"year": year, "totals": {}, "received": {}, "pending": {}, "months": {}, "types": {},
                            "foreign": [], "pending_rows": [], "rows": 0, "corrections": 0, "excluded": 0,
                            "not_reconciled": 0}
+    pending: dict[int, dict[str, Any]] = {}
     for row in sorted(rows, key=lambda r: (str(r.get("revenue_date")), int(r["id"]))):
-        kind = row.get("entry_type") or "revenue"
-        base = by_id.get(int(row.get("adjusts_revenue_id") or 0), row) if kind != "revenue" else row
+        source = source_row_id(row)
+        base = by_id.get(source, row) if source is not None else row
+        corrective = base is not row
         day = dt.date.fromisoformat(str(base.get("revenue_date") or row.get("revenue_date"))[:10])
         if day.year != year:
             continue
@@ -1279,14 +1302,16 @@ def revenue_summary(rows: list[dict[str, Any]], year: int, excluded: set[int] | 
         amount = signed_amount(row)
         currency = (row.get("currency") or base.get("currency") or "THB").upper()
         label = row_work_type(base)
+        received = bool(base.get("received"))
         out["rows"] += 1
-        out["corrections"] += kind != "revenue"
+        out["corrections"] += corrective or (row.get("entry_type") or "revenue") != "revenue"
         out["totals"][currency] = round(out["totals"].get(currency, 0.0) + amount, 2)
-        side = "received" if row.get("received") else "pending"
+        side = "received" if received else "pending"
         out[side][currency] = round(out[side].get(currency, 0.0) + amount, 2)
-        if not row.get("received"):
-            out["pending_rows"].append({"row": int(row["id"]), "date": day.isoformat(), "type": label,
-                                        "amount": amount, "currency": currency})
+        if not received:
+            item = pending.setdefault(int(base["id"]), {"row": int(base["id"]), "date": day.isoformat(),
+                                                        "type": label, "amount": 0.0, "currency": currency})
+            item["amount"] = round(item["amount"] + amount, 2)
         if not row.get("cash_reconciled"):
             out["not_reconciled"] += 1
         if currency == "THB":
@@ -1295,7 +1320,9 @@ def revenue_summary(rows: list[dict[str, Any]], year: int, excluded: set[int] | 
             out["types"][label] = round(out["types"].get(label, 0.0) + amount, 2)
         else:
             out["foreign"].append({"row": int(row["id"]), "date": day.isoformat(), "type": label, "amount": amount,
-                                   "currency": currency, "received": bool(row.get("received")), "entry_type": kind})
+                                   "currency": currency, "received": received,
+                                   "entry_type": row.get("entry_type") or "revenue"})
+    out["pending_rows"] = sorted(pending.values(), key=lambda r: (r["date"], r["row"]))
     out["months"] = dict(sorted(out["months"].items()))
     return out
 
@@ -1715,7 +1742,7 @@ def apply_actions(ledger: Any, actions: list[dict[str, Any]], *, fix_amounts: bo
                 outcome, detail = write_adjustment(
                     ledger, a["row"], a["diff"],
                     f"The {a['platform']} mails say {a['mail']}, the row {a['ledger']}; booked by income_mail_sync",
-                    correction_key(a["platform"], "adjust", a["row"], a["mail"]), currency=a["currency"],
+                    correction_key(a["platform"], "adjust", a["row"], a.get("seq", 1), a["mail"]), currency=a["currency"],
                     revenue_date=a["revenue_date"],
                     description=f"Correction of revenue row {a['row']} from the platform mails")
                 a["outcome"], a["result"] = outcome, detail
@@ -1726,7 +1753,7 @@ def apply_actions(ledger: Any, actions: list[dict[str, Any]], *, fix_amounts: bo
                 "amount": a["diff"], "currency": a["currency"], "revenue_date": a["revenue_date"],
                 "description": f"Correction of revenue row {a['row']}: the mail says {a['mail']}, the row {a['ledger']}",
                 "notes": f"Adjusts revenue row {a['row']} (key {a['row_key']}); booked by income_mail_sync",
-                "received": True, "idempotency_key": correction_key(a["platform"], "fix", a["row"], a["mail"]),
+                "received": True, "idempotency_key": correction_key(a["platform"], "fix", a["row"], a.get("seq", 1), a["mail"]),
             })
             a["outcome"], a["result"] = "written", f"top-up {outcome} (row {row.get('id')})"
             done.append(f"top-up for row {a['row']}: {outcome} (row {row.get('id')})")

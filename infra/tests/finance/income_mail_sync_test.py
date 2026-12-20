@@ -1050,8 +1050,10 @@ class RevenueReportTest(unittest.TestCase):
     def test_totals_with_an_adjustment_and_a_refund(self):
         summary = ims.revenue_summary(revenue_rows(), 2030)
         self.assertEqual(summary["totals"], {"THB": 1350.0, "USD": 150.0})
-        self.assertEqual(summary["received"], {"THB": 850.0, "USD": 150.0})
-        self.assertEqual(summary["pending"], {"THB": 500.0})
+        # The refund of row 2 follows row 2 (not received yet): pending 500 - 50.
+        self.assertEqual(summary["received"], {"THB": 900.0, "USD": 150.0})
+        self.assertEqual(summary["pending"], {"THB": 450.0})
+        self.assertEqual([(r["row"], r["amount"]) for r in summary["pending_rows"]], [(2, 450.0)])
         # A correction counts in the month and work type of the row it corrects.
         self.assertEqual(summary["months"], {"2030-01": {"SEO รายเดือน": 900.0}, "2030-02": {"เว็บหน้าเดียว": 450.0}})
         self.assertEqual(summary["corrections"], 2)
@@ -1174,7 +1176,7 @@ class AdjustmentTest(unittest.TestCase):
         self.assertEqual(fix["outcome"], "skipped")
         ims.apply_actions(ledger, actions, fix_amounts=True)
         adjust = [c for c in ledger.calls if c[0] == "adjust"]
-        self.assertEqual([(c[1], c[2], c[3]) for c in adjust], [(26, -100.0, "fastwork-mail-v1:adjust:26:to-1000.00")])
+        self.assertEqual([(c[1], c[2], c[3]) for c in adjust], [(26, -100.0, "fastwork-mail-v1:adjust:26:1:to-1000.00")])
         self.assertEqual(fix["outcome"], "written")
         self.assertTrue(done)
         # The correction counts: the next plan sees 1,000 and asks nothing more.
@@ -1325,8 +1327,8 @@ class CodexRoundTwoTest(unittest.TestCase):
         self.assertEqual(plan("1,000.00", ledger), [])                           # the same target again: nothing
         ims.apply_actions(ledger, plan("950.00", ledger), fix_amounts=True)      # a later correction: 1,000 -> 950
         adjust = [(c[2], c[3]) for c in ledger.calls if c[0] == "adjust"]
-        self.assertEqual(adjust, [(-100.0, "fastwork-mail-v1:adjust:26:to-1000.00"),
-                                  (-50.0, "fastwork-mail-v1:adjust:26:to-950.00")])
+        self.assertEqual(adjust, [(-100.0, "fastwork-mail-v1:adjust:26:1:to-1000.00"),
+                                  (-50.0, "fastwork-mail-v1:adjust:26:2:to-950.00")])
         self.assertEqual(ims.effective_amount(ledger.rows[0], ledger.rows), 950.0)
         # Top-ups use the same shape and still count as corrections, old key form included.
         self.assertTrue(ims._corrects({"idempotency_key": "fastwork-mail-v1:fix:26:to-1200.00"}, 26))
@@ -1350,6 +1352,52 @@ class CodexRoundTwoTest(unittest.TestCase):
                                     gmail=FakeGmail({}), ledger=StoringLedger(revenue_rows()))
         self.assertEqual(report["revenue"]["excluded"], 2)   # row 1 and its adjustment row 3
         self.assertEqual(report["revenue"]["totals"]["THB"], 450.0)
+
+
+
+class CodexRoundThreeTest(unittest.TestCase):
+    def test_a_path_back_to_an_old_target_gets_a_new_key(self):
+        def plan(mail_amount, ledger):
+            events = [fw_paid("buyer-alpha", mail_amount, "งานตัวอย่าง", "2030-03-02", "v1")]
+            orders, _u, _d = ims.build_orders(events, TODAY)
+            return ims.plan_actions(orders, ims.match_ledger(orders, ledger.rows), dt.date(2030, 3, 1), ledger.rows)
+
+        orders, _u, _d = ims.build_orders([fw_paid("buyer-alpha", "1,000.00", "งานตัวอย่าง", "2030-03-02", "v1")], TODAY)
+        own = ledger_row(26, ims.order_key(orders[0]), 1000.0, "2030-03-02")
+        ledger = AdjustingLedger([own])
+        for target in ("1,200.00", "1,100.00", "1,200.00"):
+            ims.apply_actions(ledger, plan(target, ledger), fix_amounts=True)
+            self.assertEqual(ims.effective_amount(own, ledger.rows), ims.money(target))
+            self.assertEqual(plan(target, ledger), [])  # a retry of the same target writes nothing
+        keys = [c[1]["idempotency_key"] if c[0] == "add" else c[3] for c in ledger.calls if c[0] in ("add", "adjust")]
+        self.assertEqual(keys, ["fastwork-mail-v1:fix:26:1:to-1200.00", "fastwork-mail-v1:adjust:26:2:to-1100.00",
+                                "fastwork-mail-v1:fix:26:3:to-1200.00"])
+
+    def test_top_up_rows_follow_their_source_row(self):
+        source = ledger_row(30, "k30", 1000.0, "2030-01-10", received=False, source_name="ทำ SEO ตัวอย่าง")
+        top_up = ledger_row(31, "fastwork-mail-v1:fix:30:1:to-1100.00", 100.0, "2030-03-01", received=True,
+                            source_name="Amount correction from the platform mails")
+        old_top_up = ledger_row(32, "fastwork-mail-v1:fix:30", 10.0, "2030-04-01", source_name="Amount correction")
+        summary = ims.revenue_summary([source, top_up, old_top_up], 2030)
+        self.assertEqual(summary["months"], {"2030-01": {"SEO รายเดือน": 1110.0}})
+        self.assertEqual((summary["received"], summary["pending"]), ({}, {"THB": 1110.0}))
+        self.assertEqual([(r["row"], r["amount"]) for r in summary["pending_rows"]], [(30, 1110.0)])
+        self.assertEqual(summary["corrections"], 2)
+        excluded = ims.revenue_summary([source, top_up, old_top_up], 2030, excluded={30})
+        self.assertEqual((excluded["totals"], excluded["excluded"]), ({}, 3))
+        self.assertEqual(ims.source_row_id(top_up), 30)
+        self.assertIsNone(ims.source_row_id(source))
+
+    def test_impossible_unquoted_dates_are_warnings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "exceptions.yaml"
+            path.write_text("exceptions:\n  - {row: 1, action: ignore, reason: x, year: 2030-02-30}\n", encoding="utf-8")
+            self.assertEqual(ims.load_exceptions(path), ([], ["exceptions file is not valid YAML; ignored"]))
+            path.write_text("exceptions:\n  - {row: 1, action: ignore, reason: 2030-02-03}\n"
+                            "  - {row: 2, action: ignore, reason: ok, year: 2030-02-03}\n"
+                            "  - {row: 3, action: ignore, reason: fine}\n", encoding="utf-8")
+            entries, warnings = ims.load_exceptions(path)
+            self.assertEqual(([e["row"] for e in entries], len(warnings)), ([3], 2))
 
 
 if __name__ == "__main__":
