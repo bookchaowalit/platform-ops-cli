@@ -604,7 +604,7 @@ def row_handles(row: dict[str, Any]) -> set[str]:
     """Whole names a row mentions, as slugs: each word and each run of up to 5 words.
 
     Words split on spaces and ``: | , ; ( ) /`` (a hyphen stays inside a handle), so "buyer-alpha",
-    "BlackSmith Tools 3D Printing" and the ``buyeralpha`` part of a key all become comparable
+    "Example Forge Studio" and the ``buyeralpha`` part of a key all become comparable
     slugs. Names are compared by equality only, never as substrings (Ann is not Joann).
     """
     words = [w for w in re.split(r"[\s:|,;()/]+", _row_text(row)) if w and w != "-"]
