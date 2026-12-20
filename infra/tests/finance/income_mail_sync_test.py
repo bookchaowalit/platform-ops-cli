@@ -1037,7 +1037,7 @@ def revenue_rows():
         ledger_row(1, "k1", 1000.0, "2030-01-05", source_name="ทำ SEO ตัวอย่าง", description="Fastwork order - SEO"),
         ledger_row(2, "k2", 500.0, "2030-02-10", received=False, source_name="เว็บไซต์หน้าเดียว ตัวอย่าง"),
         dict(ledger_row(3, "k3", -100.0, "2030-03-20"), entry_type="adjustment", adjusts_revenue_id=1),
-        dict(ledger_row(4, "k4", 50.0, "2030-03-21"), entry_type="refund", adjusts_revenue_id=2),
+        dict(ledger_row(4, "k4", -50.0, "2030-03-21"), entry_type="refund", adjusts_revenue_id=2),  # stored signed
         ledger_row(5, "k5", 150.0, "2030-02-01", currency="USD", source_name="Shopify funnel example"),
         ledger_row(6, "k6", 999.0, "2029-12-30", source_name="ทำ SEO ตัวอย่าง"),
     ]
@@ -1398,6 +1398,46 @@ class CodexRoundThreeTest(unittest.TestCase):
                             "  - {row: 3, action: ignore, reason: fine}\n", encoding="utf-8")
             entries, warnings = ims.load_exceptions(path)
             self.assertEqual(([e["row"] for e in entries], len(warnings)), ([3], 2))
+
+
+
+class CodexRoundFourTest(unittest.TestCase):
+    def test_signed_amounts_are_taken_as_stored(self):
+        rows = [ledger_row(1, "k1", 1000.0, "2030-01-05", source_name="ทำ SEO ตัวอย่าง"),
+                dict(ledger_row(2, "k2", -1000.0, "2030-01-20"), entry_type="dispute", adjusts_revenue_id=1),
+                dict(ledger_row(3, "k3", -15.0, "2030-01-20"), entry_type="dispute_fee", adjusts_revenue_id=1),
+                dict(ledger_row(4, "k4", 1000.0, "2030-02-10"), entry_type="dispute", adjusts_revenue_id=1),  # won
+                dict(ledger_row(5, "k5", -100.0, "2030-02-12"), entry_type="refund", adjusts_revenue_id=1)]
+        summary = ims.revenue_summary(rows, 2030)
+        self.assertEqual(summary["totals"], {"THB": 885.0})
+        self.assertEqual(summary["months"], {"2030-01": {"SEO รายเดือน": 885.0}})
+        self.assertEqual(ims.signed_amount(rows[3]), 1000.0)
+
+    def test_corrections_of_corrections_end_at_the_root_row(self):
+        root = ledger_row(30, "k30", 1000.0, "2030-01-10", source_name="ทำ SEO ตัวอย่าง")
+        top_up = ledger_row(31, "fastwork-mail-v1:fix:30:1:to-1100.00", 100.0, "2030-03-01", source_name="Amount correction")
+        adjust = dict(ledger_row(33, "k33", -20.0, "2030-04-02", source_name="x"), entry_type="adjustment",
+                      adjusts_revenue_id=31)
+        rows = [root, top_up, adjust]
+        summary = ims.revenue_summary(rows, 2030)
+        self.assertEqual(summary["months"], {"2030-01": {"SEO รายเดือน": 1080.0}})
+        self.assertEqual(ims.revenue_summary(rows, 2030, excluded={30})["excluded"], 3)
+        self.assertEqual(ims.effective_amount(root, rows), 1080.0)
+        self.assertEqual(ims.correction_count(root, rows), 2)
+        # A cycle (two adjustments naming each other) stops instead of looping.
+        a = dict(ledger_row(40, "k40", 5.0, "2030-05-01"), entry_type="adjustment", adjusts_revenue_id=41)
+        b = dict(ledger_row(41, "k41", 6.0, "2030-05-02"), entry_type="adjustment", adjusts_revenue_id=40)
+        by_id = {40: a, 41: b}
+        self.assertIn(int(ims.root_row(a, by_id)["id"]), (40, 41))
+        self.assertEqual(ims.revenue_summary([a, b], 2030)["totals"], {"THB": 11.0})
+
+    def test_scrub_never_touches_numbers(self):
+        self.assertEqual(ims.scrub_names("ยอด 1,500.00 บาท และ 500 บาท", {"500", "1,500"}), "ยอด 1,500.00 บาท และ 500 บาท")
+        self.assertEqual(ims.scrub_names("1.Ann 2,Ann Ann-x Ann", {"ann"}), "1.Ann 2,Ann [ลูกค้า]-x [ลูกค้า]")
+        events = [fw_paid("500", "1,500.00", "ทำ SEO ตัวอย่าง", "2030-03-02", "n1"),
+                  fw_paid("buyer-alpha", "500.00", "ทำ SEO ตัวอย่าง", "2030-03-03", "n2")]
+        orders, _u, _d = ims.build_orders(events, TODAY)
+        self.assertEqual(ims.buyer_names(orders), {"buyer-alpha", "buyeralpha"})
 
 
 if __name__ == "__main__":

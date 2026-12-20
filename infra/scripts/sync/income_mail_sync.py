@@ -920,9 +920,33 @@ def _corrects(other: dict[str, Any], row_id: int) -> bool:
     return source_row_id(other) == int(row_id)
 
 
+MAX_CHAIN = 10  # corrections of corrections followed this deep at most (a cycle stops sooner)
+
+
+def root_row(row: dict[str, Any], by_id: dict[int, dict[str, Any]]) -> dict[str, Any]:
+    """The revenue row at the start of a correction chain (an adjustment of a top-up of a row ends at
+    that row). A missing source or a cycle stops at the last row reached."""
+    current, seen = row, {int(row["id"])}
+    for _depth in range(MAX_CHAIN):
+        source = source_row_id(current)
+        if source is None or source in seen or source not in by_id:
+            break
+        seen.add(source)
+        current = by_id[source]
+    return current
+
+
+def _corrections_of(row: dict[str, Any], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Adjustments and top-ups whose chain ends at ``row`` (refunds and disputes are not corrections)."""
+    by_id = {int(r["id"]): r for r in rows}
+    by_id.setdefault(int(row["id"]), row)
+    return [other for other in rows if str(other.get("id")) != str(row["id"])
+            and (other.get("entry_type") or "revenue") in ("revenue", "adjustment")
+            and source_row_id(other) is not None and int(root_row(other, by_id)["id"]) == int(row["id"])]
+
+
 def correction_count(row: dict[str, Any], rows: list[dict[str, Any]]) -> int:
-    row_id = int(row["id"])
-    return sum(1 for other in rows if str(other.get("id")) != str(row_id) and _corrects(other, row_id))
+    return len(_corrections_of(row, rows))
 
 
 def correction_key(platform: str, kind: str, row_id: int, seq: int, target: float) -> str:
@@ -934,11 +958,7 @@ def correction_key(platform: str, kind: str, row_id: int, seq: int, target: floa
 
 def effective_amount(row: dict[str, Any], rows: list[dict[str, Any]]) -> float:
     """A revenue row's amount with its corrections (adjustments and top-ups) added."""
-    row_id = int(row["id"])
-    total = float(row.get("amount") or 0)
-    for other in rows:
-        if other is not row and str(other.get("id")) != str(row_id) and _corrects(other, row_id):
-            total += float(other.get("amount") or 0)
+    total = float(row.get("amount") or 0) + sum(float(o.get("amount") or 0) for o in _corrections_of(row, rows))
     return round(total, 2)
 
 
@@ -1263,7 +1283,6 @@ def render_decisions(summary: dict[str, Any]) -> list[str]:
 # ---------------------------------------------------------------------------------------------
 # Revenue Tracker (from the ledger)
 # ---------------------------------------------------------------------------------------------
-NEGATIVE_ENTRIES = ("refund", "dispute", "dispute_fee")
 REVENUE_FRONTMATTER = ["title: Revenue Tracker", "aliases: [Revenue, Income Tracking, รายได้]",
                        "tags: [dashboard, revenue, income, tracking, financial]",
                        "description: รายได้จริงจากทุกช่องทาง สรุปจากบัญชีรายได้ (crm-income ledger)"]
@@ -1275,8 +1294,9 @@ def row_work_type(row: dict[str, Any]) -> str:
 
 
 def signed_amount(row: dict[str, Any]) -> float:
-    amount = float(row.get("amount") or 0)
-    return -abs(amount) if (row.get("entry_type") or "revenue") in NEGATIVE_ENTRIES else amount
+    """The amount as the ledger stores it. crm-api keeps refund, dispute and dispute_fee rows signed
+    (SUM(amount) matches Stripe's cash, so a won dispute's reinstatement is positive): never re-signed."""
+    return float(row.get("amount") or 0)
 
 
 def revenue_summary(rows: list[dict[str, Any]], year: int, excluded: set[int] | None = None) -> dict[str, Any]:
@@ -1290,8 +1310,7 @@ def revenue_summary(rows: list[dict[str, Any]], year: int, excluded: set[int] | 
                            "not_reconciled": 0}
     pending: dict[int, dict[str, Any]] = {}
     for row in sorted(rows, key=lambda r: (str(r.get("revenue_date")), int(r["id"]))):
-        source = source_row_id(row)
-        base = by_id.get(source, row) if source is not None else row
+        base = root_row(row, by_id)
         corrective = base is not row
         day = dt.date.fromisoformat(str(base.get("revenue_date") or row.get("revenue_date"))[:10])
         if day.year != year:
@@ -1370,14 +1389,17 @@ def buyer_names(orders: list[Order]) -> set[str]:
                 if value and value.strip():
                     names.add(re.sub(r"\s+", " ", value.strip()))
                     names.add(slug(value))
-    return {n for n in names if len(n) >= 3 and n != "unknown"}
+    # Only names with a letter: a handle such as "500" would otherwise eat amounts.
+    return {n for n in names if len(n) >= 3 and n != "unknown" and any(c.isalpha() for c in n)}
 
 
 def scrub_names(text: str, names: Iterable[str]) -> str:
-    """Replace any buyer handle left in a published text (whole words for ASCII handles)."""
+    """Replace any buyer handle left in a published text: names with at least one letter only, as whole
+    words (no Latin letter or digit next to them), never inside a number such as 1,500.00."""
     for name in sorted(names, key=len, reverse=True):
-        body = re.escape(name)
-        pattern = rf"(?<![A-Za-z0-9]){body}(?![A-Za-z0-9])" if name.isascii() else body
+        if not any(c.isalpha() for c in name):
+            continue
+        pattern = (r"(?<![A-Za-z0-9])(?<![0-9][.,])" + re.escape(name) + r"(?![A-Za-z0-9])(?![.,][0-9])")
         text = re.sub(pattern, "[ลูกค้า]", text, flags=re.IGNORECASE)
     return text
 
