@@ -17,6 +17,7 @@ usage: python3 business_rules_report.py [--root <dir>] [--out <dir>] [--ref owne
 from __future__ import annotations
 
 import argparse
+import ast
 import datetime as dt
 import html
 import json
@@ -73,7 +74,11 @@ def committed_file(path: Path) -> str | None:
     top = git(folder, "rev-parse", "--show-toplevel") if folder else None
     if top is None:
         return path.read_text(encoding="utf-8") if path.is_file() else None
-    relative = path.resolve().relative_to(Path(top.strip()).resolve()).as_posix()
+    # only the folder is resolved: the file's own name is kept, so a symlink in its place is not followed
+    try:
+        relative = (folder.resolve().relative_to(Path(top.strip()).resolve()) / path.relative_to(folder)).as_posix()
+    except ValueError:
+        return None
     return git(Path(top.strip()), "show", f"HEAD:{relative}")
 
 
@@ -123,6 +128,27 @@ def scoped_definition(lines: list[str], parts: list[str]) -> int | None:
     return None if found is None else found + 1
 
 
+PY_DEFS = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
+
+
+def python_definition(text: str, parts: list[str]) -> int | None | bool:
+    """Line of the last part in Python source, each part a direct member of the one before; False when
+    the file does not parse (the caller then falls back to the indentation search)."""
+    try:
+        tree = ast.parse(text)
+    except (SyntaxError, ValueError):
+        return False
+    nodes = [n for n in ast.walk(tree) if isinstance(n, PY_DEFS) and n.name == parts[0]]
+    for part in parts[1:]:
+        nodes = [c for n in nodes for c in getattr(n, "body", []) if isinstance(c, PY_DEFS) and c.name == part]
+    return min((n.lineno for n in nodes), default=None)
+
+
+def without_block_comments(text: str) -> str:
+    """`/* ... */` blanked, its newlines kept so line numbers stay those of the file."""
+    return re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group().count("\n"), text, flags=re.S)
+
+
 def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, cache: dict[str, str | None]) -> dict:
     """One `path::symbol`; ok when that commit has the file and the file defines the symbol (or, for a test,
     calls it(...)/test(...) with that title). Commented-out lines do not count."""
@@ -131,11 +157,14 @@ def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, ca
     text = cache[path]
     line = None
     if text is not None and symbol.strip():
+        python = path.endswith(".py")
         # commented-out lines are blanked, so line numbers stay those of the file
-        lines = ["" if COMMENT.match(body) else body for body in text.splitlines()]
+        source = text if python else without_block_comments(text)
+        lines = ["" if COMMENT.match(body) else body for body in source.splitlines()]
         parts = symbol.split("::")  # pytest style Class::method: each part is defined inside the one before
         if all(re.fullmatch(r"[A-Za-z_$][\w$]*", p) for p in parts):
-            line = scoped_definition(lines, parts)
+            found = python_definition(text, parts) if python else False
+            line = scoped_definition(lines, parts) if found is False else found
         if line is None and test:  # a test title, quoted in it(...) / test(...), which may break the line
             body = "\n".join(lines)
             match = re.search(TEST_CALL.format(re.escape(symbol)), body)

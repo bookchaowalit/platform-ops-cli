@@ -157,15 +157,22 @@ class BusinessRulesReportTest(unittest.TestCase):
         (registry / "registries" / "new.yaml").write_text("x: 1\n", encoding="utf-8")
         self.assertEqual(report.expected_packs(registry), ["acme/bank/DOCPACK"])
         self.assertIsNone(report.committed_file(registry / "registries" / "new.yaml"))
+        outside = self.root / "outside.yaml"
+        outside.write_text("tiers: {}\n", encoding="utf-8")
+        source.unlink()
+        source.symlink_to(outside)  # a symlink not committed is not followed
+        self.assertEqual(report.expected_packs(registry), ["acme/bank/DOCPACK"])
         shutil.rmtree(registry / "registries")  # deleted but not committed: still the committed file
         self.assertEqual(report.expected_packs(registry), ["acme/bank/DOCPACK"])
 
     def test_references_need_a_real_definition_or_test_call(self) -> None:
         repo = self.repo("shop")
         (repo / "src/b.py").write_text("# def hidden():\nsome = 'def nope'\nclass Box:\n    def open(self): ...\n"
-                                       "class Other:\n    def shut(self): ...\n", encoding="utf-8")
+                                       "class Other:\n    def shut(self): ...\nclass Wide(\n    Box,\n):\n    def lid(self): ...\n",
+                                       encoding="utf-8")
         (repo / "tests/b.test.ts").write_text("// it('old', () => {})\nit('refund', () => {})\nconst x = 'replays twice'\n"
-                                              "test(\n  'split call',\n  () => {})\n", encoding="utf-8")
+                                              "test(\n  'split call',\n  () => {})\n/*\nit('closed', () => {})\n*/\n",
+                                              encoding="utf-8")
         self.commit(repo)
         commit = report.default_commit(repo, "HEAD")
         assert commit is not None
@@ -177,6 +184,8 @@ class BusinessRulesReportTest(unittest.TestCase):
         self.assertFalse(ok("src/b.py", "hidden", False))
         self.assertTrue(ok("src/b.py", "Box::open", True))
         self.assertFalse(ok("src/b.py", "Box::shut", True))
+        self.assertTrue(ok("src/b.py", "Wide::lid", True))
+        self.assertFalse(ok("tests/b.test.ts", "closed", True))
         self.assertEqual(report.reference(repo, commit, "tests/b.test.ts", "split call", test=True, cache={})["line"], 4)
         self.assertTrue(ok("tests/b.test.ts", "refund", True))
         self.assertFalse(ok("tests/b.test.ts", "old", True))
