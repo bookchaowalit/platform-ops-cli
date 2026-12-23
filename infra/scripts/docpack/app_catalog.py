@@ -39,8 +39,8 @@ SKIP = re.compile(r"(^|/)(node_modules|tests?|__tests__|e2e|fixtures?|examples?|
                   r"|(^|/)test_[^/]*$|_test\.py$|\.(test|spec|stories)\.[jt]sx?$")
 SCREEN = re.compile(r"(?:^|/)app/(?:(.*)/)?page\.(?:tsx|jsx|ts|js|mdx)$")
 PAGES_DIR = re.compile(r"(?:^|/)(?:src/)?pages/(?!api/)(.+)\.(?:tsx|jsx|astro|vue)$")
-NEXT_ROUTE = re.compile(r"(?:^|/)app/(.*)/route\.(?:ts|js)$")
-NEXT_METHOD = re.compile(r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b|export\s*\{([^}]*)\}")
+NEXT_ROUTE = re.compile(r"(?:^|/)app/(?:(.*)/)?route\.(?:ts|js)$")
+NEXT_METHOD = re.compile(r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|export\s*\{([^}]*)\}")
 PY_ROUTE = re.compile(r"@([\w.]+)\.(get|post|put|patch|delete)\(\s*(?:path\s*=\s*)?f?([\"'])(.*?)\3")
 PY_PREFIX = re.compile(r"(\w+)\s*(?::\s*APIRouter\s*)?=\s*APIRouter\([^)]*?prefix\s*=\s*[\"']([^\"']+)[\"']", re.S)
 PY_IMPORT = re.compile(r"^from\s+([\w.]+)\s+import\s+(\([^)]*\)|[^\n#]+)", re.M)
@@ -88,7 +88,7 @@ def next_operations(tree: Tree, path: str) -> list[str]:
     match = NEXT_ROUTE.search(path)
     methods: list[str] = []
     for direct, group in NEXT_METHOD.findall(tree.text(path)):
-        methods += [direct] if direct else re.findall(r"\b(GET|POST|PUT|PATCH|DELETE)\b", group)
+        methods += [direct] if direct else re.findall(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", group)
     return [f"{m} {route_path(match.group(1) if match else '')}" for m in dict.fromkeys(methods)]
 
 
@@ -357,8 +357,9 @@ def unclaimed(tree: Tree, found: dict, modules: list[dict], document: dict) -> d
 
 
 def registry_rows(registry: Path | None, name: str, key: str) -> list[dict]:
-    path = registry / "registries" / name if registry else None
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) if path and path.is_file() else {}
+    text = rules_report.committed_file(registry / "registries" / name) if registry else None
+    data = yaml.safe_load(text) if text else {}
+    data = data if isinstance(data, dict) else {}
     return [row for row in data.get(key) or [] if isinstance(row, dict)]
 
 

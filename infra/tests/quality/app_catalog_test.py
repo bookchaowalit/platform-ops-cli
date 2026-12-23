@@ -108,6 +108,14 @@ class AppCatalogTest(unittest.TestCase):
         app = self.app({**WEB, "app/refund/page.tsx": "1\n", "app/api/refund/route.ts": "export { POST, DELETE } from './x'\n"})
         self.assertEqual(app["unclaimed"], {"screens": ["app/refund/page.tsx"], "api": ["DELETE /api/refund", "POST /api/refund"]})
 
+    def test_a_root_route_and_head_and_options_are_operations(self) -> None:
+        app = self.app({**WEB, "app/route.ts": "export function HEAD() {}\nexport { OPTIONS }\n"})
+        self.assertEqual(app["unclaimed"]["api"], ["HEAD /", "OPTIONS /"])
+
+    def test_an_empty_test_symbol_is_not_found(self) -> None:
+        text = FLOWS.replace("tests/order.test.ts::places an order", "tests/order.test.ts")
+        self.assertIn("หาไม่พบ tests/order.test.ts", " ".join(self.app({**WEB, "DOCPACK/flows.yaml": text})["problems"]))
+
     def test_not_flows_can_name_a_file(self) -> None:
         text = FLOWS.replace("GET /api/health", "app/api/health/route.ts")
         self.assertEqual(self.app({**WEB, "DOCPACK/flows.yaml": text})["unclaimed"], {"screens": [], "api": []})

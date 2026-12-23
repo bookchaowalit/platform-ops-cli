@@ -66,6 +66,17 @@ def rule_documents(repo: Path, commit: str) -> list[str]:
     return sorted(p for p in paths if "DOCPACK" in PurePosixPath(p).parts[:-1])
 
 
+def committed_file(path: Path) -> str | None:
+    """A registry file as last committed (HEAD) when its folder is in a git repository, so an
+    uncommitted edit cannot change the report; the file itself only outside git."""
+    folder = path.parent if path.parent.is_dir() else None
+    top = git(folder, "rev-parse", "--show-toplevel") if folder else None
+    if top is None:
+        return path.read_text(encoding="utf-8") if path.is_file() else None
+    relative = path.resolve().relative_to(Path(top.strip()).resolve()).as_posix()
+    return git(Path(top.strip()), "show", f"HEAD:{relative}")
+
+
 def tables(text: str) -> list[tuple[str, list[str], list[list[str]]]]:
     """Every pipe table as (level-2 heading above it, header cells, rows)."""
     found: list[tuple[str, list[str], list[list[str]]]] = []
@@ -88,19 +99,33 @@ def tables(text: str) -> list[tuple[str, list[str], list[list[str]]]]:
     return found
 
 
+COMMENT = re.compile(r"\s*(?:#|//|/\*|\*|<!--)")
+TEST_CALL = r"\b(?:it|test|describe|context|specify)(?:\.\w+)*\s*\(\s*([\"'`]){}\1"
+
+
+def definition(symbol: str) -> re.Pattern[str]:
+    return re.compile(rf"\b(?:def|class|function|const|let|var|type|interface)\s+{re.escape(symbol)}(?![\w$])")
+
+
 def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, cache: dict[str, str | None]) -> dict:
-    """One `path::symbol`; ok when that commit has the file and the file has the definition (or test title)."""
+    """One `path::symbol`; ok when that commit has the file and the file defines the symbol (or, for a test,
+    calls it(...)/test(...) with that title). Commented-out lines do not count."""
     if path not in cache:
         cache[path] = git(repo, "show", f"{commit}:{path}")
     text = cache[path]
-    identifier = re.fullmatch(r"[A-Za-z_$][\w$]*", symbol)
-    if text is None:
-        line = None
-    elif identifier:
-        defined = re.compile(rf"\b(?:def|class|function|const|type|interface)\s+{re.escape(symbol)}(?![\w$])")
-        line = next((n for n, body in enumerate(text.splitlines(), 1) if defined.search(body)), None)
-    else:  # a quoted test title is only a reference in the test column
-        line = next((n for n, body in enumerate(text.splitlines(), 1) if symbol in body), None) if test else None
+    line = None
+    if text is not None and symbol.strip():
+        lines = [(n, body) for n, body in enumerate(text.splitlines(), 1) if not COMMENT.match(body)]
+
+        def first(pattern: re.Pattern[str]) -> int | None:
+            return next((n for n, body in lines if pattern.search(body)), None)
+
+        parts = symbol.split("::")  # pytest style Class::method: every part must be defined
+        if all(re.fullmatch(r"[A-Za-z_$][\w$]*", p) for p in parts):
+            found = [first(definition(p)) for p in parts]
+            line = found[-1] if None not in found else None
+        if line is None and test:  # a test title, quoted in it(...) / test(...)
+            line = first(re.compile(TEST_CALL.format(re.escape(symbol))))
     return {"path": path, "symbol": symbol, "line": line, "ok": line is not None}
 
 
@@ -166,10 +191,10 @@ def parse_document(repo: Path, commit: str, path: str, text: str) -> dict:
 
 def expected_packs(registry: Path | None) -> list[str]:
     """Pack folders whose registry tier requires a business rules document, relative to the clone root."""
-    source = registry / "registries" / "docpack-coverage.yaml" if registry else None
-    if source is None or not source.is_file():
+    text = committed_file(registry / "registries" / "docpack-coverage.yaml") if registry else None
+    data = yaml.safe_load(text) if text else None
+    if not isinstance(data, dict):
         return []
-    data = yaml.safe_load(source.read_text(encoding="utf-8"))
     need = {tier for tier, types in data.get("tiers", {}).items() if DOC_TYPE in types}
     discovery = data.get("repo_discovery") or {}
     packs = [f"{path}/DOCPACK" for path, tier in (discovery.get("tier_overrides") or {}).items() if tier in need]
@@ -350,7 +375,9 @@ def main(argv: list[str] | None = None) -> int:
     t = report["totals"]
     print(f"{t['rules']} rules in {t['systems']} systems: {t['ok']} ok, {t['no_test']} without test, "
           f"{t['no_code']} without code, {t['broken']} broken -> {args.out}")
-    bad = t["broken"] + sum(len(s["problems"]) for s in report["systems"])
+    bad = t["broken"] + sum(len(s["problems"]) for s in report["systems"]) + len(report["missing"])
+    for pack in report["missing"]:
+        print(f"  {pack}: no business rules document")
     for system in report["systems"]:
         for problem in system["problems"]:
             print(f"  {system['repo']}: {problem}")

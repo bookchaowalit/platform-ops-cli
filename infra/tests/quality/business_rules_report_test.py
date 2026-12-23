@@ -130,6 +130,51 @@ class BusinessRulesReportTest(unittest.TestCase):
         self.assertEqual(report.main(["--root", str(self.root), "--out", str(out), "--check"]), 1)
         self.assertEqual((out / "index.html").stat().st_mode & 0o777, 0o600)
 
+    def test_check_fails_when_a_required_document_is_missing(self) -> None:
+        self.repo("shop", DOC.replace("`src/a.py::gone`", "—"))
+        out = self.root / "out"
+        self.assertEqual(report.main(["--root", str(self.root), "--out", str(out), "--check"]), 0)
+        registry = self.root / "registry"
+        (registry / "registries").mkdir(parents=True)
+        (registry / "registries" / "docpack-coverage.yaml").write_text(
+            "tiers: {core: [business-rules-data]}\nrepo_discovery: {tier_overrides: {acme/bank: core}}\n", encoding="utf-8")
+        original = report.REGISTRY_DIR
+        self.addCleanup(setattr, report, "REGISTRY_DIR", original)
+        report.REGISTRY_DIR = registry
+        self.assertEqual(report.main(["--root", str(self.root), "--out", str(out), "--check"]), 1)
+
+    def test_registry_is_read_as_committed(self) -> None:
+        registry = self.root / "registry"
+        source = registry / "registries" / "docpack-coverage.yaml"
+        source.parent.mkdir(parents=True)
+        source.write_text("tiers: {core: [business-rules-data]}\nrepo_discovery: {tier_overrides: {acme/bank: core}}\n",
+                          encoding="utf-8")
+        self.git(registry, "init", "-q")
+        self.commit(registry)
+        source.write_text(source.read_text(encoding="utf-8").replace("acme/bank", "acme/other"), encoding="utf-8")
+        (registry / "registries" / "new.yaml").write_text("x: 1\n", encoding="utf-8")
+        self.assertEqual(report.expected_packs(registry), ["acme/bank/DOCPACK"])
+        self.assertIsNone(report.committed_file(registry / "registries" / "new.yaml"))
+
+    def test_references_need_a_real_definition_or_test_call(self) -> None:
+        repo = self.repo("shop")
+        (repo / "src/b.py").write_text("# def hidden():\nsome = 'def nope'\nclass Box:\n    def open(self): ...\n", encoding="utf-8")
+        (repo / "tests/b.test.ts").write_text("// it('old', () => {})\nit('refund', () => {})\nconst x = 'replays twice'\n",
+                                              encoding="utf-8")
+        self.commit(repo)
+        commit = report.default_commit(repo, "HEAD")
+        assert commit is not None
+
+        def ok(path: str, symbol: str, test: bool) -> bool:
+            return report.reference(repo, commit, path, symbol, test=test, cache={})["ok"]
+
+        self.assertFalse(ok("tests/a.test.ts", "", True))
+        self.assertFalse(ok("src/b.py", "hidden", False))
+        self.assertTrue(ok("src/b.py", "Box::open", True))
+        self.assertTrue(ok("tests/b.test.ts", "refund", True))
+        self.assertFalse(ok("tests/b.test.ts", "old", True))
+        self.assertFalse(ok("tests/b.test.ts", "replays twice", True))
+
 
 if __name__ == "__main__":
     unittest.main()
