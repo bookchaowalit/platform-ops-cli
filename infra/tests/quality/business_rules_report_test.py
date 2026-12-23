@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -132,14 +133,15 @@ class BusinessRulesReportTest(unittest.TestCase):
 
     def test_check_fails_when_a_required_document_is_missing(self) -> None:
         self.repo("shop", DOC.replace("`src/a.py::gone`", "—"))
+        original = report.REGISTRY_DIR
+        self.addCleanup(setattr, report, "REGISTRY_DIR", original)
+        report.REGISTRY_DIR = None  # not the machine's own registry
         out = self.root / "out"
         self.assertEqual(report.main(["--root", str(self.root), "--out", str(out), "--check"]), 0)
         registry = self.root / "registry"
         (registry / "registries").mkdir(parents=True)
         (registry / "registries" / "docpack-coverage.yaml").write_text(
             "tiers: {core: [business-rules-data]}\nrepo_discovery: {tier_overrides: {acme/bank: core}}\n", encoding="utf-8")
-        original = report.REGISTRY_DIR
-        self.addCleanup(setattr, report, "REGISTRY_DIR", original)
         report.REGISTRY_DIR = registry
         self.assertEqual(report.main(["--root", str(self.root), "--out", str(out), "--check"]), 1)
 
@@ -155,12 +157,15 @@ class BusinessRulesReportTest(unittest.TestCase):
         (registry / "registries" / "new.yaml").write_text("x: 1\n", encoding="utf-8")
         self.assertEqual(report.expected_packs(registry), ["acme/bank/DOCPACK"])
         self.assertIsNone(report.committed_file(registry / "registries" / "new.yaml"))
+        shutil.rmtree(registry / "registries")  # deleted but not committed: still the committed file
+        self.assertEqual(report.expected_packs(registry), ["acme/bank/DOCPACK"])
 
     def test_references_need_a_real_definition_or_test_call(self) -> None:
         repo = self.repo("shop")
-        (repo / "src/b.py").write_text("# def hidden():\nsome = 'def nope'\nclass Box:\n    def open(self): ...\n", encoding="utf-8")
-        (repo / "tests/b.test.ts").write_text("// it('old', () => {})\nit('refund', () => {})\nconst x = 'replays twice'\n",
-                                              encoding="utf-8")
+        (repo / "src/b.py").write_text("# def hidden():\nsome = 'def nope'\nclass Box:\n    def open(self): ...\n"
+                                       "class Other:\n    def shut(self): ...\n", encoding="utf-8")
+        (repo / "tests/b.test.ts").write_text("// it('old', () => {})\nit('refund', () => {})\nconst x = 'replays twice'\n"
+                                              "test(\n  'split call',\n  () => {})\n", encoding="utf-8")
         self.commit(repo)
         commit = report.default_commit(repo, "HEAD")
         assert commit is not None
@@ -171,6 +176,8 @@ class BusinessRulesReportTest(unittest.TestCase):
         self.assertFalse(ok("tests/a.test.ts", "", True))
         self.assertFalse(ok("src/b.py", "hidden", False))
         self.assertTrue(ok("src/b.py", "Box::open", True))
+        self.assertFalse(ok("src/b.py", "Box::shut", True))
+        self.assertEqual(report.reference(repo, commit, "tests/b.test.ts", "split call", test=True, cache={})["line"], 4)
         self.assertTrue(ok("tests/b.test.ts", "refund", True))
         self.assertFalse(ok("tests/b.test.ts", "old", True))
         self.assertFalse(ok("tests/b.test.ts", "replays twice", True))

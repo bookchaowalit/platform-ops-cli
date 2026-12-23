@@ -69,7 +69,7 @@ def rule_documents(repo: Path, commit: str) -> list[str]:
 def committed_file(path: Path) -> str | None:
     """A registry file as last committed (HEAD) when its folder is in a git repository, so an
     uncommitted edit cannot change the report; the file itself only outside git."""
-    folder = path.parent if path.parent.is_dir() else None
+    folder = next((p for p in path.parents if p.is_dir()), None)  # a deleted folder is still read from HEAD
     top = git(folder, "rev-parse", "--show-toplevel") if folder else None
     if top is None:
         return path.read_text(encoding="utf-8") if path.is_file() else None
@@ -107,6 +107,22 @@ def definition(symbol: str) -> re.Pattern[str]:
     return re.compile(rf"\b(?:def|class|function|const|let|var|type|interface)\s+{re.escape(symbol)}(?![\w$])")
 
 
+def scoped_definition(lines: list[str], parts: list[str]) -> int | None:
+    """Line (1-based) of the last part, each part defined in the indented block of the part before it."""
+    start, end, indent, found = 0, len(lines), -1, None
+    for part in parts:
+        pattern = definition(part)
+        found = next((n for n in range(start, end) if pattern.search(lines[n])
+                      and len(lines[n]) - len(lines[n].lstrip()) > indent), None)
+        if found is None:
+            return None
+        indent = len(lines[found]) - len(lines[found].lstrip())
+        start = found + 1
+        end = next((n for n in range(start, end) if lines[n].strip()
+                    and len(lines[n]) - len(lines[n].lstrip()) <= indent), end)
+    return None if found is None else found + 1
+
+
 def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, cache: dict[str, str | None]) -> dict:
     """One `path::symbol`; ok when that commit has the file and the file defines the symbol (or, for a test,
     calls it(...)/test(...) with that title). Commented-out lines do not count."""
@@ -115,17 +131,15 @@ def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, ca
     text = cache[path]
     line = None
     if text is not None and symbol.strip():
-        lines = [(n, body) for n, body in enumerate(text.splitlines(), 1) if not COMMENT.match(body)]
-
-        def first(pattern: re.Pattern[str]) -> int | None:
-            return next((n for n, body in lines if pattern.search(body)), None)
-
-        parts = symbol.split("::")  # pytest style Class::method: every part must be defined
+        # commented-out lines are blanked, so line numbers stay those of the file
+        lines = ["" if COMMENT.match(body) else body for body in text.splitlines()]
+        parts = symbol.split("::")  # pytest style Class::method: each part is defined inside the one before
         if all(re.fullmatch(r"[A-Za-z_$][\w$]*", p) for p in parts):
-            found = [first(definition(p)) for p in parts]
-            line = found[-1] if None not in found else None
-        if line is None and test:  # a test title, quoted in it(...) / test(...)
-            line = first(re.compile(TEST_CALL.format(re.escape(symbol))))
+            line = scoped_definition(lines, parts)
+        if line is None and test:  # a test title, quoted in it(...) / test(...), which may break the line
+            body = "\n".join(lines)
+            match = re.search(TEST_CALL.format(re.escape(symbol)), body)
+            line = body[:match.start()].count("\n") + 1 if match else None
     return {"path": path, "symbol": symbol, "line": line, "ok": line is not None}
 
 
