@@ -133,6 +133,14 @@ class AppCatalogTest(unittest.TestCase):
         self.assertEqual([t["name"] for t in app["tables"]], ["shop.items"])
         self.assertEqual((app["diagram"], app["purpose"]), (["Cart", "Paid?"], "The shop."))
 
+    def test_a_router_taken_from_another_file_keeps_its_prefix(self) -> None:
+        app = self.app({
+            "app/api.py": 'router = APIRouter(prefix="/v1")\n@router.get("/a")\ndef a(): ...\n',
+            "app/more.py": 'from app.api import (\n    DB, router)\n@router.get("/b")\ndef b(): ...\n',
+            "app/named.py": 'from app.api import router as shared\n@shared.get("/c")\ndef c(): ...\n',
+            "app/own.py": 'from app.api import DB\nrouter = APIRouter()\n@router.get("/d")\ndef d(): ...\n'})
+        self.assertEqual({a["name"] for a in app["api"]}, {"GET /v1/a", "GET /v1/b", "GET /v1/c", "GET /d"})
+
     def test_a_cell_gets_the_flows_its_kit_builds(self) -> None:
         app = self.app(CELL)
         module, events = app["modules"]

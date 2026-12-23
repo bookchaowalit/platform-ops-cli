@@ -43,6 +43,7 @@ NEXT_ROUTE = re.compile(r"(?:^|/)app/(.*)/route\.(?:ts|js)$")
 NEXT_METHOD = re.compile(r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b|export\s*\{([^}]*)\}")
 PY_ROUTE = re.compile(r"@([\w.]+)\.(get|post|put|patch|delete)\(\s*(?:path\s*=\s*)?f?([\"'])(.*?)\3")
 PY_PREFIX = re.compile(r"(\w+)\s*(?::\s*APIRouter\s*)?=\s*APIRouter\([^)]*?prefix\s*=\s*[\"']([^\"']+)[\"']", re.S)
+PY_IMPORT = re.compile(r"^from\s+([\w.]+)\s+import\s+(\([^)]*\)|[^\n#]+)", re.M)
 JS_ROUTE = re.compile(r"\b(?:app|router|api)\.(get|post|put|patch|delete)\(\s*[\"'`](/[^\"'`]*)")
 WORKER_PATH = re.compile(r"pathname\s*===?\s*[\"'](/[^\"']*)[\"']|pathname\.startsWith\(\s*[\"'](/[^\"']*)[\"']")
 TABLE = re.compile(r"create\s+table\s+(?:if\s+not\s+exists\s+)?([\w.\"]+)\s*\(", re.I)
@@ -91,6 +92,23 @@ def next_operations(tree: Tree, path: str) -> list[str]:
     return [f"{m} {route_path(match.group(1) if match else '')}" for m in dict.fromkeys(methods)]
 
 
+def imported_prefixes(tree: Tree, path: str, text: str) -> dict[str, str]:
+    """Prefixes of routers this file takes from another file of the repository (`from app.api import router`)."""
+    prefixes: dict[str, str] = {}
+    for module, names in PY_IMPORT.findall(text):
+        file = module.replace(".", "/") + ".py"
+        source = next((q for q in tree.paths if module.strip(".") and not module.startswith(".")
+                       and (q == file or q.endswith("/" + file))), None)
+        if not source or source == path:
+            continue
+        declared = dict(PY_PREFIX.findall(tree.text(source)))
+        for item in names.strip("()").split(","):
+            name, _, alias = item.strip().partition(" as ")
+            if name in declared:
+                prefixes[alias.strip() or name] = declared[name]
+    return prefixes
+
+
 def scan(tree: Tree) -> dict:
     """Screens, API operations, schedules and tables, each with the file that declares it."""
     files = [p for p in tree.paths if not SKIP.search(p)]
@@ -104,7 +122,7 @@ def scan(tree: Tree) -> dict:
             api += [{"name": name, "path": path} for name in next_operations(tree, path)]
     for path in tree.matching(r"@[a-z_.]+\.(get|post|put|patch|delete)\(", "*.py"):
         text = tree.text(path)
-        prefixes = dict(PY_PREFIX.findall(text))
+        prefixes = {**imported_prefixes(tree, path, text), **dict(PY_PREFIX.findall(text))}
         api += [{"name": f"{verb.upper()} {prefixes.get(owner, '')}{route}", "path": path}
                 for owner, verb, _q, route in PY_ROUTE.findall(text)
                 if route.startswith("/") or (not route and owner in prefixes)]
