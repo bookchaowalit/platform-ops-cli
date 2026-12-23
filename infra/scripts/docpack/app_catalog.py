@@ -331,7 +331,8 @@ def unclaimed(tree: Tree, found: dict, modules: list[dict], document: dict) -> d
     screens = {s for f in flows for s in f["screens"]} | excused
     operations = {normal(a) for f in flows for a in f["api"]} | {normal(e) for e in excused}
     return {"screens": [s["path"] for s in found["screens"] if s["path"] not in screens and s["name"] not in excused],
-            "api": [a["name"] for a in found["api"] if NEXT_ROUTE.search(a["path"]) and normal(a["name"]) not in operations]}
+            "api": [a["name"] for a in found["api"] if NEXT_ROUTE.search(a["path"]) and a["path"] not in excused
+                    and normal(a["name"]) not in operations]}
 
 
 # --- one application ------------------------------------------------------------------------------
@@ -358,6 +359,9 @@ def application(tree: Tree, name: str, ref: str, documents: list[dict], systems:
         problems += [f"{p}: อ่านเฉพาะไฟล์แรก" for p in flow_docs[1:]]
         if modules:
             level, left = "read", unclaimed(tree, found, modules, document)
+            seen = {normal(a["name"]) for a in found["api"]}  # a hand-written router is not seen by the scan
+            found["api"] = unique(found["api"] + [{"name": a, "path": ""} for m in modules for f in m["flows"] for a in f["api"]
+                                                  if normal(a) not in seen])
     elif cell_file:
         cell = yaml.safe_load(tree.text(cell_file))
         pin = re.search(r"platform-cellkit/releases/download/v([\d.]+)", tree.text("pyproject.toml"))

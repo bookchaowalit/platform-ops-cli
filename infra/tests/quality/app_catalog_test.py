@@ -99,9 +99,18 @@ class AppCatalogTest(unittest.TestCase):
         self.assertTrue(all(r["ok"] for r in flow["code"] + flow["tests"]))
         self.assertEqual(app["unclaimed"], {"screens": [], "api": []})
 
+    def test_operations_only_a_flow_names_are_counted_once(self) -> None:
+        text = FLOWS.replace('["POST /api/orders/{orderId}"]', '["POST /api/orders/{orderId}", "GET /v1/by-hand"]')
+        names = [a["name"] for a in self.app({**WEB, "DOCPACK/flows.yaml": text})["api"]]
+        self.assertEqual(names, ["GET /api/health", "POST /api/orders/{id}", "GET /v1/by-hand"])
+
     def test_screens_and_routes_without_a_flow_are_listed(self) -> None:
         app = self.app({**WEB, "app/refund/page.tsx": "1\n", "app/api/refund/route.ts": "export { POST, DELETE } from './x'\n"})
         self.assertEqual(app["unclaimed"], {"screens": ["app/refund/page.tsx"], "api": ["DELETE /api/refund", "POST /api/refund"]})
+
+    def test_not_flows_can_name_a_file(self) -> None:
+        text = FLOWS.replace("GET /api/health", "app/api/health/route.ts")
+        self.assertEqual(self.app({**WEB, "DOCPACK/flows.yaml": text})["unclaimed"], {"screens": [], "api": []})
 
     def test_wrong_references_rules_and_ids_are_problems(self) -> None:
         text = FLOWS.replace("::placeOrder", "::gone").replace("BR-01", "BR-09").replace("        steps: [check the cart, save]\n", "")
