@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -12,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "workflows"))
 import book_dev_linear_cycle as cycle  # noqa: E402
+from book_dev_ai_dispatch import BuildRefused  # noqa: E402
 
 
 def issue(identifier: str, title: str, *, priority: int = 2, labels: tuple[str, ...] = ("ai-dispatch",)) -> dict:
@@ -152,6 +154,22 @@ def main() -> int:
             report = cycle.run_cycle(dry_run=False, **{**common, "state_dir": state_dir})
             assert report["issue"] == "BOO-3", report
 
+        # Built before: noted, so the next issue is not held back. A build going on is not noted.
+        for status, noted in (("built_before", ["BOO-1"]), ("busy", [])):
+            state_dir = tmp / f"state-{status}"
+            with mock.patch.object(cycle, "call_linear", return_value=payload), mock.patch(
+                "book_dev_ai_dispatch.resolve_claude_cmd", return_value=["claude"]
+            ), mock.patch("book_dev_ai_dispatch.resolve_codex_cmd", return_value=["codex"]), mock.patch(
+                "book_dev_ai_dispatch.one_build", side_effect=BuildRefused(status, "refused")
+            ):
+                report = cycle.run_cycle(
+                    dry_run=False, reviewer=cycle.DEFAULT_REVIEWER, **{**common, "state_dir": state_dir}
+                )
+            assert report["dispatch_status"] == status and report["error"] == "refused", report
+            saved = state_dir / "state.json"
+            state = json.loads(saved.read_text(encoding="utf-8")) if saved.is_file() else {"dispatched": []}
+            assert [item["issue"] for item in state["dispatched"]] == noted, state
+
         with mock.patch.object(cycle, "call_linear", return_value={"errors": [{"message": "bad"}]}):
             report = cycle.run_cycle(dry_run=True, **common)
             assert report["status"] == "error"
@@ -161,4 +179,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    with tempfile.TemporaryDirectory() as lock_dir, mock.patch.dict(os.environ, {"BOOK_DEV_LOCK_DIR": lock_dir}):
+        raise SystemExit(main())

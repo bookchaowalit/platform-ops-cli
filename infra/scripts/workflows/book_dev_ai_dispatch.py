@@ -18,11 +18,18 @@ Usage:
     python3 book_dev_ai_dispatch.py --providers claude --reviewer codex --goal --max-turns 80
     python3 book_dev_ai_dispatch.py --providers codex --reviewer codex \
         --builder-model gpt-6-luna --reviewer-model gpt-6.1-sol
+
+A --reviewer build happens once per ticket on a machine: it is refused while another one runs, and after a
+branch was pushed for it (noted under ~/.local/state/book-dev/builds, or BOOK_DEV_LOCK_DIR) or is on origin.
+--again waives the "built before" refusal only; origin must still answer.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
+import hashlib
 import json
 import os
 import re
@@ -33,6 +40,7 @@ import time
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable, Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1448,10 +1456,94 @@ def _trusted_cli(command: list[str] | None) -> bool:
     return bool(command) and Path(command[0]).name not in {"npx", "npx.cmd"}
 
 
+def _ticket_identity(ticket: dict[str, Any]) -> str:
+    """The task id. Synthetic dirty-repository tickets have none: a hash of the title, which names the repository."""
+    task = (ticket.get("selected") or {}).get("task") or {}
+    if task.get("id"):
+        return str(task["id"])
+    return "task-" + hashlib.sha256(str(task.get("title") or "").encode("utf-8")).hexdigest()[:8]
+
+
+def same_ticket(one: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether two ticket documents are for the same task in the same repository."""
+    def key(ticket: dict[str, Any]) -> tuple[Any, str]:
+        return (((ticket.get("selected") or {}).get("repository") or {}).get("path"), _ticket_identity(ticket))
+
+    return key(one) == key(other)
+
+
 def _branch_name(ticket: dict[str, Any], stamp: str) -> str:
-    task_id = str(((ticket.get("selected") or {}).get("task") or {}).get("id") or "task")
-    slug = re.sub(r"[^a-z0-9]+", "-", task_id.lower()).strip("-") or "task"
+    slug = re.sub(r"[^a-z0-9]+", "-", _ticket_identity(ticket).lower()).strip("-") or "task"
     return f"ai/{slug}-{stamp.lower()}"
+
+
+LOCK_DIR_ENV = "BOOK_DEV_LOCK_DIR"
+
+
+class BuildRefused(RuntimeError):
+    """The run may not start; nothing has. status: busy, built_before, origin_unknown or unavailable."""
+
+    def __init__(self, status: str, message: str) -> None:
+        super().__init__(message)
+        self.status = status
+
+
+def _push_url(repo_dir: Path) -> str:
+    """Where `git push origin` goes (pushurl and pushInsteadOf applied); empty when git cannot say."""
+    found = _git(repo_dir, "remote", "get-url", "--push", "origin")
+    return found.stdout.strip() if found.returncode == 0 else ""
+
+
+def _repo_key(repo_dir: Path) -> str:
+    """The repository a build targets: its push URL (the same for every clone and spelling), else its path."""
+    url = _push_url(repo_dir)
+    if not url:
+        return str(repo_dir.resolve())
+    url = re.sub(r"^[a-z][a-z0-9+.-]*://", "", url, flags=re.IGNORECASE)
+    url = re.sub(r"^[^/@]*@", "", url)
+    url = re.sub(r"^([^/:]+):(?!\d+/)", r"\1/", url)
+    return url.rstrip("/").removesuffix(".git").lower()
+
+
+@contextlib.contextmanager
+def one_build(ticket: dict[str, Any], repo_dir: Path, again: bool = False) -> Iterator[Callable[[str], None]]:
+    """One build of a ticket at a time on this machine, and none for a ticket that was built before (this machine
+    noted its branch, or origin still has one), unless the owner asks for it `again`. origin must answer either
+    way. The caller hands each pushed branch to the function it gets; it is noted at once.
+    Raises BuildRefused with the reason; nothing has started then."""
+    prefix = _branch_name(ticket, "")  # ai/<task>-, then the stamp of each build
+    # One place per machine, whatever file the ticket was read from.
+    locks = Path(os.environ.get(LOCK_DIR_ENV) or Path.home() / ".local" / "state" / "book-dev" / "builds").absolute()
+    locks.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(f"{_repo_key(repo_dir)}\n{prefix}".encode("utf-8")).hexdigest()[:16]
+    with open(locks / f"{prefix[3:]}{key}.lock", "a+", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise BuildRefused("busy", f"a build of this ticket is going on this machine ({prefix}*)") from None
+        lock.seek(0)
+        if not again and (built := lock.read().split()):
+            raise BuildRefused("built_before", f"this ticket was built before ({built[-1]}): --again builds it anew")
+        unasked = "origin could not be asked whether this ticket was built before"
+        try:
+            listed = subprocess.run(["git", "-C", str(repo_dir), "ls-remote", "--heads", _push_url(repo_dir) or "origin",
+                                     f"refs/heads/{prefix}*"], capture_output=True, text=True, timeout=120, check=False)
+        except (OSError, subprocess.SubprocessError):
+            raise BuildRefused("origin_unknown", unasked) from None
+        if listed.returncode != 0:
+            raise BuildRefused("origin_unknown", unasked)
+        stamped = re.compile(re.escape(f"refs/heads/{prefix}") + r"\d{8}t\d{6}[a-z0-9]*$")
+        before = [ref for ref in (line.partition("\t")[2] for line in listed.stdout.splitlines()) if stamped.match(ref)]
+        if before and not again:
+            raise BuildRefused(
+                "built_before",
+                f"this ticket was built before ({before[0].removeprefix('refs/heads/')}): --again builds it anew")
+
+        def record(branch: str) -> None:
+            lock.write(f"{branch}\n")
+            lock.flush()
+
+        yield record
 
 
 def _acceptance(ticket: dict[str, Any]) -> str:
@@ -1663,13 +1755,22 @@ def _read(path: Path) -> str:
 
 
 def open_pull_request(
-    worktree: Path, *, branch: str, base_branch: str, head: str, title: str, body: str
+    worktree: Path, *, branch: str, base_branch: str, head: str, title: str, body: str,
+    on_pushed: Callable[[str], None] | None = None,
 ) -> dict[str, Any]:
     # Push exactly the reviewed commit, not whatever the branch points to now.
     # Repository hooks never run on the dispatcher's push; the builder cannot change config (guard).
     push = _git(worktree, "-c", "core.hooksPath=/dev/null", "push", "origin", f"{head}:refs/heads/{branch}")
-    if push.returncode != 0:
-        return {"status": "push_failed", "error": _clean(push.stderr, 400)}
+    arrived = push.returncode == 0
+    if push.returncode == 124:
+        # A push that timed out may or may not have landed: ask where it went.
+        listed = _git(worktree, "ls-remote", _push_url(worktree) or "origin", f"refs/heads/{branch}")
+        arrived = listed.returncode == 0 and listed.stdout.split()[:1] == [head]
+    if arrived and on_pushed:
+        on_pushed(branch)
+    if not arrived:  # a timed-out push that did land goes on to its pull request
+        return {"status": "push_unconfirmed" if push.returncode == 124 else "push_failed",
+                "error": _clean(push.stderr, 400)}
     gh = shutil.which("gh")
     if not gh:
         return {"status": "pr_failed", "error": "gh CLI not found; branch was pushed"}
@@ -1989,6 +2090,7 @@ def build_review(
     pr_note: str = "",
     goal: bool = False,
     goal_budget_usd: float | None = None,
+    on_pushed: Callable[[str], None] | None = None,
 ) -> tuple[str, list[dict[str, Any]], dict[str, Any]]:
     """Builder commits in a worktree, reviewer gates it, a passing branch becomes a PR.
 
@@ -2323,7 +2425,7 @@ def build_review(
         "🤖 Generated with [Claude Code](https://claude.com/claude-code)"
     )
     flow["pull_request"] = open_pull_request(
-        repo_dir, branch=branch, base_branch=base_branch, head=head, title=title, body=body
+        repo_dir, branch=branch, base_branch=base_branch, head=head, title=title, body=body, on_pushed=on_pushed
     )
     if flow["pull_request"]["status"] != "opened":
         return "failed", results, flow
@@ -2599,6 +2701,13 @@ def update_ticket_dispatch(
 ) -> None:
     """Persist dispatch metadata back onto the execution ticket when possible."""
 
+    # The queue may have put another ticket in this file while this one was built: leave that one alone.
+    try:
+        on_disk = load_ticket(ticket_path)
+    except (OSError, ValueError):
+        on_disk = ticket
+    if not same_ticket(on_disk, ticket):
+        return
     ticket = dict(ticket)
     ticket["dispatch"] = {
         "contract": CONTRACT,
@@ -2622,6 +2731,42 @@ def update_ticket_dispatch(
     ticket_path.write_text(json.dumps(ticket, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def _own_dir(wanted: Path) -> Path:
+    """`wanted`, or the next free name: another ticket of this queue may start in the same second."""
+    path, n = wanted, 1
+    while True:
+        try:
+            path.mkdir(parents=True)
+            return path
+        except FileExistsError:
+            n += 1
+            path = wanted.with_name(f"{wanted.name}-{n}")
+
+
+def _pin_brief(ticket: dict[str, Any], brief: str | None, dispatch_dir: Path) -> dict[str, Any]:
+    """The ticket with its markdown copied into this run's folder: the queue may rewrite the shared file while
+    the builder and reviewer still read it. Unchanged when there is no markdown to copy."""
+    label = (ticket.get("outputs") or {}).get("markdown")
+    if brief is None:
+        try:
+            brief = (PROJECT_ROOT / (label or "data/runtime/agent-loop/book-dev/execution/current.md")).read_text(
+                encoding="utf-8", errors="replace")
+        except OSError:
+            return ticket
+    copy = dispatch_dir / "ticket.md"
+
+    def repoint(text: str) -> str:
+        return text.replace(label, str(copy)) if label else text
+
+    dispatch_dir.mkdir(parents=True, exist_ok=True)
+    copy.write_text(repoint(brief), encoding="utf-8")
+    pinned = {**ticket, "outputs": {**(ticket.get("outputs") or {}), "markdown": str(copy)}}
+    for key in ("agent_startup_prompt", "agent_prompt"):
+        if isinstance(pinned.get(key), str):
+            pinned[key] = repoint(pinned[key])
+    return pinned
+
+
 def dispatch(
     *,
     ticket_path: Path = DEFAULT_TICKET,
@@ -2642,7 +2787,14 @@ def dispatch(
     base_override: str | None = None,
     goal: bool = False,
     goal_budget_usd: float = DEFAULT_GOAL_BUDGET_USD,
+    again: bool = False,
+    ticket: dict[str, Any] | None = None,
+    brief: str | None = None,
 ) -> dict[str, Any]:
+    """ticket is the already loaded content of ticket_path; without it the file is read once. brief is the
+    ticket's markdown; without it the file the ticket names is read once.
+
+    A live build-review run that may open a PR goes through one_build (raises BuildRefused)."""
     if mode not in MODES:
         raise ValueError(f"mode must be one of {sorted(MODES)}")
     if max_turns < 1 or max_turns > 200:
@@ -2683,45 +2835,63 @@ def dispatch(
             raise ValueError("builder and reviewer on the same provider need two different models")
     # Providers run with the worktree as cwd, so every path derived from the ticket must be absolute.
     ticket_path = Path(ticket_path).absolute()
-    ticket = load_ticket(ticket_path)
+    ticket = ticket if ticket is not None else load_ticket(ticket_path)
     if not ticket.get("selected"):
         raise ValueError("execution ticket has no selected candidate to dispatch")
     repo_dir = resolve_repo_dir(ticket)
 
+    if brief is None and ticket_path.parent.name == "history":
+        # An old ticket still names the shared markdown, which is another ticket's by now: its brief comes from itself.
+        from book_dev_execution_hook import render_execution_markdown  # local import
+        brief = render_execution_markdown(ticket)
+
+    own_dir = _own_dir if stamp is None and not dry_run else lambda path: path  # a given stamp names the folder
     stamp = stamp or _now_stamp()
     dispatch_dir = ticket_path.parent / "dispatch" / stamp
     if reviewer:
-        dispatch_dir.mkdir(parents=True, exist_ok=True)
-        escalation_model = os.environ.get(ESCALATION_MODEL_ENV) or DEFAULT_ESCALATION_MODEL
-        options = dict(
-            builder=selected_providers[0], reviewer=reviewer, repo_dir=repo_dir, max_turns=max_turns,
-            timeout_sec=timeout_sec, builder_model=builder_model, reviewer_model=reviewer_model,
-            builder_effort=builder_effort, reviewer_effort=reviewer_effort,
-            escalate_to=None if escalate_to == "none" else escalate_to, escalation_model=escalation_model,
-        )
-        planner = (os.environ.get(PLANNER_ENV) or "claude").strip().lower()
-        if planner not in {"claude", "none"}:
-            raise ValueError(f"{PLANNER_ENV} must be claude or none")
-        # The planner path has no goal mode; goal mode already requires the Claude builder, which it never takes.
-        plan_jobs = (planner == "claude" and plan and selected_providers[0] in DISPATCHER_COMMITS and not dry_run
-                     and not goal)
-        if plan_jobs:
-            overall, results, flow = planned_build(
-                ticket=ticket, ticket_path=ticket_path, dispatch_dir=dispatch_dir, stamp=stamp,
-                planner_model=escalation_model, open_pr=open_pr, **options,
+        # Dry runs write nothing, and a subtask child (no PR) belongs to the build that holds the lock.
+        if not dry_run and open_pr:
+            # Before origin is asked: a missing CLI is not an origin failure.
+            availability = provider_availability()
+            missing = [n for n in (selected_providers[0], reviewer) if not _trusted_cli(availability[n]["command"])]
+            if missing:
+                raise BuildRefused("unavailable", f"CLI not found: {', '.join(missing)}")
+        guard = contextlib.nullcontext(None) if dry_run or not open_pr else one_build(ticket, repo_dir, again)
+        with guard as record:
+            dispatch_dir = own_dir(dispatch_dir)
+            dispatch_dir.mkdir(parents=True, exist_ok=True)
+            escalation_model = os.environ.get(ESCALATION_MODEL_ENV) or DEFAULT_ESCALATION_MODEL
+            run_ticket = _pin_brief(ticket, brief, dispatch_dir)
+            options = dict(
+                builder=selected_providers[0], reviewer=reviewer, repo_dir=repo_dir, max_turns=max_turns,
+                timeout_sec=timeout_sec, builder_model=builder_model, reviewer_model=reviewer_model,
+                builder_effort=builder_effort, reviewer_effort=reviewer_effort,
+                escalate_to=None if escalate_to == "none" else escalate_to, escalation_model=escalation_model,
             )
-        else:
-            overall, results, flow = build_review(
-                ticket=ticket, dispatch_dir=dispatch_dir, stamp=stamp, dry_run=dry_run, open_pr=open_pr,
-                base_override=base_override, goal=goal, goal_budget_usd=goal_budget_usd if goal else None,
-                **options,
-            )
+            planner = (os.environ.get(PLANNER_ENV) or "claude").strip().lower()
+            if planner not in {"claude", "none"}:
+                raise ValueError(f"{PLANNER_ENV} must be claude or none")
+            # The planner path has no goal mode; goal mode already requires the Claude builder, which it never takes.
+            plan_jobs = (planner == "claude" and plan and selected_providers[0] in DISPATCHER_COMMITS and not dry_run
+                         and not goal)
+            if plan_jobs:
+                overall, results, flow = planned_build(
+                    ticket=run_ticket, ticket_path=ticket_path, dispatch_dir=dispatch_dir, stamp=stamp,
+                    planner_model=escalation_model, open_pr=open_pr, on_pushed=record, **options,
+                )
+            else:
+                overall, results, flow = build_review(
+                    ticket=run_ticket, dispatch_dir=dispatch_dir, stamp=stamp, dry_run=dry_run, open_pr=open_pr,
+                    base_override=base_override, goal=goal, goal_budget_usd=goal_budget_usd if goal else None,
+                    on_pushed=record, **options,
+                )
         return _finish_report(
             ticket_path, ticket, dispatch_dir, mode=mode, providers=selected_providers,
             overall=overall, results=results, max_turns=max_turns, timeout_sec=timeout_sec,
             write_ticket=write_ticket, flow=flow,
         )
-    prompt = build_prompt(ticket, mode=mode)
+    dispatch_dir = own_dir(dispatch_dir)
+    prompt = build_prompt(_pin_brief(ticket, brief, dispatch_dir), mode=mode)
     prompt_file = write_prompt_file(prompt, dispatch_dir)
 
     results: list[dict[str, Any]] = []
@@ -2847,6 +3017,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--stamp", help=argparse.SUPPRESS)
     parser.add_argument("--base", help=argparse.SUPPRESS)  # subtask child: the parent's base commit
     parser.add_argument("--branch-only", action="store_true", help=argparse.SUPPRESS)  # subtask child: no PR
+    parser.add_argument("--again", action="store_true", help="build a ticket that was built before once more")
     parser.add_argument("--no-plan", action="store_true", help="skip the Claude planner for this run")
     parser.add_argument(
         "--goal",
@@ -2880,30 +3051,35 @@ def _terminate(signum: int, _frame: Any) -> None:
     os._exit(128 + signum)
 
 
+def _dispatch_args(args: argparse.Namespace) -> dict[str, Any]:
+    return dispatch(
+        ticket_path=args.ticket,
+        providers=parse_providers(args.providers),
+        mode=args.mode,
+        max_turns=args.max_turns,
+        timeout_sec=args.timeout_sec,
+        dry_run=args.dry_run,
+        write_ticket=not args.no_write_ticket,
+        reviewer=args.reviewer,
+        builder_model=args.builder_model,
+        reviewer_model=args.reviewer_model,
+        builder_effort=args.builder_effort,
+        reviewer_effort=args.reviewer_effort,
+        stamp=args.stamp,
+        base_override=args.base,
+        open_pr=not args.branch_only,
+        plan=not args.no_plan,
+        goal=args.goal,
+        goal_budget_usd=args.goal_budget_usd,
+        again=args.again,
+    )
+
+
 def main() -> int:
     signal.signal(signal.SIGTERM, _terminate)
     args = parse_args()
     try:
-        report = dispatch(
-            ticket_path=args.ticket,
-            providers=parse_providers(args.providers),
-            mode=args.mode,
-            max_turns=args.max_turns,
-            timeout_sec=args.timeout_sec,
-            dry_run=args.dry_run,
-            write_ticket=not args.no_write_ticket,
-            reviewer=args.reviewer,
-            builder_model=args.builder_model,
-            reviewer_model=args.reviewer_model,
-            builder_effort=args.builder_effort,
-            reviewer_effort=args.reviewer_effort,
-            stamp=args.stamp,
-            base_override=args.base,
-            open_pr=not args.branch_only,
-            plan=not args.no_plan,
-            goal=args.goal,
-            goal_budget_usd=args.goal_budget_usd,
-        )
+        report = _dispatch_args(args)
     except (OSError, ValueError, json.JSONDecodeError, RuntimeError) as exc:
         payload = {"contract": CONTRACT, "status": "error", "error": str(exc)}
         print(json.dumps(payload, ensure_ascii=False, indent=2 if args.json else None))

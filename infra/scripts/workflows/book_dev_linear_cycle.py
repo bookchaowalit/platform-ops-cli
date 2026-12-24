@@ -14,7 +14,9 @@ One cycle:
 
 Linear is only read. The cycle never creates, moves, or comments on issues, and
 dispatches at most one ticket per run. The ledger in ``state.json`` stops the
-same issue from being dispatched twice; delete its entry to retry an issue. A
+same issue from being dispatched twice; delete its entry to retry an issue (one
+whose branch was already pushed also needs ``book_dev_ai_dispatch.py --again``
+on its ticket under ``execution/history/``). A
 missing CLI never consumes an issue, and a failed run is retried up to
 MAX_FAILED_ATTEMPTS times before it is recorded.
 
@@ -296,7 +298,11 @@ def run_cycle(
         "ticket": (ticket.get("outputs") or {}).get("json"),
     })
     status = hook.get("status")
-    if selected and not dry_run and hook.get("invoked") and status != "unavailable":
+    if hook.get("error"):
+        report["error"] = hook["error"]
+    # An issue built before is noted too, or it would stay first in line and hold back every other one.
+    ran = hook.get("invoked") and status != "unavailable"
+    if selected and not dry_run and (ran or status == "built_before"):
         attempts = state.setdefault("failed_attempts", {})
         if status == "failed":
             attempts[selected] = attempts.get(selected, 0) + 1
