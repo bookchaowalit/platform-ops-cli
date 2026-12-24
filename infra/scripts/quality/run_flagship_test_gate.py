@@ -100,17 +100,30 @@ def package_python(cwd: Path) -> str | None:
     return None
 
 
+def setup_ready(python: str | None, check: str = "import pytest") -> bool:
+    if python is None:
+        return False
+    try:
+        probe = subprocess.run([python, "-c", check], capture_output=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
+
+
 def run_command(
     command: list[str],
     cwd: Path,
     timeout: int,
     extra_env: dict[str, str] | None = None,
+    unset_env: list[str] | None = None,
 ) -> TargetResult:
     # filled by caller with id/path
     started = time.monotonic()
     env = os.environ.copy()
     env.setdefault("CI", "1")
     env.setdefault("npm_config_fund", "false")
+    for name in unset_env or []:
+        env.pop(str(name), None)
     if extra_env:
         env.update({str(k): str(v) for k, v in extra_env.items()})
     try:
@@ -177,6 +190,10 @@ def execute_target(target: dict[str, Any], book_dev_root: str) -> TargetResult:
             )
         return TargetResult(tid, display, "pass", 0.0, reason="expected files present")
 
+    armed = [str(name) for name in target.get("refuse_env") or [] if str(name) in os.environ]
+    if armed:
+        return TargetResult(tid, display, "fail", 0.0, reason=f"must be unset: {', '.join(armed)}")
+
     required = bool(target.get("required", False))
     if kind == "npm":
         ready = npm_ready(cwd)
@@ -190,6 +207,10 @@ def execute_target(target: dict[str, Any], book_dev_root: str) -> TargetResult:
             status = "skip" if ("go.sum" in ready or not required) else "fail"
             return TargetResult(tid, display, status, 0.0, reason=ready)
     elif kind == "python":
+        # A target with `setup` needs its own locked environment, not the system interpreter.
+        if target.get("setup") and not setup_ready(package_python(cwd), str(target.get("setup_check") or "import pytest")):
+            reason = f"test environment missing or too old (run {target['setup']} in package)"
+            return TargetResult(tid, display, "fail" if required else "skip", 0.0, reason=reason)
         ready = python_ready(cwd)
         if ready:
             status = "skip" if not required else "fail"
@@ -212,7 +233,7 @@ def execute_target(target: dict[str, Any], book_dev_root: str) -> TargetResult:
                 command = ["bash", str(launcher), *command[1:]]
     timeout = int(target.get("timeout_sec") or 180)
     extra_env = target.get("env") if isinstance(target.get("env"), dict) else None
-    result = run_command(command, cwd, timeout, extra_env=extra_env)
+    result = run_command(command, cwd, timeout, extra_env=extra_env, unset_env=target.get("unset_env"))
     result.id = tid
     result.path = display
     return result
