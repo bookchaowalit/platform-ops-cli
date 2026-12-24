@@ -229,6 +229,19 @@ class DesignFloorSyncTests(unittest.TestCase):
             self.assertEqual((self.sync()[0], self.prs), (1, {}))
             self.assertEqual(git("rev-parse", branch, cwd=origin), tip)
 
+    def test_waits_until_every_copy_in_the_app_can_be_updated(self):
+        self.app("mixed", self.old)
+        origin = self.root / "origins/mixed"
+        (origin / "own.css").write_text(self.old.replace("#111111", "#333333"))
+        git("add", ".", cwd=origin)
+        git("commit", "-qm", "own", cwd=origin)
+        self.assertEqual((self.sync()[0], self.prs), (1, {}))
+        (origin / "own.css").write_text(self.old)
+        git("commit", "-qam", "restored", cwd=origin)
+        code, out = self.sync()
+        self.assertEqual((code, len(self.prs)), (0, 1), out)
+        self.assertEqual(git("show", "design-floor/preset-saas-1.1.0:own.css", cwd=origin), self.new)
+
     def test_a_mistyped_name_stops(self):
         (self.root / "apps").mkdir()
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):

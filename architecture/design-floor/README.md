@@ -122,7 +122,7 @@ Each vendored file is reported as `current`, `behind (latest x.y.z)`, `edited` (
    python3 scripts/design_floor_sync.py --root ~/code/bookchaowalit-empire/repositories/github --open-prs
    ```
 
-An app joins by vendoring the preset; there is no list to maintain. The sync reads each clone's `origin/HEAD` (never its working tree), skips copies that were edited in place, and opens at most one pull request per app and version, so closing one is a "no" to that version. The app's own CI and UI review decide the merge. The timer in `infra/templates/design-floor-sync/` runs it every day.
+An app joins by vendoring the preset; there is no list to maintain. The sync reads each clone's `origin/HEAD` (never its working tree), reports an app with a copy that was edited in place and leaves it alone, and opens at most one pull request per app and version, so closing one is a "no" to that version. The app's own CI and UI review decide the merge. The timer in `infra/templates/design-floor-sync/` runs it every day.
 
 To join: copy `presets/saas.css` to `app/design-floor/presets/`, import both `tokens.css` and the preset with `layer(base)`, the preset second (an unlayered `tokens.css` would win over the theme), use `--control-height`, `--control-padding` and `--color-control-border` in the app's own button and input styles, and delete from `app-theme.css` every value the app should take from the theme. What stays in `app-theme.css` wins.
 

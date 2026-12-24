@@ -79,7 +79,7 @@ def vendored(repo: Path, commit: str, name: str) -> list[str]:
         raise RuntimeError(done.stderr.strip()[:300])
     paths = [line.split(":", 1)[1] for line in done.stdout.split("\n")[:-1]]
     # The floor's own source holds the reference, not a copy of it.
-    return [p for p in paths if "design-floor/fixtures/" not in p and p != f"architecture/{drift.FLOOR.name}/presets/{Path(p).name}"]
+    return [p for p in paths if "design-floor/fixtures/" not in p and not p.startswith(f"architecture/{drift.FLOOR.name}/")]
 
 
 def slug(repo: Path) -> str:
@@ -99,7 +99,7 @@ def waiting(repo: Path, name: str) -> list[str]:
     return [row.split()[1] for row in rows if re.match(rf"design-floor/{re.escape(name)}-\d", row)]
 
 
-def leftover(repo: Path, branch: str, css: str) -> str:
+def leftover(repo: Path, branch: str, name: str, css: str) -> str:
     """The tip of a branch that a run pushed without getting its pull request: one commit on the default branch
     that only brings vendored copies up to date, so it can be rebuilt. Empty when there is no such branch, or
     when it holds anything else: then the push below fails instead of overwriting someone's work."""
@@ -119,7 +119,7 @@ def leftover(repo: Path, branch: str, css: str) -> str:
         if status != "M" or old_mode != new_mode or run("git", "show", f"{tip}:{path}", cwd=repo) != css:
             return ""
         before = drift.parse_text(run("git", "show", f"{parents[0]}:{path}", cwd=repo))
-        if not before or drift.classify(before, releases) in ("edited", "unknown"):  # this tool never replaces those
+        if not before or before["name"] != name or drift.classify(before, releases) in ("edited", "unknown"):  # this tool never replaces those
             return ""
     return tip if same else ""
 
@@ -151,7 +151,7 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_
         return "would open a pull request"
     base = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo).strip().split("/", 1)[1]
     title = f"{TITLE}{name} {old} -> {latest['version']}"
-    push(repo, commit, branch, title, paths, source, leftover(repo, branch, source.read_text(encoding="utf-8")))
+    push(repo, commit, branch, title, paths, source, leftover(repo, branch, name, source.read_text(encoding="utf-8")))
     body = (
         f"Updates the vendored shared theme `{name}` from {old} to {latest['version']}, unchanged from its reference "
         "(`platform-ops-cli`, `architecture/design-floor`; see its CHANGELOG.md).\n\n"
@@ -191,7 +191,7 @@ def sync(root: Path, names: list[str], open_prs: bool) -> int:
                 if not paths:
                     continue
                 users += 1
-                behind, versions = [], set()
+                behind, versions, before = [], set(), problems
                 for path in paths:
                     info = drift.parse_text(run("git", "show", f"{commit}:{path}", cwd=repo))
                     status = drift.classify(info, releases) if info else "unknown"
@@ -201,6 +201,8 @@ def sync(root: Path, names: list[str], open_prs: bool) -> int:
                     elif status != "current":
                         behind.append(path)
                         versions.add(info["version"])
+                if problems > before:  # a pull request for half the copies would hide the rest from later runs
+                    continue
                 if not behind:
                     print(f"  {repo.name}: {name} nothing to update")
                     continue
