@@ -542,11 +542,13 @@ def invoke_builtin_dispatch(
             "status": "failed",
             "error": "execution ticket json path missing",
         }
+    # The ticket just queued, not whatever the files hold by now; a skipped one is read from the file.
+    queued = ticket.get("status") == "queued"
     try:
         report = dispatch(
             ticket_path=ticket_path,
-            # The ticket just queued, not whatever the file holds by now; a skipped one is read from the file.
-            ticket=ticket if ticket.get("status") == "queued" else None,
+            ticket=ticket if queued else None,
+            brief=render_execution_markdown(ticket) if queued else None,
             providers=parse_providers(providers),
             mode=mode,
             max_turns=max_turns,
@@ -562,6 +564,7 @@ def invoke_builtin_dispatch(
             "configured": True,
             "invoked": unknown,
             "status": "failed" if unknown else exc.status,
+            "refused": True,
             "error": str(exc),
             "env_var": "book_dev_ai_dispatch",
         }
@@ -669,11 +672,24 @@ def queue_execution(
                 from book_dev_ai_dispatch import same_ticket  # local import
 
                 latest_ticket = load_optional_json(execution_dir / "current.json")
-                refused = hook_result.get("status") in {"busy", "built_before"}
+                refused = bool(hook_result.get("refused"))
                 # Leave the files alone when another ticket was queued meanwhile, and keep the record of
                 # an earlier dispatch when this one was refused.
                 if latest_ticket and (not same_ticket(latest_ticket, ticket)
                                       or (refused and latest_ticket.get("dispatch"))):
+                    return ticket
+                # Nothing started: put back the same ticket's earlier result that queueing wrote over.
+                if (refused and previous and previous.get("dispatch") and latest_ticket
+                        and same_ticket(previous, ticket)):
+                    (execution_dir / "current.json").write_text(
+                        json.dumps(previous, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+                    (execution_dir / "current.md").write_text(render_execution_markdown(previous), encoding="utf-8")
+                    state_path = execution_dir / "state.json"
+                    if state_path.is_file():
+                        state = json.loads(state_path.read_text(encoding="utf-8"))
+                        state.update(status=previous.get("status"), fingerprint=previous.get("fingerprint"),
+                                     hook_status=(previous.get("hook") or {}).get("status"))
+                        state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
                     return ticket
                 # Reload ticket if builtin dispatch already rewrote it.
                 if latest_ticket and latest_ticket.get("dispatch"):

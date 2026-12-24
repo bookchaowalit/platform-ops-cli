@@ -1481,16 +1481,22 @@ LOCK_DIR_ENV = "BOOK_DEV_LOCK_DIR"
 
 
 class BuildRefused(RuntimeError):
-    """The build guard said no; nothing has started. status: busy, built_before or origin_unknown."""
+    """The run may not start; nothing has. status: busy, built_before, origin_unknown or unavailable."""
 
     def __init__(self, status: str, message: str) -> None:
         super().__init__(message)
         self.status = status
 
 
+def _push_url(repo_dir: Path) -> str:
+    """Where `git push origin` goes (pushurl and pushInsteadOf applied); empty when git cannot say."""
+    found = _git(repo_dir, "remote", "get-url", "--push", "origin")
+    return found.stdout.strip() if found.returncode == 0 else ""
+
+
 def _repo_key(repo_dir: Path) -> str:
-    """The repository a build targets: its origin (the same for every clone and URL spelling), else its path."""
-    url = _git(repo_dir, "config", "--get", "remote.origin.url").stdout.strip()
+    """The repository a build targets: its push URL (the same for every clone and spelling), else its path."""
+    url = _push_url(repo_dir)
     if not url:
         return str(repo_dir.resolve())
     url = re.sub(r"^[a-z][a-z0-9+.-]*://", "", url, flags=re.IGNORECASE)
@@ -1520,7 +1526,7 @@ def one_build(ticket: dict[str, Any], repo_dir: Path, again: bool = False) -> It
             raise BuildRefused("built_before", f"this ticket was built before ({built[-1]}): --again builds it anew")
         unasked = "origin could not be asked whether this ticket was built before"
         try:
-            listed = subprocess.run(["git", "-C", str(repo_dir), "ls-remote", "--heads", "origin",
+            listed = subprocess.run(["git", "-C", str(repo_dir), "ls-remote", "--heads", _push_url(repo_dir) or "origin",
                                      f"refs/heads/{prefix}*"], capture_output=True, text=True, timeout=120, check=False)
         except (OSError, subprocess.SubprocessError):
             raise BuildRefused("origin_unknown", unasked) from None
@@ -1755,9 +1761,15 @@ def open_pull_request(
     # Push exactly the reviewed commit, not whatever the branch points to now.
     # Repository hooks never run on the dispatcher's push; the builder cannot change config (guard).
     push = _git(worktree, "-c", "core.hooksPath=/dev/null", "push", "origin", f"{head}:refs/heads/{branch}")
-    # A push that timed out (124) may have landed: it counts as pushed.
-    if on_pushed and push.returncode in (0, 124):
+    arrived = push.returncode == 0
+    if push.returncode == 124:
+        # A push that timed out may or may not have landed: ask where it went.
+        listed = _git(worktree, "ls-remote", _push_url(worktree) or "origin", f"refs/heads/{branch}")
+        arrived = listed.returncode == 0 and listed.stdout.split()[:1] == [head]
+    if arrived and on_pushed:
         on_pushed(branch)
+    if push.returncode == 124 and not arrived:
+        return {"status": "push_unconfirmed", "error": _clean(push.stderr, 400)}
     if push.returncode != 0:
         return {"status": "push_failed", "error": _clean(push.stderr, 400)}
     gh = shutil.which("gh")
@@ -2720,6 +2732,30 @@ def update_ticket_dispatch(
     ticket_path.write_text(json.dumps(ticket, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def _pin_brief(ticket: dict[str, Any], brief: str | None, dispatch_dir: Path) -> dict[str, Any]:
+    """The ticket with its markdown copied into this run's folder: the queue may rewrite the shared file while
+    the builder and reviewer still read it. Unchanged when there is no markdown to copy."""
+    label = (ticket.get("outputs") or {}).get("markdown")
+    if brief is None:
+        try:
+            brief = (PROJECT_ROOT / (label or "data/runtime/agent-loop/book-dev/execution/current.md")).read_text(
+                encoding="utf-8", errors="replace")
+        except OSError:
+            return ticket
+    copy = dispatch_dir / "ticket.md"
+
+    def repoint(text: str) -> str:
+        return text.replace(label, str(copy)) if label else text
+
+    dispatch_dir.mkdir(parents=True, exist_ok=True)
+    copy.write_text(repoint(brief), encoding="utf-8")
+    pinned = {**ticket, "outputs": {**(ticket.get("outputs") or {}), "markdown": str(copy)}}
+    for key in ("agent_startup_prompt", "agent_prompt"):
+        if isinstance(pinned.get(key), str):
+            pinned[key] = repoint(pinned[key])
+    return pinned
+
+
 def dispatch(
     *,
     ticket_path: Path = DEFAULT_TICKET,
@@ -2742,8 +2778,10 @@ def dispatch(
     goal_budget_usd: float = DEFAULT_GOAL_BUDGET_USD,
     again: bool = False,
     ticket: dict[str, Any] | None = None,
+    brief: str | None = None,
 ) -> dict[str, Any]:
-    """ticket is the already loaded content of ticket_path; without it the file is read once.
+    """ticket is the already loaded content of ticket_path; without it the file is read once. brief is the
+    ticket's markdown; without it the file the ticket names is read once.
 
     A live build-review run that may open a PR goes through one_build (raises BuildRefused)."""
     if mode not in MODES:
@@ -2795,10 +2833,17 @@ def dispatch(
     dispatch_dir = ticket_path.parent / "dispatch" / stamp
     if reviewer:
         # Dry runs write nothing, and a subtask child (no PR) belongs to the build that holds the lock.
+        if not dry_run and open_pr:
+            # Before origin is asked: a missing CLI is not an origin failure.
+            availability = provider_availability()
+            missing = [n for n in (selected_providers[0], reviewer) if not _trusted_cli(availability[n]["command"])]
+            if missing:
+                raise BuildRefused("unavailable", f"CLI not found: {', '.join(missing)}")
         guard = contextlib.nullcontext(None) if dry_run or not open_pr else one_build(ticket, repo_dir, again)
         with guard as record:
             dispatch_dir.mkdir(parents=True, exist_ok=True)
             escalation_model = os.environ.get(ESCALATION_MODEL_ENV) or DEFAULT_ESCALATION_MODEL
+            run_ticket = _pin_brief(ticket, brief, dispatch_dir)
             options = dict(
                 builder=selected_providers[0], reviewer=reviewer, repo_dir=repo_dir, max_turns=max_turns,
                 timeout_sec=timeout_sec, builder_model=builder_model, reviewer_model=reviewer_model,
@@ -2813,12 +2858,12 @@ def dispatch(
                          and not goal)
             if plan_jobs:
                 overall, results, flow = planned_build(
-                    ticket=ticket, ticket_path=ticket_path, dispatch_dir=dispatch_dir, stamp=stamp,
+                    ticket=run_ticket, ticket_path=ticket_path, dispatch_dir=dispatch_dir, stamp=stamp,
                     planner_model=escalation_model, open_pr=open_pr, on_pushed=record, **options,
                 )
             else:
                 overall, results, flow = build_review(
-                    ticket=ticket, dispatch_dir=dispatch_dir, stamp=stamp, dry_run=dry_run, open_pr=open_pr,
+                    ticket=run_ticket, dispatch_dir=dispatch_dir, stamp=stamp, dry_run=dry_run, open_pr=open_pr,
                     base_override=base_override, goal=goal, goal_budget_usd=goal_budget_usd if goal else None,
                     on_pushed=record, **options,
                 )
@@ -2827,7 +2872,7 @@ def dispatch(
             overall=overall, results=results, max_turns=max_turns, timeout_sec=timeout_sec,
             write_ticket=write_ticket, flow=flow,
         )
-    prompt = build_prompt(ticket, mode=mode)
+    prompt = build_prompt(_pin_brief(ticket, brief, dispatch_dir), mode=mode)
     prompt_file = write_prompt_file(prompt, dispatch_dir)
 
     results: list[dict[str, Any]] = []

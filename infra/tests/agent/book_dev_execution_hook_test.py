@@ -68,6 +68,7 @@ def one_build_through_hook(root: Path) -> None:
     subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
     chosen = candidate()
     chosen["repository"]["path"] = str(repo)
+    chosen["task"]["description"] = ""  # acceptance then comes from the ticket brief
     report = {"contract": "c", "generated_at": "2026-08-11T00:00:00+00:00", "candidates": [chosen]}
 
     def built(**kwargs):
@@ -82,6 +83,8 @@ def one_build_through_hook(root: Path) -> None:
         return json.loads((execution_dir / "current.json").read_text(encoding="utf-8"))
 
     with mock.patch.dict(os.environ, {bd.LOCK_DIR_ENV: str(root / "locks"), "BOOK_DEV_PLANNER": "none"}), \
+            mock.patch.object(bd, "resolve_claude_cmd", return_value=["claude"]), \
+            mock.patch.object(bd, "resolve_codex_cmd", return_value=["codex"]), \
             mock.patch.object(bd, "build_review", side_effect=built) as builds:
         with bd.one_build(bd.load_ticket(_queued(root, report)), repo):
             busy = queue()
@@ -90,9 +93,15 @@ def one_build_through_hook(root: Path) -> None:
 
         first = queue()
         assert first["hook"]["status"] == "dispatched" and builds.call_count == 1, first["hook"]
+        earlier = on_disk()
+        assert earlier["dispatch"]["overall_status"] == "dispatched"
         again = queue()
         assert again["hook"]["status"] == "built_before" and builds.call_count == 1, again["hook"]
-        assert again["status"] == "queued" and on_disk()["hook"]["status"] == "built_before"
+        assert again["status"] == "queued" and on_disk() == earlier, "a refused --force keeps the earlier result"
+        with mock.patch.object(bd, "resolve_codex_cmd", return_value=None):
+            missing = queue()
+        assert missing["hook"]["status"] == "unavailable" and missing["hook"]["invoked"] is False, missing["hook"]
+        assert on_disk() == earlier
 
         # Another ticket takes current.json between queueing and dispatch: the queued one is built, the other kept.
         real = bd.dispatch
@@ -100,13 +109,26 @@ def one_build_through_hook(root: Path) -> None:
 
         def swapped(**kwargs):
             (execution_dir / "current.json").write_text(other, encoding="utf-8")
+            (execution_dir / "current.md").write_text("brief of the other ticket\n", encoding="utf-8")
             return real(**kwargs)
+
+        seen: list[str] = []
+
+        def reading(**kwargs):
+            seen.append(bd._acceptance(kwargs["ticket"]))
+            seen.append(bd.build_prompt(kwargs["ticket"], mode="implement"))
+            return built(**kwargs)
+
+        builds.side_effect = reading
 
         chosen["task"]["id"] = 2200
         with mock.patch.object(bd, "dispatch", side_effect=swapped):
             queue()
         assert builds.call_args.kwargs["ticket"]["selected"]["task"]["id"] == 2200
         assert (execution_dir / "current.json").read_text(encoding="utf-8") == other
+        assert "repo-2135" in seen[0] and "other ticket" not in seen[0], seen[0]
+        assert str(execution_dir / "current.md") not in seen[1], seen[1]
+        builds.side_effect = built
 
         origin.rename(root / "gone")
         chosen["task"]["id"] = 2300
