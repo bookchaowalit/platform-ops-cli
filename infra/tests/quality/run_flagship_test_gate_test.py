@@ -71,6 +71,25 @@ class FlagshipTestGateTests(unittest.TestCase):
             self.assertEqual(result.status, "fail")
             self.assertIn("uv sync --frozen", result.reason)
 
+    def test_setup_command_is_named_without_any_python(self) -> None:
+        with patch.object(self.mod.shutil, "which", return_value=None):
+            result = self.run_job_target({})
+        self.assertEqual(result.status, "fail")
+        self.assertIn("uv sync --frozen", result.reason)
+
+    def test_old_dotenv_is_refused_even_with_asserts_stripped(self) -> None:
+        check = self.job_target()["setup_check"]
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "pytest.py").write_text("")
+            info = Path(tmp) / "python_dotenv-0.dist-info"
+            info.mkdir()
+            for version, accepted in (("1.1.0", False), ("1.2.0", True)):
+                (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: python-dotenv\nVersion: {version}\n")
+                for optimize in ("", "1"):
+                    with self.subTest(version=version, optimize=optimize), \
+                            patch.dict(os.environ, {"PYTHONPATH": tmp, "PYTHONOPTIMIZE": optimize}):
+                        self.assertEqual(self.mod.setup_ready(sys.executable, check), accepted)
+
     def test_job_scraper_env_file_is_not_loaded(self) -> None:
         self.assertEqual(self.job_target()["env"]["PYTHON_DOTENV_DISABLED"], "1")
 

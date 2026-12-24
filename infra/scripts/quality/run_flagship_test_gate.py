@@ -207,14 +207,14 @@ def execute_target(target: dict[str, Any], book_dev_root: str) -> TargetResult:
             status = "skip" if ("go.sum" in ready or not required) else "fail"
             return TargetResult(tid, display, status, 0.0, reason=ready)
     elif kind == "python":
-        ready = python_ready(cwd)
-        if ready:
-            status = "skip" if not required else "fail"
-            return TargetResult(tid, display, status, 0.0, reason=ready)
         # A target with `setup` needs its own locked environment, not the system interpreter.
         if target.get("setup") and not setup_ready(package_python(cwd), str(target.get("setup_check") or "import pytest")):
             reason = f"test environment missing or too old (run {target['setup']} in package)"
             return TargetResult(tid, display, "fail" if required else "skip", 0.0, reason=reason)
+        ready = python_ready(cwd)
+        if ready:
+            status = "skip" if not required else "fail"
+            return TargetResult(tid, display, status, 0.0, reason=ready)
     else:
         return TargetResult(tid, display, "error", 0.0, reason=f"unknown kind: {kind}")
 
