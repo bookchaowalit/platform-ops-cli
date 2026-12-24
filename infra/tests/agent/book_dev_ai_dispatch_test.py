@@ -52,11 +52,36 @@ def timed_out_push_tests(tmp: Path) -> None:
 
     for branch, arrives, want in (("ai/lost", False, []), ("ai/landed", True, ["ai/landed"])):
         noted: list[str] = []
-        with mock.patch.object(bd, "_git", side_effect=timed_out(arrives)):
+        with mock.patch.object(bd, "_git", side_effect=timed_out(arrives)), \
+                mock.patch.object(bd.shutil, "which", return_value=None):  # no real gh: how far it got is enough
             out = bd.open_pull_request(repo, branch=branch, base_branch="main", head=head, title="t", body="b",
                                        on_pushed=noted.append)
         assert noted == want, (branch, out, noted)
-        assert out["status"] == ("push_failed" if arrives else "push_unconfirmed"), out
+        assert out["status"] == ("pr_failed" if arrives else "push_unconfirmed"), out
+
+
+def own_folder_tests(tmp: Path) -> None:
+    """Two runs of one second get two folders, and an old ticket is briefed from itself, not from the shared file."""
+    import book_dev_ai_dispatch as bd
+
+    wanted = tmp / "dispatch" / "s"
+    assert [bd._own_dir(wanted).name for _ in range(3)] == ["s", "s-2", "s-3"]
+    history = tmp / "history" / "old.json"
+    history.parent.mkdir()
+    history.write_text(json.dumps({"selected": {"task": {"id": 5, "title": "the old one"}}}), encoding="utf-8")
+    briefs: list[str | None] = []
+
+    def pinned(_ticket, brief, _dir):
+        briefs.append(brief)
+        raise RuntimeError("far enough")
+
+    with mock.patch.object(bd, "_pin_brief", side_effect=pinned), \
+            mock.patch.object(bd, "resolve_repo_dir", return_value=tmp):
+        try:
+            bd.dispatch(ticket_path=history, providers=["claude"], dry_run=True)
+        except RuntimeError:
+            pass
+    assert briefs and "the old one" in briefs[0], briefs
 
 
 def push_url_tests(tmp: Path) -> None:
@@ -2616,6 +2641,8 @@ def main() -> int:
         one_build_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         timed_out_push_tests(Path(temp_dir))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        own_folder_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         push_url_tests(Path(temp_dir))
 

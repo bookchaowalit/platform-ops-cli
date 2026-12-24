@@ -1768,10 +1768,9 @@ def open_pull_request(
         arrived = listed.returncode == 0 and listed.stdout.split()[:1] == [head]
     if arrived and on_pushed:
         on_pushed(branch)
-    if push.returncode == 124 and not arrived:
-        return {"status": "push_unconfirmed", "error": _clean(push.stderr, 400)}
-    if push.returncode != 0:
-        return {"status": "push_failed", "error": _clean(push.stderr, 400)}
+    if not arrived:  # a timed-out push that did land goes on to its pull request
+        return {"status": "push_unconfirmed" if push.returncode == 124 else "push_failed",
+                "error": _clean(push.stderr, 400)}
     gh = shutil.which("gh")
     if not gh:
         return {"status": "pr_failed", "error": "gh CLI not found; branch was pushed"}
@@ -2732,6 +2731,18 @@ def update_ticket_dispatch(
     ticket_path.write_text(json.dumps(ticket, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def _own_dir(wanted: Path) -> Path:
+    """`wanted`, or the next free name: another ticket of this queue may start in the same second."""
+    path, n = wanted, 1
+    while True:
+        try:
+            path.mkdir(parents=True)
+            return path
+        except FileExistsError:
+            n += 1
+            path = wanted.with_name(f"{wanted.name}-{n}")
+
+
 def _pin_brief(ticket: dict[str, Any], brief: str | None, dispatch_dir: Path) -> dict[str, Any]:
     """The ticket with its markdown copied into this run's folder: the queue may rewrite the shared file while
     the builder and reviewer still read it. Unchanged when there is no markdown to copy."""
@@ -2829,6 +2840,12 @@ def dispatch(
         raise ValueError("execution ticket has no selected candidate to dispatch")
     repo_dir = resolve_repo_dir(ticket)
 
+    if brief is None and ticket_path.parent.name == "history":
+        # An old ticket still names the shared markdown, which is another ticket's by now: its brief comes from itself.
+        from book_dev_execution_hook import render_execution_markdown  # local import
+        brief = render_execution_markdown(ticket)
+
+    own_dir = _own_dir if stamp is None and not dry_run else lambda path: path  # a given stamp names the folder
     stamp = stamp or _now_stamp()
     dispatch_dir = ticket_path.parent / "dispatch" / stamp
     if reviewer:
@@ -2841,6 +2858,7 @@ def dispatch(
                 raise BuildRefused("unavailable", f"CLI not found: {', '.join(missing)}")
         guard = contextlib.nullcontext(None) if dry_run or not open_pr else one_build(ticket, repo_dir, again)
         with guard as record:
+            dispatch_dir = own_dir(dispatch_dir)
             dispatch_dir.mkdir(parents=True, exist_ok=True)
             escalation_model = os.environ.get(ESCALATION_MODEL_ENV) or DEFAULT_ESCALATION_MODEL
             run_ticket = _pin_brief(ticket, brief, dispatch_dir)
@@ -2872,6 +2890,7 @@ def dispatch(
             overall=overall, results=results, max_turns=max_turns, timeout_sec=timeout_sec,
             write_ticket=write_ticket, flow=flow,
         )
+    dispatch_dir = own_dir(dispatch_dir)
     prompt = build_prompt(_pin_brief(ticket, brief, dispatch_dir), mode=mode)
     prompt_file = write_prompt_file(prompt, dispatch_dir)
 
