@@ -100,6 +100,12 @@ def package_python(cwd: Path) -> str | None:
     return None
 
 
+def has_pytest(python: str | None) -> bool:
+    if python is None:
+        return False
+    return subprocess.run([python, "-c", "import pytest"], capture_output=True, check=False).returncode == 0
+
+
 def run_command(
     command: list[str],
     cwd: Path,
@@ -177,6 +183,10 @@ def execute_target(target: dict[str, Any], book_dev_root: str) -> TargetResult:
             )
         return TargetResult(tid, display, "pass", 0.0, reason="expected files present")
 
+    armed = [str(name) for name in target.get("refuse_env") or [] if str(name) in os.environ]
+    if armed:
+        return TargetResult(tid, display, "fail", 0.0, reason=f"must be unset: {', '.join(armed)}")
+
     required = bool(target.get("required", False))
     if kind == "npm":
         ready = npm_ready(cwd)
@@ -194,6 +204,10 @@ def execute_target(target: dict[str, Any], book_dev_root: str) -> TargetResult:
         if ready:
             status = "skip" if not required else "fail"
             return TargetResult(tid, display, status, 0.0, reason=ready)
+        # A target with `setup` needs its own locked environment, not the system interpreter.
+        if target.get("setup") and not has_pytest(package_python(cwd)):
+            reason = f"test environment missing (run {target['setup']} in package)"
+            return TargetResult(tid, display, "fail" if required else "skip", 0.0, reason=reason)
     else:
         return TargetResult(tid, display, "error", 0.0, reason=f"unknown kind: {kind}")
 

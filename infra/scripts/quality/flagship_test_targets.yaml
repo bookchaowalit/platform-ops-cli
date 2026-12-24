@@ -133,8 +133,10 @@ targets:
     tier: A
     path: github/bookchaowalit/public/book-apps/tools/career-job-scraper
     kind: python
-    # Offline suite (fixtures only). It refuses to start when a live-send switch is set.
+    # Offline suite (fixtures only); never run it with live sending armed.
     command: ["python3", "-m", "pytest", "-q"]
+    refuse_env: [BOOK_JOB_LIVE_SEND_ENABLED, BOOK_JOB_SEND_UNLOCK]
+    setup: uv sync --frozen
     env:
       PYTHONUTF8: "1"
     timeout_sec: 300
