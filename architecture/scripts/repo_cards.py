@@ -238,6 +238,10 @@ def schema_of(name: str) -> str:
     return clean(parts[-2]) if len(parts) > 1 and "{" not in parts[-2] else ""
 
 
+def qualified(name: str) -> str:
+    return f"{schema_of(name)}.{clean(name)}".lstrip(".")
+
+
 def names_in(listed: str) -> str:
     return ", ".join(clean(part) for part in listed.split(","))
 
@@ -255,7 +259,7 @@ def add_column(table: Table, part: str) -> None:
     if re.search(r"PRIMARY\s+KEY", rules, re.I):
         table.primary.append(name)
     for target in REFERENCES.findall(rules):
-        table.refs.append((name, clean(target)))
+        table.refs.append((name, qualified(target)))
 
 
 def add_part(table: Table, part: str) -> None:
@@ -269,13 +273,12 @@ def add_part(table: Table, part: str) -> None:
     foreign = re.search(r"FOREIGN\s+KEY\s*\(([^)]*)\)", part, re.I)
     target = REFERENCES.search(part)
     if foreign and target:
-        table.refs.append((names_in(foreign.group(1)), clean(target.group(1))))
+        table.refs.append((names_in(foreign.group(1)), qualified(target.group(1))))
 
 
 def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
     """Apply CREATE, ALTER and DROP TABLE in the order they appear."""
-    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
-    text = re.sub(r"--[^\n]*", " ", text)
+    text = re.sub(r"'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*", lambda m: m.group(0) if m.group(0)[0] == "'" else " ", text, flags=re.S)
     text = QUOTED.sub(lambda m: "''" if TABLE_DDL.search(m.group(0)) and not m.group(1) else m.group(0), text)
     events: list[tuple[int, str, re.Match[str]]] = []
     for kind, pattern in (("create", CREATE), ("alter", ALTER), ("drop", DROP), ("uncheck", UNCHECK), ("unique", UNIQUE_INDEX)):
@@ -316,6 +319,8 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                 tables[name] = table
         elif name in tables:
             alter(tables, tables[name], match.group(2))
+        for table in tables.values():  # "audit.events" stays only where that is how the table is listed
+            table.refs = [(c, target if target in tables else target.split(".")[-1]) for c, target in table.refs]
 
 
 def read_embedded(blocks: list[tuple[str, str]], tables: dict[str, Table]) -> None:
@@ -396,10 +401,14 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
             table.constraints = [word.sub(new, c) for c in table.constraints]
             table.primary = [new if c == old else c for c in table.primary]
             table.refs = [(re.sub(rf"\b{old}\b", new, columns), target) for columns, target in table.refs]
+            table.unique = [frozenset(new if c == old else c for c in key) for key in table.unique]
         elif m := re.match(r'RENAME\s+TO\s+("?\w+"?)', action, re.I):
             rename(tables, table, clean(m.group(1)))
         elif m := re.match(r"DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?\"?(\w+)", action, re.I):
             named = m.group(1).lower()
+            for rule in table.constraints:
+                if re.match(rf'CONSTRAINT\s+"?{named}\b', rule, re.I) and (key := re.search(r"FOREIGN\s+KEY\s*\(([^)]*)\)", rule, re.I)):
+                    table.refs = [r for r in table.refs if r[0] != names_in(key.group(1))]
             table.constraints = [c for c in table.constraints if not re.match(rf'CONSTRAINT\s+"?{named}\b', c, re.I)]
             for i, (column, kind, rules) in enumerate(table.columns):  # PostgreSQL's own names for inline rules
                 if named == f"{table.name}_{column}_check":
@@ -412,6 +421,26 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
                 table.columns[i] = (column, kind, rules)
         elif m := re.match(r"ADD\s+(CONSTRAINT\s+.+|PRIMARY\s+KEY.+|FOREIGN\s+KEY.+|UNIQUE.+|CHECK.+)$", action, re.I):
             add_part(table, m.group(1))
+
+
+def revision_order(found: list[tuple[ast.Module, str]]) -> list[tuple[ast.Module, str]]:
+    """Alembic files in the order of their down_revision chain, whatever they are called."""
+    def ids(tree: ast.Module, wanted: str) -> list[str]:
+        for node in tree.body:
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target if isinstance(node, ast.AnnAssign) else None
+            if isinstance(target, ast.Name) and target.id == wanted and node.value is not None:  # type: ignore[attr-defined]
+                return [str(n.value) for n in ast.walk(node.value) if isinstance(n, ast.Constant) and isinstance(n.value, str)]  # type: ignore[attr-defined]
+        return []
+
+    waiting, known, out = list(found), {i for tree, _ in found for i in ids(tree, "revision")}, []
+    done: set[str] = set()
+    while waiting:
+        ready = [f for f in waiting if all(p in done or p not in known for p in ids(f[0], "down_revision"))] or waiting
+        for item in ready:
+            waiting.remove(item)
+            done.update(ids(item[0], "revision"))
+        out += ready
+    return out
 
 
 def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
@@ -583,6 +612,8 @@ SERVED = re.compile(r"^/(api|v\d+|health|healthz|ready|readyz|livez|metrics|mcp|
 def compared_paths(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
     """Routes of a hand-written server: ``method == "GET" and path == "/ready"`` or ``def do_GET``."""
     out: list[tuple[str, str, str]] = []
+    if any(isinstance(n, ast.Call) and ast.unparse(n.func).split(".")[-1] in {"FastAPI", "APIRouter"} for n in ast.walk(tree)):
+        return out  # the framework declares the routes; a comparison there is middleware or an error handler
 
     def strings(node: ast.AST) -> list[str]:
         items = node.elts if isinstance(node, (ast.Tuple, ast.List, ast.Set)) else [node]
@@ -609,6 +640,8 @@ def compared_paths(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
     return out
 
 
+# Build scripts, browser fixtures and service workers handle paths, but not as this repository's server.
+NOT_SERVED = re.compile(r"(^|/)(scripts|public|static|fixtures|mocks|e2e|\.storybook)/|(^|/)(sw|service-worker|sitemap)\.[cm]?[jt]s$")
 JS_ROUTE = re.compile(r"\b(\w*(?:app|router|api|server|routes?))\.(get|post|put|patch|delete)\(\s*[`'\"](/[^`'\"\s]*)[`'\"]", re.I)
 JS_PATH = re.compile(r"(?:pathname|path|url\.pathname)\s*===?\s*[`'\"](/[^`'\"\s]*)[`'\"]")
 GO_GROUP = re.compile(r"\b(\w+)\s*:?=\s*(\w+)\.Group\(\s*\"([^\"]*)\"")
@@ -768,6 +801,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
             facts.cell_spec = yaml.safe_load((root / "cell.yaml").read_text()) or {}
         mounted: dict[str, str] = {}
         embedded: list[tuple[str, str]] = []
+        revisions: list[tuple[ast.Module, str]] = []
         postgres = any(f.endswith(".sql") and "postgres" in f and usable(f) for f in facts.files)
         for path in facts.files:
             if postgres and "sqlite" in path:
@@ -799,15 +833,19 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                     continue
                 facts.routes += python_routes(tree, path)
                 mounted |= mounts(tree)
-                alembic(tree, path, facts.tables)
+                if "op." in text:
+                    revisions.append((tree, path))
                 found = [(node.lineno, value) for node in ast.walk(tree)
                          if (value := literal(node)) and re.search(r"\b(CREATE|ALTER)\s+TABLE\b", value, re.I)]
                 embedded += [(value.replace("{…}.", ""), path) for _, value in sorted(found)]
             elif suffix != ".sh":
-                facts.routes += script_routes(text, path)
+                if not NOT_SERVED.search(path):
+                    facts.routes += script_routes(text, path)
                 if "CREATE TABLE" in text:
                     for chunk in re.findall(r"`([^`]*CREATE TABLE[^`]*)`", text, re.S):
                         read_sql(chunk, path, facts.tables)
+        for tree, path in revision_order(revisions):
+            alembic(tree, path, facts.tables)
         read_embedded(embedded, facts.tables)
     seen: set[tuple[str, str]] = set()
     unique = []
@@ -1071,10 +1109,23 @@ def render_data(facts: Facts) -> str:
     return "\n".join(out).rstrip() + "\n"
 
 
+# CRM_API_ORIGIN, IDENTITY_SHADOW_URL, NEXT_PUBLIC_GOALS_URL ...: the address of a system under the caller's own name for it.
+SERVICE_SETTING = re.compile(r"^(?:NEXT_PUBLIC_|EMPIRE_|SOLO_)?([A-Z][A-Z0-9_]*?)(?:_LEDGER|_SHADOW)?(?:_API)?_(?:ORIGIN|URL|BASE_URL|API)$")
+
+
+def named_system(key: str, systems: dict[str, str]) -> str:
+    """The repository behind a setting whose stem is exactly a system id (with or without `platform-` or `-api`)."""
+    if not (found := SERVICE_SETTING.match(key)):
+        return ""
+    stem = found.group(1).lower().replace("_", "-")
+    return next((systems[i] for i in (stem, f"platform-{stem}", f"{stem}-api") if i in systems), "")
+
+
 def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, str]]:
     """(caller, callee, evidence): a registered host in code, an owned package, or a named service setting."""
     hosts: dict[str, str] = {}
     settings: dict[str, str] = {}
+    systems: dict[str, str] = {}
     platform = ""
     for row in hub.systems:
         repo = row.get("repo")
@@ -1083,9 +1134,10 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
         host = urlsplit(system_url(row)).hostname
         if host:
             hosts[host.lower()] = repo["name"]
+        systems[row["id"]] = repo["name"]
         settings[f"EMPIRE_{row['id'].upper().replace('-', '_')}_API"] = repo["name"]
         if row["id"] == "empire-platform":
-            settings["EMPIRE_PLATFORM_URL"] = platform = repo["name"]
+            settings["EMPIRE_PLATFORM_URL"] = settings["EMPIRE_TASKS_API"] = platform = repo["name"]
     names = {slug(n): n for n in all_facts}
     edges: dict[tuple[str, str], str] = {}
     for full_name, facts in all_facts.items():
@@ -1093,8 +1145,9 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
             if host in hosts and hosts[host] != full_name:
                 edges.setdefault((full_name, hosts[host]), f"host `{host}` in `{source}`")
         for key, source in sorted(facts.env.items()):
-            if key in settings and settings[key] != full_name:
-                edges.setdefault((full_name, settings[key]), f"setting `{key}` in `{source}`")
+            target = settings.get(key) or named_system(key, systems)
+            if target and target != full_name:
+                edges.setdefault((full_name, target), f"setting `{key}` in `{source}`")
         if facts.cell_spec and platform in all_facts:
             edges.setdefault((full_name, platform), "a cell: authorization, execution records and the graph")
         for package in sorted(facts.packages):
@@ -1290,6 +1343,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fetch", action="store_true", help="git fetch every clone first")
     parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when a card is stale")
     args = parser.parse_args(argv)
+    if (Path.home() / ".cache" / "solo-empire").resolve() in args.out.resolve().parents:
+        print(f"repo_cards: {args.out} is a read-only snapshot; make a copy with `task arch:pull`", file=sys.stderr)
+        return 2
     warnings.simplefilter("ignore", SyntaxWarning)  # from the repositories' own code
     registry = args.registry or args.hub / "repository-catalog"
     if not (registry / "registries" / "online-systems.yaml").is_file():

@@ -168,6 +168,33 @@ def upgrade():
             with self.assertRaises(SystemExit):
                 rc.apply({"repos/a.md": rc.MARKER}, out, False)
 
+    def test_setting_names_a_system(self) -> None:
+        systems = {"crm": "o/sales-crm", "identity": "o/platform-identity", "platform-data": "o/platform-data", "finance-api": "o/finance-api"}
+        for key, want in {"EMPIRE_CRM_LEDGER_API": "o/sales-crm", "IDENTITY_SHADOW_URL": "o/platform-identity", "DATA_API_URL": "o/platform-data",
+                          "FINANCE_API_URL": "o/finance-api", "CRM_DATABASE_URL": "", "COMMUNICATION_PUBLIC_URL": "", "DATABASE_URL": ""}.items():
+            self.assertEqual(rc.named_system(key, systems), want, key)
+        for path, no in {"scripts/a.mjs": True, "public/sw.js": True, "src/worker.ts": False, "api/media/http.ts": False}.items():
+            self.assertEqual(bool(rc.NOT_SERVED.search(path)), no, path)
+
+    def test_comments_targets_and_dropped_keys(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE sales.events (id int PRIMARY KEY); CREATE TABLE audit.events (id int PRIMARY KEY);
+            CREATE TABLE t (label text DEFAULT 'a--b', id int); -- it's a comment
+            CREATE TABLE c (a int REFERENCES audit.events (id), b int, d int, CONSTRAINT fk_b FOREIGN KEY (b) REFERENCES sales.events (id));
+            CREATE UNIQUE INDEX one ON c (a); ALTER TABLE c RENAME COLUMN a TO z; ALTER TABLE c DROP CONSTRAINT fk_b;""", "1.sql", tables)
+        self.assertEqual([c[0] for c in tables["t"].columns], ["label", "id"])
+        self.assertEqual(tables["c"].refs, [("z", "audit.events")])
+        self.assertTrue(tables["c"].one_at_most("z"))
+
+    def test_revisions_follow_their_chain(self) -> None:
+        second = rc.ast.parse('revision = "b"\ndown_revision: str = "a"')
+        first = rc.ast.parse('revision = "a"\ndown_revision = None')
+        self.assertEqual([p for _, p in rc.revision_order([(second, "0.py"), (first, "1.py")])], ["1.py", "0.py"])
+
+    def test_framework_comparisons_are_not_routes(self) -> None:
+        tree = rc.ast.parse('app = FastAPI()\nif request.url.path.startswith("/v1/service/"): pass')
+        self.assertEqual(rc.compared_paths(tree, "a.py"), [])
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
