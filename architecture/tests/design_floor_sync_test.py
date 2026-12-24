@@ -214,6 +214,21 @@ class DesignFloorSyncTests(unittest.TestCase):
         self.assertEqual((code, len(self.prs)), (1, 1), out)
         self.assertIn("1 problem(s)", out)
 
+    def test_a_manual_branch_that_replaces_an_edited_copy_is_left_alone(self):
+        self.app("behind", self.old)
+        origin, branch = self.root / "origins/behind", "design-floor/preset-saas-1.1.0"
+        for subject in ("by hand", "design: shared theme by hand"):
+            (origin / "own.css").write_text(self.old.replace("#111111", "#333333"))
+            git("add", ".", cwd=origin)
+            git("commit", "-qm", "own", "--allow-empty", cwd=origin)
+            git("checkout", "-qB", branch, cwd=origin)
+            (origin / "own.css").write_text(self.new)
+            git("commit", "-qam", subject, cwd=origin)
+            tip = git("rev-parse", "HEAD", cwd=origin)
+            git("checkout", "-q", "main", cwd=origin)
+            self.assertEqual((self.sync()[0], self.prs), (1, {}))
+            self.assertEqual(git("rev-parse", branch, cwd=origin), tip)
+
     def test_a_mistyped_name_stops(self):
         (self.root / "apps").mkdir()
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):

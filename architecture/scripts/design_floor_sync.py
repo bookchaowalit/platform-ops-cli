@@ -25,6 +25,7 @@ import design_floor_drift as drift
 
 DEFAULT_THEMES = ["preset-saas"]
 NO_REMOTE = "no remote"
+TITLE = "design: shared theme "
 
 
 def run(*args: str, cwd: Path | None = None) -> str:
@@ -76,7 +77,7 @@ def vendored(repo: Path, commit: str, name: str) -> list[str]:
     )
     if done.returncode > 1:
         raise RuntimeError(done.stderr.strip()[:300])
-    paths = [line.split(":", 1)[1] for line in done.stdout.splitlines()]
+    paths = [line.split(":", 1)[1] for line in done.stdout.split("\n")[:-1]]
     # The floor's own source holds the reference, not a copy of it.
     return [p for p in paths if "design-floor/fixtures/" not in p and p != f"architecture/{drift.FLOOR.name}/presets/{Path(p).name}"]
 
@@ -108,11 +109,18 @@ def leftover(repo: Path, branch: str, css: str) -> str:
     tip, *parents = run("git", "rev-list", "--parents", "-n", "1", "FETCH_HEAD", cwd=repo).split()
     if len(parents) != 1 or run("git", "merge-base", parents[0], "origin/HEAD", cwd=repo).strip() != parents[0]:
         return ""
-    rows = run("git", "-c", "core.quotePath=false", "diff", "--raw", "--no-renames", parents[0], tip, cwd=repo).splitlines()
+    if not run("git", "log", "-1", "--format=%s", tip, cwd=repo).startswith(TITLE):
+        return ""
+    releases = drift.load_releases()
+    rows = run("git", "-c", "core.quotePath=false", "diff", "--raw", "--no-renames", parents[0], tip, cwd=repo).split("\n")[:-1]
     same = bool(rows)
     for row in rows:
         (old_mode, new_mode, _, _, status), path = row[1:].split("\t")[0].split(), row.split("\t", 1)[1]
-        same = same and status == "M" and old_mode == new_mode and run("git", "show", f"{tip}:{path}", cwd=repo) == css
+        if status != "M" or old_mode != new_mode or run("git", "show", f"{tip}:{path}", cwd=repo) != css:
+            return ""
+        before = drift.parse_text(run("git", "show", f"{parents[0]}:{path}", cwd=repo))
+        if not before or drift.classify(before, releases) in ("edited", "unknown"):  # this tool never replaces those
+            return ""
     return tip if same else ""
 
 
@@ -142,7 +150,7 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_
     if not open_prs:
         return "would open a pull request"
     base = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo).strip().split("/", 1)[1]
-    title = f"design: shared theme {name} {old} -> {latest['version']}"
+    title = f"{TITLE}{name} {old} -> {latest['version']}"
     push(repo, commit, branch, title, paths, source, leftover(repo, branch, source.read_text(encoding="utf-8")))
     body = (
         f"Updates the vendored shared theme `{name}` from {old} to {latest['version']}, unchanged from its reference "
