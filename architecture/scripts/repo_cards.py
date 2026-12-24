@@ -204,6 +204,8 @@ NAME = r'(?:[\w{}"`]+\.)?["`]?[\w{}]+["`]?'
 CREATE = re.compile(rf"CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({NAME})\s*\(", re.I)
 ALTER = re.compile(rf"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?({NAME})\s+([^;]+);", re.I)
 DROP = re.compile(rf"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?({NAME})", re.I)
+# A migration that looks up and drops every one-column CHECK of a column (the cells' own pattern).
+UNCHECK = re.compile(r"conrelid\s*=\s*'([^']+)'::regclass\s+AND\s+contype\s*=\s*'c'[^;]*?attname\s*=\s*'(\w+)'[^;]*?LOOP\s+EXECUTE\s+format\('ALTER\s+TABLE\s+\S+\s+DROP\s+CONSTRAINT", re.I)
 REFERENCES = re.compile(rf"REFERENCES\s+({NAME})", re.I)
 TABLE_LEVEL = re.compile(r"^(CONSTRAINT|PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE|CHECK|EXCLUDE|LIKE)\b", re.I)
 COLUMN_RULE = re.compile(r"\b(NOT\s+NULL|NULL|DEFAULT|CHECK|PRIMARY\s+KEY|UNIQUE|REFERENCES|GENERATED|CONSTRAINT|COLLATE)\b", re.I)
@@ -248,7 +250,7 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
     text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
     text = re.sub(r"--[^\n]*", " ", text)
     events: list[tuple[int, str, re.Match[str]]] = []
-    for kind, pattern in (("create", CREATE), ("alter", ALTER), ("drop", DROP)):
+    for kind, pattern in (("create", CREATE), ("alter", ALTER), ("drop", DROP), ("uncheck", UNCHECK)):
         events += [(m.start(), kind, m) for m in pattern.finditer(text)]
     for _, kind, match in sorted(events, key=lambda e: e[0]):
         name = clean(match.group(1))
@@ -256,6 +258,11 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
             continue
         if kind == "drop":
             tables.pop(name, None)
+        elif kind == "uncheck":
+            if name in tables:
+                table, column = tables[name], match.group(2).lower()
+                table.columns = [(c, k, without_check(r) if c == column else r) for c, k, r in table.columns]
+                table.constraints = [c for c in table.constraints if not re.match(rf'CONSTRAINT\s+"?{name}_{column}_check\b', c, re.I)]
         elif kind == "create":
             end = balanced(text, match.end() - 1)
             if end < 0:
@@ -275,10 +282,38 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
             alter(tables, tables[name], match.group(2))
 
 
+def without_check(rules: str) -> str:
+    while found := re.search(r"\bCHECK\s*\(", rules, re.I):
+        end = balanced(rules, found.end() - 1)
+        if end < 0:
+            break
+        rules = f"{rules[:found.start()].rstrip()} {rules[end:].lstrip()}".strip()
+    return rules
+
+
+def alter_column(table: Table, name: str, change: str) -> None:
+    for i, (column, kind, rules) in enumerate(table.columns):
+        if column != name:
+            continue
+        if m := re.match(r"(?:SET\s+DATA\s+)?TYPE\s+(.+?)(?:\s+USING\b.*)?$", change, re.I | re.S):
+            kind = m.group(1).strip()
+        elif re.match(r"DROP\s+NOT\s+NULL", change, re.I):
+            rules = re.sub(r"\bNOT\s+NULL\b\s*", "", rules, flags=re.I).strip()
+        elif re.match(r"SET\s+NOT\s+NULL", change, re.I) and not re.search(r"NOT\s+NULL", rules, re.I):
+            rules = f"NOT NULL {rules}".strip()
+        elif re.match(r"(SET|DROP)\s+DEFAULT", change, re.I):
+            rules = re.sub(r"\bDEFAULT\s+(?:'(?:[^']|'')*'(?:::\w+)?|[\w.]+\([^()]*\)|\S+)\s*", "", rules, flags=re.I).strip()
+            if change[:3].upper() == "SET":
+                rules = f"{rules} {re.sub(r'^SET ', '', change, flags=re.I)}".strip()
+        table.columns[i] = (column, kind, rules)
+
+
 def alter(tables: dict[str, Table], table: Table, body: str) -> None:
     for action in split_top(body):
         if m := re.match(r"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?(.+)$", action, re.I):
             add_column(table, m.group(1))
+        elif m := re.match(r'ALTER\s+(?:COLUMN\s+)?"?(\w+)"?\s+(.+)$', action, re.I | re.S):
+            alter_column(table, m.group(1).lower(), m.group(2))
         elif m := re.match(r'DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?"?(\w+)', action, re.I):
             gone = m.group(1).lower()
             table.columns = [c for c in table.columns if c[0] != gone]
@@ -287,7 +322,9 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
             old, new = m.group(1).lower(), m.group(2).lower()
             if old == "to":
                 continue
-            table.columns = [(new if c[0] == old else c[0], c[1], c[2]) for c in table.columns]
+            word = re.compile(rf"(?<!['\w]){old}(?!['\w])")
+            table.columns = [(new if c[0] == old else c[0], c[1], word.sub(new, c[2])) for c in table.columns]
+            table.constraints = [word.sub(new, c) for c in table.constraints]
             table.primary = [new if c == old else c for c in table.primary]
             table.refs = [(re.sub(rf"\b{old}\b", new, columns), target) for columns, target in table.refs]
         elif m := re.match(r'RENAME\s+TO\s+"?(\w+)', action, re.I):
@@ -467,7 +504,7 @@ def first_paragraph(text: str) -> str:
         if not block or re.match(r"^(#|!\[|\[!\[|```|\||<|---|- |\* |> \[!)", block):
             continue
         block = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", block.lstrip("> "))
-        return re.sub(r"[*`_]{1,2}(\S(?:.*?\S)?)[*`_]{1,2}", r"\1", block)
+        return re.sub(r"(?<!\w)_(\S(?:[^_]*\S)?)_(?!\w)", r"\1", re.sub(r"[*`]", "", block))
     return ""
 
 
@@ -848,10 +885,11 @@ def render_data(facts: Facts) -> str:
     out = head(f"{name} data dictionary", f"Tables, columns, constraints and relationships of {facts.full_name}, read from its migrations.",
                ["kb", "data-dictionary", "erd", "generated"], [f"../repos/{name}.md"])
     out += [f"# {name}: data dictionary", "", f"Read from the migrations of `{facts.full_name}` at `{facts.commit[:10]}`; the live database was not queried.", ""]
-    links = sorted({(t.name, target, re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
+    required = {(t.name, c) for t in facts.tables.values() for c, _, r in t.columns if c in t.primary or re.search(r"NOT\s+NULL", r, re.I)}
+    links = sorted({(t.name, target, "||" if all((t.name, c.strip()) in required for c in column.split(",")) else "|o", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
     if links:
         out += ["## Entity relationships", "", "```mermaid", "erDiagram"]
-        out += [f'    {b} ||--o{{ {a} : "{re.sub(r"[^\w ,]", "", c)}"' for a, b, c in links] + ["```", ""]
+        out += [f'    {b} {one}--o{{ {a} : "{re.sub(r"[^\w ,]", "", c)}"' for a, b, one, c in links] + ["```", ""]
     else:
         out += ["No foreign key is declared between these tables.", ""]
     if resources := cell_resources(facts.cell_spec):
@@ -1088,6 +1126,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"repo_cards: no registry at {registry}", file=sys.stderr)
         return 2
     pages, missing = build(load_hub(args.hub, registry), args.out, args.fetch)
+    if len(missing) > max(10, len(pages) // 10):  # wrong --hub or a broken clone folder, not that many lost clones
+        print(f"repo_cards: {len(missing)} registered repositories have no clone under {args.hub}; nothing written", file=sys.stderr)
+        return 2
     out = args.out / "docs" / "kb"
     changed, gone = apply(pages, out, args.check, frozenset(slug(m) for m in missing))
     print(f"{len(pages)} pages, {len(changed)} changed, {len(gone)} removed, {len(missing)} repositories without a clone")

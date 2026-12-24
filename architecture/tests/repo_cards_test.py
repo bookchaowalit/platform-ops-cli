@@ -46,6 +46,23 @@ class Sql(unittest.TestCase):
         self.assertEqual(found["orders"].primary, ["id"])
         self.assertIn("total >= 0", rc.table_rules(found)[0])
 
+    def test_alter_column(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE b.plans (id int PRIMARY KEY, owner_scope text NOT NULL DEFAULT 'x' CHECK (owner_scope IN ('x', 'y')),
+              amount double precision, parent int REFERENCES b.plans (id), CHECK (length(owner_scope) > 0));
+            ALTER TABLE b.plans RENAME COLUMN owner_scope TO scope;
+            DO $$ DECLARE c text; BEGIN FOR c IN SELECT conname FROM pg_constraint WHERE conrelid = 'b.plans'::regclass AND contype = 'c'
+              AND conkey = ARRAY[(SELECT attnum FROM pg_attribute WHERE attrelid = 'b.plans'::regclass AND attname = 'scope')]
+              LOOP EXECUTE format('ALTER TABLE b.plans DROP CONSTRAINT %I', c); END LOOP; END $$;
+            ALTER TABLE b.plans ALTER COLUMN scope SET DEFAULT '', ALTER COLUMN amount TYPE numeric(19,4) USING amount::numeric(19,4),
+              ALTER COLUMN amount SET NOT NULL;""", "1.sql", tables)
+        self.assertEqual(tables["plans"].columns[1:3], [("scope", "text", "NOT NULL DEFAULT ''"), ("amount", "numeric(19,4)", "NOT NULL")])
+        self.assertEqual(tables["plans"].constraints, ["CHECK (length(scope) > 0)"])
+        self.assertIn('plans |o--o{ plans : "parent"', rc.render_data(rc.Facts("a/b", tables=tables)))
+
+    def test_summary_keeps_setting_names(self) -> None:
+        self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
+
     def test_like_copies_columns(self) -> None:
         found = tables("CREATE TABLE a (id int, x text); CREATE TABLE b (LIKE a INCLUDING DEFAULTS);")
         self.assertEqual([c[0] for c in found["b"].columns], ["id", "x"])
@@ -209,6 +226,13 @@ class EndToEnd(unittest.TestCase):
         for name in ("acme/../../x", "acme/a/b", "acme/.."):
             with self.assertRaises(SystemExit):
                 rc.slug(name)
+
+    def test_wrong_hub_writes_nothing(self) -> None:
+        rows = "".join(f"  - {{full_name: acme/gone{i}, local_path: r/gone{i}, purpose: x, lifecycle: active}}\n" for i in range(12))
+        (self.hub / "repository-catalog/roadmaps/b.yaml").write_text("repos:\n" + rows)
+        with contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(self.run_cards()[0], 2)
+        self.assertFalse((self.out / "docs/kb").exists())
 
     def test_archived_drift(self) -> None:
         def drift(purpose: str) -> list:
