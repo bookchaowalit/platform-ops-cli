@@ -109,6 +109,17 @@ class Table:
     constraints: list[str] = field(default_factory=list)
     refs: list[tuple[str, str]] = field(default_factory=list)  # column(s), target table
     primary: list[str] = field(default_factory=list)
+    unique: list[frozenset[str]] = field(default_factory=list)  # unique indexes
+
+    def one_at_most(self, columns: str) -> bool:
+        """Whether a key inside these columns allows one row per value."""
+        wanted = {c.strip() for c in columns.split(",")}
+        keys = [frozenset(self.primary)] if self.primary else []
+        keys += self.unique + [frozenset([c]) for c, _, rules in self.columns if re.search(r"\bUNIQUE\b", rules, re.I)]
+        for rule in self.constraints:
+            if found := re.search(r"\bUNIQUE\s*(?:NULLS\s+NOT\s+DISTINCT\s*)?\(([^)]*)\)", rule, re.I):
+                keys.append(frozenset(c.strip() for c in names_in(found.group(1)).split(",")))
+        return any(key <= wanted for key in keys)
 
 
 @dataclass
@@ -204,6 +215,7 @@ NAME = r'(?:[\w{}"`]+\.)?["`]?[\w{}]+["`]?'
 CREATE = re.compile(rf"CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({NAME})\s*\(", re.I)
 ALTER = re.compile(rf"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?({NAME})\s+([^;]+);", re.I)
 DROP = re.compile(rf"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?({NAME})", re.I)
+UNIQUE_INDEX = re.compile(rf"CREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:{NAME}\s+)?ON\s+(?:ONLY\s+)?({NAME})\s*(?:USING\s+\w+\s*)?\(([\w\s,\"]+)\)\s*;", re.I)
 # A migration that looks up and drops every one-column CHECK of a column (the cells' own pattern).
 UNCHECK = re.compile(r"conrelid\s*=\s*'([^']+)'::regclass\s+AND\s+contype\s*=\s*'c'[^;]*?attname\s*=\s*'(\w+)'[^;]*?LOOP\s+EXECUTE\s+format\('ALTER\s+TABLE\s+\S+\s+DROP\s+CONSTRAINT", re.I)
 REFERENCES = re.compile(rf"REFERENCES\s+({NAME})", re.I)
@@ -212,14 +224,20 @@ COLUMN_RULE = re.compile(r"\b(NOT\s+NULL|NULL|DEFAULT|CHECK|PRIMARY\s+KEY|UNIQUE
 
 
 def clean(name: str) -> str:
-    return re.sub(r'["`]', "", name).split(".")[-1].lower()
+    """The last part of an identifier: PostgreSQL keeps the case of a quoted name and lowers any other."""
+    last = re.findall(r'"[^"]*"|`[^`]*`|[^.]+', name.strip())[-1] if name.strip() else ""
+    return last[1:-1] if last[:1] in {'"', "`"} else last.lower()
+
+
+def names_in(listed: str) -> str:
+    return ", ".join(clean(part) for part in listed.split(","))
 
 
 def add_column(table: Table, part: str) -> None:
-    match = re.match(r'["`]?(\w+)["`]?\s+(.+)$', part)
+    match = re.match(r'(["`]?\w+["`]?)\s+(.+)$', part)
     if not match:
         return
-    name, rest = match.group(1).lower(), match.group(2)
+    name, rest = clean(match.group(1)), match.group(2)
     rule = COLUMN_RULE.search(rest)
     kind = rest[: rule.start()].strip() if rule else rest.strip()
     rules = rest[rule.start():].strip() if rule else ""
@@ -242,7 +260,7 @@ def add_part(table: Table, part: str) -> None:
     foreign = re.search(r"FOREIGN\s+KEY\s*\(([^)]*)\)", part, re.I)
     target = REFERENCES.search(part)
     if foreign and target:
-        table.refs.append((foreign.group(1).replace('"', "").strip(), clean(target.group(1))))
+        table.refs.append((names_in(foreign.group(1)), clean(target.group(1))))
 
 
 def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
@@ -250,7 +268,7 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
     text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
     text = re.sub(r"--[^\n]*", " ", text)
     events: list[tuple[int, str, re.Match[str]]] = []
-    for kind, pattern in (("create", CREATE), ("alter", ALTER), ("drop", DROP), ("uncheck", UNCHECK)):
+    for kind, pattern in (("create", CREATE), ("alter", ALTER), ("drop", DROP), ("uncheck", UNCHECK), ("unique", UNIQUE_INDEX)):
         events += [(m.start(), kind, m) for m in pattern.finditer(text)]
     for _, kind, match in sorted(events, key=lambda e: e[0]):
         name = clean(match.group(1))
@@ -258,6 +276,9 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
             continue
         if kind == "drop":
             tables.pop(name, None)
+        elif kind == "unique":  # a partial index (WHERE) or an expression does not match the pattern
+            if name in tables:
+                tables[name].unique.append(frozenset(c.strip() for c in names_in(match.group(2)).split(",")))
         elif kind == "uncheck":
             if name in tables:
                 table, column = tables[name], match.group(2).lower()
@@ -312,14 +333,14 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
     for action in split_top(body):
         if m := re.match(r"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?(.+)$", action, re.I):
             add_column(table, m.group(1))
-        elif m := re.match(r'ALTER\s+(?:COLUMN\s+)?"?(\w+)"?\s+(.+)$', action, re.I | re.S):
-            alter_column(table, m.group(1).lower(), m.group(2))
-        elif m := re.match(r'DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?"?(\w+)', action, re.I):
-            gone = m.group(1).lower()
+        elif m := re.match(r'ALTER\s+(?:COLUMN\s+)?("?\w+"?)\s+(.+)$', action, re.I | re.S):
+            alter_column(table, clean(m.group(1)), m.group(2))
+        elif m := re.match(r'DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?("?\w+"?)', action, re.I):
+            gone = clean(m.group(1))
             table.columns = [c for c in table.columns if c[0] != gone]
             table.refs = [r for r in table.refs if r[0] != gone]
-        elif m := re.match(r'RENAME\s+(?:COLUMN\s+)?"?(\w+)"?\s+TO\s+"?(\w+)', action, re.I):
-            old, new = m.group(1).lower(), m.group(2).lower()
+        elif m := re.match(r'RENAME\s+(?:COLUMN\s+)?("?\w+"?)\s+TO\s+("?\w+"?)', action, re.I):
+            old, new = clean(m.group(1)), clean(m.group(2))
             if old == "to":
                 continue
             word = re.compile(rf"(?<!['\w]){old}(?!['\w])")
@@ -327,9 +348,9 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
             table.constraints = [word.sub(new, c) for c in table.constraints]
             table.primary = [new if c == old else c for c in table.primary]
             table.refs = [(re.sub(rf"\b{old}\b", new, columns), target) for columns, target in table.refs]
-        elif m := re.match(r'RENAME\s+TO\s+"?(\w+)', action, re.I):
-            tables[m.group(1).lower()] = tables.pop(table.name, table)
-            table.name = m.group(1).lower()
+        elif m := re.match(r'RENAME\s+TO\s+("?\w+"?)', action, re.I):
+            tables[clean(m.group(1))] = tables.pop(table.name, table)
+            table.name = clean(m.group(1))
         elif m := re.match(r"DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?\"?(\w+)", action, re.I):
             table.constraints = [c for c in table.constraints if not re.match(rf'CONSTRAINT\s+"?{m.group(1)}\b', c, re.I)]
         elif m := re.match(r"ADD\s+(CONSTRAINT\s+.+|PRIMARY\s+KEY.+|FOREIGN\s+KEY.+|UNIQUE.+|CHECK.+)$", action, re.I):
@@ -886,10 +907,11 @@ def render_data(facts: Facts) -> str:
                ["kb", "data-dictionary", "erd", "generated"], [f"../repos/{name}.md"])
     out += [f"# {name}: data dictionary", "", f"Read from the migrations of `{facts.full_name}` at `{facts.commit[:10]}`; the live database was not queried.", ""]
     required = {(t.name, c) for t in facts.tables.values() for c, _, r in t.columns if c in t.primary or re.search(r"NOT\s+NULL", r, re.I)}
-    links = sorted({(t.name, target, "||" if all((t.name, c.strip()) in required for c in column.split(",")) else "|o", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
+    links = sorted({(t.name, target, "||" if all((t.name, c.strip()) in required for c in column.split(",")) else "|o",
+                     "o|" if t.one_at_most(column) else "o{", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
     if links:
         out += ["## Entity relationships", "", "```mermaid", "erDiagram"]
-        out += [f'    {b} {one}--o{{ {a} : "{re.sub(r"[^\w ,]", "", c)}"' for a, b, one, c in links] + ["```", ""]
+        out += [f'    {b} {one}--{many} {a} : "{re.sub(r"[^\w ,]", "", c)}"' for a, b, one, many, c in links] + ["```", ""]
     else:
         out += ["No foreign key is declared between these tables.", ""]
     if resources := cell_resources(facts.cell_spec):
@@ -912,6 +934,7 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
     """(caller, callee, evidence): a registered host in code, an owned package, or a named service setting."""
     hosts: dict[str, str] = {}
     settings: dict[str, str] = {}
+    platform = ""
     for row in hub.systems:
         repo = row.get("repo")
         if not isinstance(repo, dict) or not repo.get("name"):
@@ -920,6 +943,8 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
         if host:
             hosts[host.lower()] = repo["name"]
         settings[f"EMPIRE_{row['id'].upper().replace('-', '_')}_API"] = repo["name"]
+        if row["id"] == "empire-platform":
+            settings["EMPIRE_PLATFORM_URL"] = platform = repo["name"]
     names = {slug(n): n for n in all_facts}
     edges: dict[tuple[str, str], str] = {}
     for full_name, facts in all_facts.items():
@@ -929,6 +954,8 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
         for key, source in sorted(facts.env.items()):
             if key in settings and settings[key] != full_name:
                 edges.setdefault((full_name, settings[key]), f"setting `{key}` in `{source}`")
+        if facts.cell_spec and platform in all_facts:
+            edges.setdefault((full_name, platform), "a cell: authorization, execution records and the graph")
         for package in sorted(facts.packages):
             owned = package if package in all_facts else names.get(package.split("/")[-1]) if package.startswith("@bookchaowalit") else None
             if owned and owned != full_name:
