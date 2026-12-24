@@ -34,6 +34,8 @@ class FlagshipTestGateTests(unittest.TestCase):
         self.assertIn("booktrading-backend", ids)
         self.assertIn("portfolio-frontend-data-products", ids)
         self.assertIn("localcrm-backend", ids)
+        job = next(t for t in data["targets"] if t["id"] == "book-job-scraping")
+        self.assertEqual((job["kind"], job["required"]), ("python", True))
         runnable = [t for t in data["targets"] if t.get("kind") in {"npm", "go", "python"}]
         self.assertGreaterEqual(len(runnable), 5)
 

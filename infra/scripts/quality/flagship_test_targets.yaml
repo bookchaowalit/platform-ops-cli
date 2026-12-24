@@ -128,3 +128,14 @@ targets:
       - e2e/a11y-axe.spec.ts
       - package.json
     required: true
+
+  - id: book-job-scraping
+    tier: A
+    path: github/bookchaowalit/public/book-apps/tools/career-job-scraper
+    kind: python
+    # Offline suite (fixtures only). It refuses to start when a live-send switch is set.
+    command: ["python3", "-m", "pytest", "-q"]
+    env:
+      PYTHONUTF8: "1"
+    timeout_sec: 300
+    required: true
