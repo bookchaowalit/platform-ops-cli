@@ -34,46 +34,120 @@ def one_build_tests(tmp: Path) -> None:
     """A ticket is built once: not twice at the same time, and not again after it was built, unless asked."""
     import book_dev_ai_dispatch as bd
 
-    ticket = sample_ticket(tmp)
-    subprocess.run(["git", "init", "-q", "--bare", str(tmp / "origin")], check=True)
-    shutil.rmtree(tmp / "repo")
-    subprocess.run(["git", "clone", "-q", str(tmp / "origin"), str(tmp / "repo")], check=True, capture_output=True)
-    git = ["git", "-C", str(tmp / "repo"), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    ticket_path = sample_ticket(tmp)
+    ticket = json.loads(ticket_path.read_text())
+    origin, repo, clone = tmp / "origin", tmp / "repo", tmp / "clone"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    shutil.rmtree(repo)
+    for target in (repo, clone):
+        subprocess.run(["git", "clone", "-q", str(origin), str(target)], check=True, capture_output=True)
+    git = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com"]
     subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
 
-    def refused(again: bool = False) -> str:
+    def refused(document: dict = ticket, where: Path = repo, again: bool = False) -> str:
         try:
-            with bd.one_build(ticket, again):
+            with bd.one_build(document, where, again):
                 return ""
-        except RuntimeError as exc:
-            return str(exc)
+        except bd.BuildRefused as exc:
+            return exc.status
 
-    with bd.one_build(ticket):
-        assert "going on" in refused() and "going on" in refused(again=True)
-    assert refused() == ""  # a build that opened nothing may be tried again
-    # another ticket whose number begins the same way is another ticket
-    subprocess.run([*git, "push", "-q", "origin", "HEAD:refs/heads/ai/2135-x-20261224t010203z"], check=True)
-    assert refused() == ""
-    subprocess.run([*git, "push", "-q", "origin", "HEAD:refs/heads/ai/2135-20261224t010203z"], check=True)
-    assert "built before (ai/2135-20261224t010203z)" in refused() and refused(again=True) == ""
-    subprocess.run([*git, "push", "-q", "origin", ":ai/2135-20261224t010203z"], check=True)
+    def numbered(task_id: object, title: str = "t") -> dict:
+        return {"selected": {"task": {"id": task_id, "title": title}}}
 
-    def run(*argv: str) -> tuple[int, int]:
-        report = {"status": "dispatched", "providers": ["claude"], "outputs": {"dir": "d"}, "results": [],
-                  "flow": {"branch": "ai/2135-20261224t020202z"}}
-        with mock.patch.object(bd, "dispatch", return_value=report) as started, \
-                mock.patch.object(sys, "argv", ["x", "--ticket", str(ticket), "--providers", "claude", *argv]):
-            code = bd.main()
-        return code, started.call_count
+    with mock.patch.dict(os.environ, {bd.LOCK_DIR_ENV: str(tmp / "locks")}):
+        with bd.one_build(ticket, repo):
+            assert refused() == "busy" and refused(again=True) == "busy"
+            assert refused(where=clone) == "busy", "another clone of the same origin"
+            assert refused(numbered(2136)) == ""
+        assert refused() == ""  # a build that pushed nothing may be tried again
 
-    assert run("--reviewer", "codex") == (0, 1)
-    assert run("--reviewer", "codex") == (1, 0)  # merged and its branch deleted: this machine still knows
-    assert run("--reviewer", "codex", "--dry-run") == (0, 1)
-    assert run("--reviewer", "codex", "--branch-only") == (0, 1)  # a subtask of a build that holds the lock
-    assert run("--reviewer", "codex", "--again") == (0, 1)
-    shutil.rmtree(tmp / "origin")
-    (ticket.parent / "locks" / "ai_2135-.lock").unlink()
-    assert "could not be asked" in refused()
+        # Synthetic tickets have no id: the repository and the title tell them apart.
+        one, two = numbered(None, "[Book Dev] o/one - dirty"), numbered(None, "[Book Dev] o/two - dirty")
+        other = tmp / "other"
+        subprocess.run(["git", "init", "-q", "--bare", str(tmp / "other-origin")], check=True)
+        subprocess.run(["git", "clone", "-q", str(tmp / "other-origin"), str(other)], check=True, capture_output=True)
+        with bd.one_build(one, repo):
+            assert refused(one) == "busy"
+            assert refused(two) == "" and refused(one, other) == ""
+
+        # another ticket whose number begins the same way is another ticket
+        subprocess.run([*git, "push", "-q", "origin", "HEAD:refs/heads/ai/2135-x-20261224t010203z"], check=True)
+        assert refused() == ""
+        subprocess.run([*git, "push", "-q", "origin", "HEAD:refs/heads/ai/2135-20261224t010203z"], check=True)
+        assert refused() == "built_before" and refused(again=True) == ""
+        subprocess.run([*git, "push", "-q", "origin", ":ai/2135-20261224t010203z"], check=True)
+
+        # A pushed branch is noted at once, even when the build then blows up.
+        try:
+            with bd.one_build(numbered(7), repo) as record:
+                record("ai/7-20261224t010203z")
+                raise KeyError("boom")
+        except KeyError:
+            pass
+        assert refused(numbered(7)) == "built_before" and refused(numbered(7), clone) == "built_before"
+
+        # Through dispatch(): the guard is there for every caller.
+        common = dict(ticket_path=ticket_path, providers=["claude"], reviewer="codex")
+
+        def built(**kwargs):
+            kwargs["on_pushed"]("ai/2135-20261224t020202z")  # pushed, then the PR step failed
+            return "failed", [], {"name": "build-review", "pull_request": {"status": "pr_failed"}}
+
+        def run(**extra: object) -> str:
+            try:
+                return bd.dispatch(**{**common, **extra})["status"]
+            except bd.BuildRefused as exc:
+                return exc.status
+
+        with mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none"}), \
+                mock.patch.object(bd, "build_review", side_effect=built) as builds:
+            # The queue puts another ticket in the file while this one is built: built once, from one read.
+            replacement = json.dumps(numbered(9999))
+
+            def replaced(**kwargs):
+                assert kwargs["ticket"]["selected"]["task"]["id"] == 2135
+                ticket_path.write_text(replacement)
+                return "review_blocked", [], {"name": "build-review"}
+
+            original = ticket_path.read_text()
+            builds.side_effect = replaced
+            with mock.patch.object(bd, "load_ticket", wraps=bd.load_ticket) as loads:
+                assert run(write_ticket=False) == "review_blocked"
+                assert loads.call_count == 1
+            ticket_path.write_text(original)
+            assert run() == "review_blocked"
+            assert ticket_path.read_text() == replacement, "the newly queued ticket is left alone"
+            ticket_path.write_text(original)
+
+            builds.side_effect = built
+            assert run() == "failed"
+            count = builds.call_count
+            assert run() == "built_before", "noted though the PR step failed"
+            copy = tmp / "history" / "copy.json"
+            copy.parent.mkdir()
+            copy.write_text(original)
+            assert run(ticket_path=copy) == "built_before", "a copy of the ticket elsewhere"
+            assert not (copy.parent / "dispatch").exists() and builds.call_count == count
+
+            builds.side_effect = lambda **kwargs: ("dry_run", [], {})
+            assert run(dry_run=True) == "dry_run"
+            assert run(open_pr=False) == "dry_run", "a subtask child"
+            assert run(again=True) == "dry_run"
+
+            # The command line passes --again on.
+            argv = ["x", "--ticket", str(ticket_path), "--providers", "claude", "--reviewer", "codex"]
+            with mock.patch.object(sys, "argv", argv):
+                assert bd.main() == 1
+            builds.side_effect = lambda **kwargs: ("dispatched", [], {})
+            with mock.patch.object(sys, "argv", [*argv, "--again"]):
+                assert bd.main() == 0
+
+            # origin cannot be asked: nothing starts, --again included.
+            count = builds.call_count
+            shutil.rmtree(origin)
+            assert run(again=True) == "origin_unknown"
+            assert refused(numbered(8)) == "origin_unknown" and refused(numbered(8), again=True) == "origin_unknown"
+            assert builds.call_count == count
 
 
 def sample_ticket(tmp: Path) -> Path:
@@ -1047,9 +1121,14 @@ def build_review_tests(tmp: Path) -> None:
     # The push sends the reviewed commit even when the branch has moved on since.
     reviewed = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
     subprocess.run(["git", "-C", str(repo), "commit", "-q", "--allow-empty", "-m", "later"], check=True)
+    noted: list[str] = []
     with mock.patch("book_dev_ai_dispatch.shutil.which", return_value=None):
-        pushed = open_pull_request(repo, branch="ai/x", base_branch="main", head=reviewed, title="t", body="b")
-    assert pushed["status"] == "pr_failed", pushed
+        pushed = open_pull_request(repo, branch="ai/x", base_branch="main", head=reviewed, title="t", body="b",
+                                   on_pushed=noted.append)
+    assert pushed["status"] == "pr_failed" and noted == ["ai/x"], (pushed, noted)
+    refused_push = open_pull_request(repo, branch="ai/y", base_branch="main", head="0" * 39 + "1", title="t",
+                                     body="b", on_pushed=noted.append)
+    assert refused_push["status"] == "push_failed" and noted == ["ai/x"], (refused_push, noted)
     remote = subprocess.run(["git", "-C", str(origin), "rev-parse", "refs/heads/ai/x"], capture_output=True, text=True)
     assert remote.stdout.strip() == reviewed
 
@@ -2068,7 +2147,7 @@ def base_branch_tests(tmp: Path) -> None:
         ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none",
                                         "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}):
             report = dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
-                              write_ticket=False)
+                              write_ticket=False, again=True)  # one ticket, many runs
         flow = report["flow"]
         assert report["status"] == "dispatched", (name, report)
         assert flow["base_branch"] == want and flow["base"] == want_sha, (name, flow)
@@ -2095,7 +2174,7 @@ def base_branch_tests(tmp: Path) -> None:
             "book_dev_ai_dispatch.run_provider", side_effect=fake_provider(["PASS"])[0]
         ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none"}):
             report = dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
-                              write_ticket=False)
+                              write_ticket=False, again=True)  # one ticket, many runs
         assert report["status"] == "failed" and "could not fetch" in report["flow"]["error"], (bad, report["flow"])
         assert d._origin_base(repo, ticket) is None, bad
     assert git(repo, "for-each-ref") == refs_before, "no local ref was created or moved"
@@ -2132,7 +2211,7 @@ def base_branch_tests(tmp: Path) -> None:
         ), mock.patch.dict(os.environ, {"BOOK_DEV_PLANNER": "none",
                                         "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}):
             return dispatch(ticket_path=ticket_path, providers=["claude"], reviewer="codex", mode="implement",
-                            write_ticket=False)
+                            write_ticket=False, again=True)  # one ticket, many runs
 
     # origin's default moved to release but the clone's cached origin/HEAD still says main (git does not
     # update it on fetch): the live flow asks origin and branches from release.
@@ -2216,8 +2295,11 @@ def base_branch_tests(tmp: Path) -> None:
     # origin cannot be asked: no guess at main; the live flow fails with the fetch error.
     git(repo, "remote", "set-url", "origin", str(tmp / "missing.git"))
     assert d._pr_base_branch(repo, base_ticket) is None and d._origin_base(repo, base_ticket) is None
-    report = live(base_ticket, "20261210T060200Z")
-    assert report["status"] == "failed" and "could not fetch" in report["flow"]["error"], report["flow"]
+    try:
+        live(base_ticket, "20261210T060200Z")
+        raise AssertionError("an origin that cannot be asked starts nothing")
+    except d.BuildRefused as exc:
+        assert exc.status == "origin_unknown", exc
     git(repo, "remote", "set-url", "origin", str(origin))
 
     # A local branch named origin/<default> must not hide the cached default branch.
@@ -2465,4 +2547,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    with tempfile.TemporaryDirectory() as lock_dir, mock.patch.dict(os.environ, {"BOOK_DEV_LOCK_DIR": lock_dir}):
+        raise SystemExit(main())

@@ -531,7 +531,7 @@ def invoke_builtin_dispatch(
 ) -> dict[str, Any]:
     """Dispatch through the built-in Codex/Grok/Claude dispatcher."""
 
-    from book_dev_ai_dispatch import dispatch, parse_providers  # local import
+    from book_dev_ai_dispatch import BuildRefused, dispatch, parse_providers  # local import
 
     outputs = ticket.get("outputs") or {}
     ticket_path = PROJECT_ROOT / (outputs.get("json") or "")
@@ -542,16 +542,29 @@ def invoke_builtin_dispatch(
             "status": "failed",
             "error": "execution ticket json path missing",
         }
-    report = dispatch(
-        ticket_path=ticket_path,
-        providers=parse_providers(providers),
-        mode=mode,
-        max_turns=max_turns,
-        timeout_sec=timeout_sec,
-        dry_run=dry_run,
-        write_ticket=True,
-        reviewer=reviewer,
-    )
+    try:
+        report = dispatch(
+            ticket_path=ticket_path,
+            # The ticket just queued, not whatever the file holds by now; a skipped one is read from the file.
+            ticket=ticket if ticket.get("status") == "queued" else None,
+            providers=parse_providers(providers),
+            mode=mode,
+            max_turns=max_turns,
+            timeout_sec=timeout_sec,
+            dry_run=dry_run,
+            write_ticket=True,
+            reviewer=reviewer,
+        )
+    except BuildRefused as exc:
+        # origin_unknown stays a failure (retried, then given up on), as a failed fetch of origin is.
+        unknown = exc.status == "origin_unknown"
+        return {
+            "configured": True,
+            "invoked": unknown,
+            "status": "failed" if unknown else exc.status,
+            "error": str(exc),
+            "env_var": "book_dev_ai_dispatch",
+        }
     return {
         "configured": True,
         "invoked": not dry_run,
@@ -653,8 +666,16 @@ def queue_execution(
             elif hook_result.get("status") == "failed":
                 ticket["status"] = "hook_failed"
             if write and ticket.get("outputs"):
-                # Reload ticket if builtin dispatch already rewrote it.
+                from book_dev_ai_dispatch import same_ticket  # local import
+
                 latest_ticket = load_optional_json(execution_dir / "current.json")
+                refused = hook_result.get("status") in {"busy", "built_before"}
+                # Leave the files alone when another ticket was queued meanwhile, and keep the record of
+                # an earlier dispatch when this one was refused.
+                if latest_ticket and (not same_ticket(latest_ticket, ticket)
+                                      or (refused and latest_ticket.get("dispatch"))):
+                    return ticket
+                # Reload ticket if builtin dispatch already rewrote it.
                 if latest_ticket and latest_ticket.get("dispatch"):
                     ticket = latest_ticket
                 else:

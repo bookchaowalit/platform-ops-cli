@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "workflows"))
+import book_dev_ai_dispatch as bd  # noqa: E402
 from book_dev_execution_hook import (  # noqa: E402
     build_ticket,
     queue_execution,
@@ -56,6 +59,65 @@ def report_with(*candidates: dict) -> dict:
         "summary": {"candidate_count": len(candidates)},
         "candidates": list(candidates),
     }
+
+
+def one_build_through_hook(root: Path) -> None:
+    """The hook calls dispatch() itself: one build per ticket holds there too."""
+    origin, repo, execution_dir = root / "origin", root / "repo", root / "execution"
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    subprocess.run(["git", "clone", "-q", str(origin), str(repo)], check=True, capture_output=True)
+    chosen = candidate()
+    chosen["repository"]["path"] = str(repo)
+    report = {"contract": "c", "generated_at": "2026-08-11T00:00:00+00:00", "candidates": [chosen]}
+
+    def built(**kwargs):
+        kwargs["on_pushed"]("ai/2135-20261224t010203z")
+        return "dispatched", [], {"name": "build-review"}
+
+    def queue() -> dict:
+        return queue_execution(latest_json=root / "latest.json", execution_dir=execution_dir, write=True, force=True,
+                               dispatch_providers="claude", dispatch_reviewer="codex", report=report)
+
+    def on_disk() -> dict:
+        return json.loads((execution_dir / "current.json").read_text(encoding="utf-8"))
+
+    with mock.patch.dict(os.environ, {bd.LOCK_DIR_ENV: str(root / "locks"), "BOOK_DEV_PLANNER": "none"}), \
+            mock.patch.object(bd, "build_review", side_effect=built) as builds:
+        with bd.one_build(bd.load_ticket(_queued(root, report)), repo):
+            busy = queue()
+        assert busy["hook"]["status"] == "busy" and busy["hook"]["invoked"] is False, busy["hook"]
+        assert busy["status"] == "queued" and builds.call_count == 0
+
+        first = queue()
+        assert first["hook"]["status"] == "dispatched" and builds.call_count == 1, first["hook"]
+        again = queue()
+        assert again["hook"]["status"] == "built_before" and builds.call_count == 1, again["hook"]
+        assert again["status"] == "queued" and on_disk()["hook"]["status"] == "built_before"
+
+        # Another ticket takes current.json between queueing and dispatch: the queued one is built, the other kept.
+        real = bd.dispatch
+        other = json.dumps({"selected": {"task": {"id": 1}, "repository": {"path": str(repo)}}})
+
+        def swapped(**kwargs):
+            (execution_dir / "current.json").write_text(other, encoding="utf-8")
+            return real(**kwargs)
+
+        chosen["task"]["id"] = 2200
+        with mock.patch.object(bd, "dispatch", side_effect=swapped):
+            queue()
+        assert builds.call_args.kwargs["ticket"]["selected"]["task"]["id"] == 2200
+        assert (execution_dir / "current.json").read_text(encoding="utf-8") == other
+
+        origin.rename(root / "gone")
+        chosen["task"]["id"] = 2300
+        unknown = queue()
+        assert unknown["status"] == "hook_failed" and "origin could not be asked" in unknown["hook"]["error"]
+        assert builds.call_count == 2
+
+
+def _queued(root: Path, report: dict) -> Path:
+    queue_execution(latest_json=root / "latest.json", execution_dir=root / "peek", write=True, force=True, report=report)
+    return root / "peek" / "current.json"
 
 
 def main() -> int:
@@ -155,9 +217,13 @@ def main() -> int:
         finally:
             os.environ.pop("BOOK_DEV_AI_HOOK", None)
 
+    with tempfile.TemporaryDirectory() as temp_dir:
+        one_build_through_hook(Path(temp_dir))
+
     print("Book Dev execution hook tests passed")
     return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    with tempfile.TemporaryDirectory() as lock_dir, mock.patch.dict(os.environ, {"BOOK_DEV_LOCK_DIR": lock_dir}):
+        raise SystemExit(main())
