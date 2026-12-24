@@ -120,15 +120,19 @@ class DesignFloorSyncTests(unittest.TestCase):
         code, out = self.sync()
         self.assertEqual((code, len(self.prs)), (0, 1), out)
 
-    def test_a_failed_pull_request_leaves_no_branch_and_the_next_run_opens_it(self):
+    def test_the_run_after_a_failed_pull_request_opens_it(self):
         self.app("behind", self.old)
         origin = self.root / "origins/behind"
         self.gh_fails = "before"
         code, out = self.sync()
-        self.assertEqual((code, git("branch", "--list", "design-floor/*", cwd=origin)), (1, ""), out)
+        self.assertEqual((code, self.prs), (1, {}), out)
+        (origin / "second.css").write_text(self.old)  # added since: the rebuilt branch has it too
+        git("add", ".", cwd=origin)
+        git("commit", "-qm", "second", cwd=origin)
         self.gh_fails = ""
         code, out = self.sync()
         self.assertEqual((code, len(self.prs)), (0, 1), out)
+        self.assertEqual(git("show", "design-floor/preset-saas-1.1.0:second.css", cwd=origin), self.new)
 
     def test_goes_on_from_the_branch_of_a_run_that_lost_github(self):
         self.app("behind", self.old)

@@ -95,23 +95,24 @@ def waiting(repo: Path, name: str) -> list[str]:
     return [row.split()[1] for row in rows if re.match(rf"design-floor/{re.escape(name)}-\d", row)]
 
 
-def leftover(repo: Path, branch: str, paths: list[str], css: str) -> str | None:
-    """The tip of a branch an earlier run pushed before GitHub stopped answering: one commit on the default
-    branch that changes only the vendored copies. Anything else on the branch is someone's work: None."""
+def leftover(repo: Path, branch: str, paths: list[str], css: str) -> str:
+    """The tip of a branch that a run pushed without getting its pull request: one commit on the default branch
+    that only brings vendored copies up to date, so it can be rebuilt. Empty when there is no such branch, or
+    when it holds anything else: then the push below fails instead of overwriting someone's work."""
     if not run("git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}", cwd=repo):
-        return None
+        return ""
     run("git", "fetch", "-q", "origin", f"refs/heads/{branch}", cwd=repo)
     tip, *parents = run("git", "rev-list", "--parents", "-n", "1", "FETCH_HEAD", cwd=repo).split()
     if len(parents) != 1 or run("git", "merge-base", parents[0], "origin/HEAD", cwd=repo).strip() != parents[0]:
-        return None
+        return ""
     changed = run("git", "-c", "core.quotePath=false", "diff", "--name-only", parents[0], tip, cwd=repo).splitlines()
-    same = sorted(changed) == sorted(paths) and all(run("git", "show", f"{tip}:{path}", cwd=repo) == css for path in paths)
-    return tip if same else None
+    same = changed and set(changed) <= set(paths) and all(run("git", "show", f"{tip}:{path}", cwd=repo) == css for path in changed)
+    return tip if same else ""
 
 
-def push(repo: Path, commit: str, branch: str, title: str, paths: list[str], source: Path) -> str:
+def push(repo: Path, commit: str, branch: str, title: str, paths: list[str], source: Path, replaces: str) -> None:
     # The commit that was checked, not a newer origin/HEAD, so an edit made since shows up as a conflict. The
-    # empty lease makes the push fail when the branch exists: it may hold someone's work.
+    # lease lets the push replace only that exact tip, or with none only create the branch.
     with tempfile.TemporaryDirectory(prefix="design-floor-sync-") as temp:
         tree = Path(temp) / "tree"
         run("git", "worktree", "add", "--detach", str(tree), commit, cwd=repo)
@@ -120,8 +121,7 @@ def push(repo: Path, commit: str, branch: str, title: str, paths: list[str], sou
                 (tree / path).write_bytes(source.read_bytes())
             run("git", "add", "--", *paths, cwd=tree)
             run("git", "commit", "-m", title, cwd=tree)
-            run("git", "push", f"--force-with-lease=refs/heads/{branch}:", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
-            return run("git", "rev-parse", "HEAD", cwd=tree).strip()
+            run("git", "push", f"--force-with-lease=refs/heads/{branch}:{replaces}", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
         finally:
             run("git", "worktree", "remove", "--force", str(tree), cwd=repo)
 
@@ -137,9 +137,7 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_
         return "would open a pull request"
     base = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo).strip().split("/", 1)[1]
     title = f"design: shared theme {name} {old} -> {latest['version']}"
-    pushed = leftover(repo, branch, paths, source.read_text(encoding="utf-8"))
-    if not pushed:
-        pushed = push(repo, commit, branch, title, paths, source)
+    push(repo, commit, branch, title, paths, source, leftover(repo, branch, paths, source.read_text(encoding="utf-8")))
     body = (
         f"Updates the vendored shared theme `{name}` from {old} to {latest['version']}, unchanged from its reference "
         "(`platform-ops-cli`, `architecture/design-floor`; see its CHANGELOG.md).\n\n"
@@ -151,8 +149,7 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_
     except RuntimeError:
         if existing := pull_requests(repo, branch):  # it was made after all, or by another run
             return f"already has {existing[0]}"
-        run("git", "push", f"--force-with-lease=refs/heads/{branch}:{pushed}", "origin", f":refs/heads/{branch}", cwd=repo)  # the next run starts over
-        raise
+        raise  # the branch stays; the next run rebuilds it
 
 
 def sync(root: Path, names: list[str], open_prs: bool) -> int:
