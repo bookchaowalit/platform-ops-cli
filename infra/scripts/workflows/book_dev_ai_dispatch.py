@@ -23,6 +23,8 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import json
 import os
 import re
@@ -33,6 +35,7 @@ import time
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -1454,6 +1457,41 @@ def _branch_name(ticket: dict[str, Any], stamp: str) -> str:
     return f"ai/{slug}-{stamp.lower()}"
 
 
+@contextlib.contextmanager
+def one_build(ticket_path: Path, again: bool = False) -> Iterator[list[str]]:
+    """One build of a ticket at a time on this machine, and none for a ticket that was built before (this machine
+    noted its branch, or origin still has one), unless the owner asks for it `again`. The caller puts the branch
+    of a finished build in the list it gets.
+    Raises RuntimeError with the reason; nothing has started then."""
+    ticket = load_ticket(ticket_path)
+    prefix = _branch_name(ticket, "")  # ai/<task>-, then the stamp of each build
+    locks = ticket_path.absolute().parent / "locks"
+    locks.mkdir(parents=True, exist_ok=True)
+    with open(locks / (prefix.replace("/", "_") + ".lock"), "a+", encoding="utf-8") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError(f"a build of this ticket is going on this machine ({prefix}*)") from None
+        lock.seek(0)
+        if not again and (built := lock.read().split()):
+            raise RuntimeError(f"this ticket was built before ({built[-1]}): --again builds it anew")
+        if not again:
+            stamped = re.compile(re.escape(f"refs/heads/{prefix}") + r"\d{8}t\d{6}[a-z0-9]*$")
+            try:
+                r = subprocess.run(["git", "-C", str(resolve_repo_dir(ticket)), "ls-remote", "--heads", "origin",
+                                    f"refs/heads/{prefix}*"], capture_output=True, text=True, timeout=120, check=False)
+            except (OSError, subprocess.SubprocessError):
+                raise RuntimeError("origin could not be asked whether this ticket was built before") from None
+            if r.returncode != 0:
+                raise RuntimeError("origin could not be asked whether this ticket was built before")
+            before = [ref for ref in (line.partition("\t")[2] for line in r.stdout.splitlines()) if stamped.match(ref)]
+            if before:
+                raise RuntimeError(f"this ticket was built before ({before[0][len('refs/heads/'):]}): --again builds it anew")
+        done: list[str] = []
+        yield done
+        lock.write("".join(f"{branch}\n" for branch in done))
+
+
 def _acceptance(ticket: dict[str, Any]) -> str:
     """The task description; without one, the ticket markdown the builder reads (same cleanup and cut)."""
 
@@ -2847,6 +2885,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--stamp", help=argparse.SUPPRESS)
     parser.add_argument("--base", help=argparse.SUPPRESS)  # subtask child: the parent's base commit
     parser.add_argument("--branch-only", action="store_true", help=argparse.SUPPRESS)  # subtask child: no PR
+    parser.add_argument("--again", action="store_true", help="build a ticket that was built before once more")
     parser.add_argument("--no-plan", action="store_true", help="skip the Claude planner for this run")
     parser.add_argument(
         "--goal",
@@ -2880,30 +2919,40 @@ def _terminate(signum: int, _frame: Any) -> None:
     os._exit(128 + signum)
 
 
+def _dispatch_args(args: argparse.Namespace) -> dict[str, Any]:
+    return dispatch(
+        ticket_path=args.ticket,
+        providers=parse_providers(args.providers),
+        mode=args.mode,
+        max_turns=args.max_turns,
+        timeout_sec=args.timeout_sec,
+        dry_run=args.dry_run,
+        write_ticket=not args.no_write_ticket,
+        reviewer=args.reviewer,
+        builder_model=args.builder_model,
+        reviewer_model=args.reviewer_model,
+        builder_effort=args.builder_effort,
+        reviewer_effort=args.reviewer_effort,
+        stamp=args.stamp,
+        base_override=args.base,
+        open_pr=not args.branch_only,
+        plan=not args.no_plan,
+        goal=args.goal,
+        goal_budget_usd=args.goal_budget_usd,
+    )
+
+
 def main() -> int:
     signal.signal(signal.SIGTERM, _terminate)
     args = parse_args()
+    # a subtask (--branch-only) belongs to a build that holds the lock; a dry run or a plan writes nothing
+    guard = one_build(args.ticket, args.again) if args.reviewer and not (args.dry_run or args.branch_only) \
+        else contextlib.nullcontext([])
     try:
-        report = dispatch(
-            ticket_path=args.ticket,
-            providers=parse_providers(args.providers),
-            mode=args.mode,
-            max_turns=args.max_turns,
-            timeout_sec=args.timeout_sec,
-            dry_run=args.dry_run,
-            write_ticket=not args.no_write_ticket,
-            reviewer=args.reviewer,
-            builder_model=args.builder_model,
-            reviewer_model=args.reviewer_model,
-            builder_effort=args.builder_effort,
-            reviewer_effort=args.reviewer_effort,
-            stamp=args.stamp,
-            base_override=args.base,
-            open_pr=not args.branch_only,
-            plan=not args.no_plan,
-            goal=args.goal,
-            goal_budget_usd=args.goal_budget_usd,
-        )
+        with guard as built:
+            report = _dispatch_args(args)
+            if report.get("status") == "dispatched" and (branch := (report.get("flow") or {}).get("branch")):
+                built.append(branch)
     except (OSError, ValueError, json.JSONDecodeError, RuntimeError) as exc:
         payload = {"contract": CONTRACT, "status": "error", "error": str(exc)}
         print(json.dumps(payload, ensure_ascii=False, indent=2 if args.json else None))

@@ -30,6 +30,52 @@ from book_dev_ai_dispatch import (  # noqa: E402
 )
 
 
+def one_build_tests(tmp: Path) -> None:
+    """A ticket is built once: not twice at the same time, and not again after it was built, unless asked."""
+    import book_dev_ai_dispatch as bd
+
+    ticket = sample_ticket(tmp)
+    subprocess.run(["git", "init", "-q", "--bare", str(tmp / "origin")], check=True)
+    shutil.rmtree(tmp / "repo")
+    subprocess.run(["git", "clone", "-q", str(tmp / "origin"), str(tmp / "repo")], check=True, capture_output=True)
+    git = ["git", "-C", str(tmp / "repo"), "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], check=True)
+
+    def refused(again: bool = False) -> str:
+        try:
+            with bd.one_build(ticket, again):
+                return ""
+        except RuntimeError as exc:
+            return str(exc)
+
+    with bd.one_build(ticket):
+        assert "going on" in refused() and "going on" in refused(again=True)
+    assert refused() == ""  # a build that opened nothing may be tried again
+    # another ticket whose number begins the same way is another ticket
+    subprocess.run([*git, "push", "-q", "origin", "HEAD:refs/heads/ai/2135-x-20261224t010203z"], check=True)
+    assert refused() == ""
+    subprocess.run([*git, "push", "-q", "origin", "HEAD:refs/heads/ai/2135-20261224t010203z"], check=True)
+    assert "built before (ai/2135-20261224t010203z)" in refused() and refused(again=True) == ""
+    subprocess.run([*git, "push", "-q", "origin", ":ai/2135-20261224t010203z"], check=True)
+
+    def run(*argv: str) -> tuple[int, int]:
+        report = {"status": "dispatched", "providers": ["claude"], "outputs": {"dir": "d"}, "results": [],
+                  "flow": {"branch": "ai/2135-20261224t020202z"}}
+        with mock.patch.object(bd, "dispatch", return_value=report) as started, \
+                mock.patch.object(sys, "argv", ["x", "--ticket", str(ticket), "--providers", "claude", *argv]):
+            code = bd.main()
+        return code, started.call_count
+
+    assert run("--reviewer", "codex") == (0, 1)
+    assert run("--reviewer", "codex") == (1, 0)  # merged and its branch deleted: this machine still knows
+    assert run("--reviewer", "codex", "--dry-run") == (0, 1)
+    assert run("--reviewer", "codex", "--branch-only") == (0, 1)  # a subtask of a build that holds the lock
+    assert run("--reviewer", "codex", "--again") == (0, 1)
+    shutil.rmtree(tmp / "origin")
+    (ticket.parent / "locks" / "ai_2135-.lock").unlink()
+    assert "could not be asked" in refused()
+
+
 def sample_ticket(tmp: Path) -> Path:
     (tmp / "repo" / ".git").mkdir(parents=True)
     selected = {
@@ -2399,6 +2445,8 @@ def main() -> int:
         dependency_tests(Path(temp_dir))
     with tempfile.TemporaryDirectory() as temp_dir:
         base_branch_tests(Path(temp_dir))
+    with tempfile.TemporaryDirectory() as temp_dir:
+        one_build_tests(Path(temp_dir))
 
     # Git and gh timeouts come back as results, so the flow still writes its report.
     from book_dev_ai_dispatch import _git
