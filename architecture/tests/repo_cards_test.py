@@ -135,6 +135,39 @@ def upgrade():
                           ("ALTER TABLE m ALTER COLUMN v TYPE numeric(19,4);", "a.py")], tables)
         self.assertEqual(tables["m"].columns[0][1], "numeric(19,4)")
 
+    def test_quoted_ddl_schemas_and_rename(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE sales.events (id int PRIMARY KEY); CREATE TABLE audit.events (note text);
+            CREATE TABLE child (e int REFERENCES sales.events (id));
+            INSERT INTO log VALUES ('ran ALTER TABLE child ADD COLUMN phantom text;');
+            ALTER TABLE audit.events ADD COLUMN at date; ALTER TABLE sales.events RENAME TO facts;""", "1.sql", tables)
+        self.assertEqual({n: [c[0] for c in v.columns] for n, v in tables.items()}, {"facts": ["id"], "audit.events": ["note", "at"], "child": ["e"]})
+        self.assertEqual(tables["child"].refs, [("e", "facts")])
+
+    def test_alembic_batch_and_constants(self) -> None:
+        tables: dict = {}
+        rc.alembic(rc.ast.parse("""
+NEW = "people"
+def upgrade():
+    op.create_table("users", sa.Column("id", sa.Integer()), sa.Column("old", sa.Text()))
+    with op.batch_alter_table("users") as batch_op:
+        batch_op.add_column(sa.Column("locked_until", sa.DateTime()))
+        batch_op.drop_column("old")
+        batch_op.create_unique_constraint("u", ["locked_until"])
+    op.rename_table("users", NEW)
+    op.rename_table("people", pick())
+"""), "3.py", tables)
+        self.assertEqual([c[0] for c in tables["people"].columns], ["id", "locked_until"])
+        self.assertTrue(tables["people"].one_at_most("locked_until"))
+
+    def test_handwritten_page_is_not_overwritten(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "docs/kb"
+            (out / "repos").mkdir(parents=True)
+            (out / "repos/a.md").write_text("by hand")
+            with self.assertRaises(SystemExit):
+                rc.apply({"repos/a.md": rc.MARKER}, out, False)
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 

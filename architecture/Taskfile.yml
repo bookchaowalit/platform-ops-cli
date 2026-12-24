@@ -120,7 +120,7 @@ tasks:
       - |
         set -eu
         work=$(mktemp -d "${TMPDIR:-/tmp}/kb-refresh-XXXXXX")
-        trap 'rm -rf "$work"' EXIT
+        trap 'if [ $? -eq 0 ]; then rm -rf "$work"; else echo "kb: stopped; copy and review kept in $work/docs" >&2; fi' EXIT
         {{.PY}} "{{.TASKFILE_DIR}}/scripts/arch_store.py" pull --dir "$work/docs"
         {{.PY}} "{{.TASKFILE_DIR}}/scripts/repo_cards.py" --out "$work/docs" --fetch {{.CLI_ARGS}}
         if [ -z "$(git -C "$work/docs" status --porcelain -- docs/kb)" ]; then echo "kb: up to date"; exit 0; fi

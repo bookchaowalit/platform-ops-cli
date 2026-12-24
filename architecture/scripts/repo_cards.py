@@ -110,6 +110,7 @@ class Table:
     refs: list[tuple[str, str]] = field(default_factory=list)  # column(s), target table
     primary: list[str] = field(default_factory=list)
     unique: list[frozenset[str]] = field(default_factory=list)  # unique indexes
+    schema: str = ""  # only when the migration names one
     partial: bool = False  # code computes some of the columns
 
     def one_at_most(self, columns: str) -> bool:
@@ -219,6 +220,8 @@ DROP = re.compile(rf"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?({NAME})", re.I)
 UNIQUE_INDEX = re.compile(rf"CREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:{NAME}\s+)?ON\s+(?:ONLY\s+)?({NAME})\s*(?:USING\s+\w+\s*)?\(([\w\s,\"]+)\)\s*;", re.I)
 # A migration that looks up and drops every one-column CHECK of a column (the cells' own pattern).
 UNCHECK = re.compile(r"conrelid\s*=\s*'([^']+)'::regclass\s+AND\s+contype\s*=\s*'c'[^;]*?attname\s*=\s*'(\w+)'[^;]*?LOOP\s+EXECUTE\s+format\('ALTER\s+TABLE\s+\S+\s+DROP\s+CONSTRAINT", re.I)
+QUOTED = re.compile(r"(\bEXECUTE\s+(?:format\s*\(\s*)?)?'(?:[^']|'')*'", re.I)
+TABLE_DDL = re.compile(r"\b(?:CREATE|ALTER|DROP)\s+TABLE\b", re.I)
 REFERENCES = re.compile(rf"REFERENCES\s+({NAME})", re.I)
 TABLE_LEVEL = re.compile(r"^(CONSTRAINT|PRIMARY\s+KEY|FOREIGN\s+KEY|UNIQUE|CHECK|EXCLUDE|LIKE)\b", re.I)
 COLUMN_RULE = re.compile(r"\b(NOT\s+NULL|NULL|DEFAULT|CHECK|PRIMARY\s+KEY|UNIQUE|REFERENCES|GENERATED|CONSTRAINT|COLLATE)\b", re.I)
@@ -228,6 +231,11 @@ def clean(name: str) -> str:
     """The last part of an identifier: PostgreSQL keeps the case of a quoted name and lowers any other."""
     last = re.findall(r'"[^"]*"|`[^`]*`|[^.]+', name.strip())[-1] if name.strip() else ""
     return last[1:-1] if last[:1] in {'"', "`"} else last.lower()
+
+
+def schema_of(name: str) -> str:
+    parts = re.findall(r'"[^"]*"|`[^`]*`|[^.]+', name.strip())
+    return clean(parts[-2]) if len(parts) > 1 and "{" not in parts[-2] else ""
 
 
 def names_in(listed: str) -> str:
@@ -268,13 +276,16 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
     """Apply CREATE, ALTER and DROP TABLE in the order they appear."""
     text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
     text = re.sub(r"--[^\n]*", " ", text)
+    text = QUOTED.sub(lambda m: "''" if TABLE_DDL.search(m.group(0)) and not m.group(1) else m.group(0), text)
     events: list[tuple[int, str, re.Match[str]]] = []
     for kind, pattern in (("create", CREATE), ("alter", ALTER), ("drop", DROP), ("uncheck", UNCHECK), ("unique", UNIQUE_INDEX)):
         events += [(m.start(), kind, m) for m in pattern.finditer(text)]
     for _, kind, match in sorted(events, key=lambda e: e[0]):
-        name = clean(match.group(1))
+        name, schema = clean(match.group(1)), schema_of(match.group(1))
         if not name or "{" in name:
             continue
+        if schema and name in tables and tables[name].schema not in {"", schema}:
+            name = f"{schema}.{name}"  # the same table name in a second schema
         if kind == "drop":
             tables.pop(name, None)
         elif kind == "unique":  # a partial index (WHERE) or an expression does not match the pattern
@@ -292,7 +303,7 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
             parts = split_top(text[match.end(): end - 1])
             if name in tables and tables[name].columns:
                 continue  # IF NOT EXISTS repeated by a later migration
-            table = Table(name, source)
+            table = Table(name, source, schema=schema)
             for part in parts:
                 if part.strip().startswith("{"):
                     table.partial = True
@@ -358,6 +369,14 @@ def alter_column(table: Table, name: str, change: str) -> None:
         table.columns[i] = (column, kind, rules)
 
 
+def rename(tables: dict[str, Table], table: Table, new: str) -> None:
+    old = table.name
+    tables[new] = tables.pop(old, table)
+    table.name = new
+    for other in tables.values():
+        other.refs = [(columns, new if target == old else target) for columns, target in other.refs]
+
+
 def alter(tables: dict[str, Table], table: Table, body: str) -> None:
     for action in split_top(body):
         if m := re.match(r"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?(.+)$", action, re.I):
@@ -378,8 +397,7 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
             table.primary = [new if c == old else c for c in table.primary]
             table.refs = [(re.sub(rf"\b{old}\b", new, columns), target) for columns, target in table.refs]
         elif m := re.match(r'RENAME\s+TO\s+("?\w+"?)', action, re.I):
-            tables[clean(m.group(1))] = tables.pop(table.name, table)
-            table.name = clean(m.group(1))
+            rename(tables, table, clean(m.group(1)))
         elif m := re.match(r"DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?\"?(\w+)", action, re.I):
             named = m.group(1).lower()
             table.constraints = [c for c in table.constraints if not re.match(rf'CONSTRAINT\s+"?{named}\b', c, re.I)]
@@ -398,14 +416,18 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
 
 def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
     """op.create_table("name", sa.Column("x", sa.Text(), nullable=False), ...) and the later changes, in upgrade() only."""
+    constants = {n.targets[0].id: value for n in getattr(tree, "body", []) if isinstance(n, ast.Assign) and len(n.targets) == 1
+                 and isinstance(n.targets[0], ast.Name) and (value := literal(n.value))}
+
     def words(node: ast.AST | None) -> list[str]:
         items = node.elts if isinstance(node, (ast.List, ast.Tuple)) else [node]
-        return [str(i.value) for i in items if isinstance(i, ast.Constant)]
+        return [value for i in items if (value := constants.get(i.id) if isinstance(i, ast.Name) else literal(i)) and "{" not in value]
 
     def add_column(table: Table, arg: ast.Call) -> None:
         kind = ast.unparse(arg.args[1]) if len(arg.args) > 1 else ""
         rules = [f"{k.arg}={ast.unparse(k.value)}" for k in arg.keywords if k.arg]
         column = str(arg.args[0].value)  # type: ignore[attr-defined]
+        table.columns = [c for c in table.columns if c[0] != column]
         table.columns.append((column, re.sub(r"\b(sa|postgresql)\.", "", kind), ", ".join(rules)))
         if "primary_key=True" in rules:
             table.primary.append(column)
@@ -415,14 +437,27 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
             table.refs.append((column, target.split(".")[-1]))
 
     upgrades = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "upgrade"]
-    calls = [n for scope in upgrades or [tree] for n in ast.walk(scope) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
-             and ast.unparse(n.func.value) == "op" and n.args and isinstance(n.args[0], ast.Constant)]
-    for node in sorted(calls, key=lambda n: (n.lineno, n.col_offset)):
-        verb, name = node.func.attr, str(node.args[0].value)  # type: ignore[attr-defined]
+    calls: dict[int, tuple[ast.Call, str, list[ast.expr]]] = {}
+    for scope in upgrades or [tree]:
+        batches = {id(n): (item.optional_vars.id, item.context_expr) for w in ast.walk(scope) if isinstance(w, ast.With) for item in w.items
+                   if isinstance(item.optional_vars, ast.Name) and isinstance(item.context_expr, ast.Call) and item.context_expr.args
+                   and ast.unparse(item.context_expr.func) == "op.batch_alter_table" for n in ast.walk(w)}
+        for n in ast.walk(scope):
+            if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.args):
+                continue
+            owner, verb = ast.unparse(n.func.value), n.func.attr
+            if owner == "op":
+                calls[id(n)] = (n, verb, n.args)
+            elif id(n) in batches and batches[id(n)][0] == owner:  # with op.batch_alter_table("t") as owner: the table is implied
+                batch = batches[id(n)][1].args[0]
+                named = verb.startswith("create_")
+                calls[id(n)] = (n, verb, [n.args[0], batch, *n.args[1:]] if named else [batch, *n.args])
+    for node, verb, args in sorted(calls.values(), key=lambda c: (c[0].lineno, c[0].col_offset)):
+        name = (words(args[0]) or [""])[0]
         options = {k.arg: k.value for k in node.keywords if k.arg}
-        if verb == "create_table":
+        if verb == "create_table" and name:
             table = Table(name, source)
-            for arg in node.args[1:]:
+            for arg in args[1:]:
                 if not (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute)):
                     continue
                 if arg.func.attr == "Column" and arg.args and isinstance(arg.args[0], ast.Constant):
@@ -437,27 +472,26 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                         table.unique.append(frozenset(w for a in arg.args for w in words(a)))
             if table.columns and name not in tables:
                 tables[name] = table
-        elif verb == "create_foreign_key" and len(node.args) > 3:
-            child, parent = words(node.args[1]), words(node.args[2])
+        elif verb == "create_foreign_key" and len(args) > 3:
+            child, parent = words(args[1]), words(args[2])
             if child and parent and child[0] in tables:
-                tables[child[0]].refs.append((", ".join(words(node.args[3])), parent[0]))
-        elif verb in {"create_index", "create_unique_constraint"} and len(node.args) > 2:
+                tables[child[0]].refs.append((", ".join(words(args[3])), parent[0]))
+        elif verb in {"create_index", "create_unique_constraint"} and len(args) > 2:
             unique = verb == "create_unique_constraint" or ast.unparse(options.get("unique", ast.Constant(False))) == "True"
             whole = not any(k.endswith("_where") for k in options)  # a partial index allows repeats outside it
-            if unique and whole and (owner := words(node.args[1])) and owner[0] in tables and words(node.args[2]):
-                tables[owner[0]].unique.append(frozenset(words(node.args[2])))
+            if unique and whole and (owner := words(args[1])) and owner[0] in tables and words(args[2]):
+                tables[owner[0]].unique.append(frozenset(words(args[2])))
         elif name not in tables:
             continue
-        elif verb == "add_column" and len(node.args) > 1 and isinstance(node.args[1], ast.Call) and node.args[1].args and isinstance(node.args[1].args[0], ast.Constant):
-            add_column(tables[name], node.args[1])
+        elif verb == "add_column" and len(args) > 1 and isinstance(args[1], ast.Call) and args[1].args and isinstance(args[1].args[0], ast.Constant):
+            add_column(tables[name], args[1])
         elif verb == "drop_table":
             del tables[name]
-        elif verb == "rename_table" and len(node.args) > 1:
-            table = tables.pop(name)
-            table.name = words(node.args[1])[0]
-            tables[table.name] = table
-        elif verb in {"drop_column", "alter_column"} and len(node.args) > 1:
-            table, column = tables[name], words(node.args[1])[0]
+        elif verb == "rename_table" and len(args) > 1:
+            if new_name := words(args[1]):
+                rename(tables, tables[name], new_name[0])
+        elif verb in {"drop_column", "alter_column"} and len(args) > 1 and words(args[1]):
+            table, column = tables[name], words(args[1])[0]
             if verb == "drop_column":
                 table.columns = [c for c in table.columns if c[0] != column]
                 table.refs = [r for r in table.refs if column not in r[0].split(", ")]
@@ -580,7 +614,7 @@ JS_PATH = re.compile(r"(?:pathname|path|url\.pathname)\s*===?\s*[`'\"](/[^`'\"\s
 GO_GROUP = re.compile(r"\b(\w+)\s*:?=\s*(\w+)\.Group\(\s*\"([^\"]*)\"")
 GO_ROUTE = re.compile(r"(?:\b(\w+))?\.(?:HandleFunc|Handle|Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE)\(\s*\"(?:(GET|POST|PUT|PATCH|DELETE)\s+)?(/[^\"]*|)\"\s*,")
 NEXT_ROUTE = re.compile(r"(?:^|/)app/(.*?)/?route\.(?:ts|js)$")
-NEXT_METHOD = re.compile(r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b")
+NEXT_METHOD = re.compile(r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b")
 
 
 def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
@@ -595,7 +629,7 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
         found = [(m.group(1), m.start()) for m in NEXT_METHOD.finditer(text)]
         for block in re.finditer(r"export\s*\{([^}]*)\}", text):  # export { login as GET } from '…'
             found += [(name, block.start()) for part in block.group(1).split(",")
-                      if (name := part.split(" as ")[-1].strip()).lower() in HTTP and name.isupper()]
+                      if (name := part.split(" as ")[-1].strip()) in {"HEAD", "OPTIONS"} or name.lower() in HTTP and name.isupper()]
         return [(verb, path, f"{source}:{line(at)}") for verb, at in found]
     out = [(m.group(2).upper(), m.group(3), f"{source}:{line(m.start())}") for m in JS_ROUTE.finditer(text)]
     if source.endswith(".go"):
@@ -1164,7 +1198,7 @@ def fetch(clones: list[Path]) -> list[str]:
     """Update the remote refs of every clone, a few at a time. Returns the ones that could not be updated."""
     def one(path: Path) -> str:
         try:
-            done = subprocess.run(["git", "-C", str(path), "fetch", "--quiet", "origin"], capture_output=True, check=False,
+            done = subprocess.run(["git", "-C", str(path), "fetch", "--quiet", "--no-write-fetch-head", "origin"], capture_output=True, check=False,
                                   timeout=180, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
         except subprocess.TimeoutExpired:
             return path.name
@@ -1231,6 +1265,8 @@ def apply(pages: dict[str, str], out: Path, check: bool, keep: frozenset[str] = 
         target = out / rel
         if target.is_symlink():
             raise SystemExit(f"repo_cards: {target} is a link; refusing to write through it")
+        if target.is_file() and MARKER not in target.read_text():
+            raise SystemExit(f"repo_cards: {target} was written by hand; move it before generating")
         if target.is_file() and same(target.read_text(), text):
             continue
         changed.append(rel)
