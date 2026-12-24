@@ -13,6 +13,8 @@ exists, open or closed, is left alone. Exits 1 when an app needs a person or a s
 from __future__ import annotations
 
 import argparse
+import contextlib
+import fcntl
 import os
 import re
 import subprocess
@@ -25,6 +27,7 @@ import design_floor_drift as drift
 
 DEFAULT_THEMES = ["preset-saas"]
 NO_REMOTE = "no remote"
+LOCK = Path(tempfile.gettempdir()) / f"design-floor-sync-{os.getuid()}.lock"
 TITLE = "design: shared theme "
 
 
@@ -72,12 +75,12 @@ def reference(name: str) -> tuple[Path, dict]:
 
 def vendored(repo: Path, commit: str, name: str) -> list[str]:
     done = subprocess.run(
-        ["git", "-c", "core.quotePath=false", "grep", "-lE", f"^/\\* design-floor {name} [0-9]", commit, "--", "*.css"],
+        ["git", "-c", "core.quotePath=false", "grep", "-lzE", f"^/\\* design-floor {name} [0-9]", commit, "--", "*.css"],
         cwd=repo, capture_output=True, encoding="utf-8", errors="replace", timeout=60,
     )
     if done.returncode > 1:
         raise RuntimeError(done.stderr.strip()[:300])
-    paths = [line.split(":", 1)[1] for line in done.stdout.split("\n")[:-1]]
+    paths = [line.split(":", 1)[1] for line in done.stdout.split("\0")[:-1]]
     # The floor's own source holds the reference, not a copy of it.
     return [p for p in paths if "design-floor/fixtures/" not in p and not p.startswith(f"architecture/{drift.FLOOR.name}/")]
 
@@ -89,13 +92,13 @@ def slug(repo: Path) -> str:
 
 
 def pull_requests(repo: Path, branch: str) -> list[str]:
-    return run("gh", "pr", "list", "-R", slug(repo), "--head", branch, "--state", "all", "--json", "url", "--jq", ".[].url", cwd=repo).split()
+    return run("gh", "pr", "list", "-R", slug(repo), "--head", branch, "--state", "all", "--json", "url,isCrossRepository", "--jq", ".[]|select(.isCrossRepository|not)|.url", cwd=repo).split()
 
 
 def waiting(repo: Path, name: str) -> list[str]:
     """Open pull requests for any version of this theme: a second one would conflict with the first."""
-    rows = run("gh", "pr", "list", "-R", slug(repo), "--state", "open", "--limit", "200", "--json", "url,headRefName",
-               "--jq", '.[]|.headRefName+" "+.url', cwd=repo).splitlines()
+    rows = run("gh", "pr", "list", "-R", slug(repo), "--state", "open", "--limit", "200", "--json", "url,headRefName,isCrossRepository",
+               "--jq", '.[]|select(.isCrossRepository|not)|.headRefName+" "+.url', cwd=repo).splitlines()
     return [row.split()[1] for row in rows if re.match(rf"design-floor/{re.escape(name)}-\d", row)]
 
 
@@ -166,7 +169,23 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_
         raise  # the branch stays; the next run rebuilds it
 
 
+@contextlib.contextmanager
+def only_run():
+    """One run that opens pull requests at a time on this machine; a second one could rebuild the first one's branch."""
+    with open(LOCK, "w") as handle:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("another design-floor sync is running; try again when it is done") from None
+        yield
+
+
 def sync(root: Path, names: list[str], open_prs: bool) -> int:
+    with only_run() if open_prs else contextlib.nullcontext():
+        return scan(root, names, open_prs)
+
+
+def scan(root: Path, names: list[str], open_prs: bool) -> int:
     if drift.check():
         return 1
     if not root.is_dir():

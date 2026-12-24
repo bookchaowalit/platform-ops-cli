@@ -45,6 +45,7 @@ class DesignFloorSyncTests(unittest.TestCase):
             mock.patch.object(drift, "RELEASES", floor / "releases.json"),
             mock.patch.object(drift, "REFERENCE_FILES", ["presets/saas.css"]),
             mock.patch.object(sync, "run", self.run_without_github),
+            mock.patch.object(sync, "LOCK", self.root / "lock"),
             mock.patch.dict("os.environ", {f"GIT_{who}_{what}": value for who in ("AUTHOR", "COMMITTER")
                                            for what, value in (("NAME", "t"), ("EMAIL", "t@example.com"))}),
         ):
@@ -115,6 +116,7 @@ class DesignFloorSyncTests(unittest.TestCase):
         git("branch", "-m", "trunk", cwd=origin)
         (origin / "แอป").mkdir()
         (origin / "แอป/saas.css").write_text(self.old)
+        (origin / 'a "quoted".css').write_text(self.old)
         git("add", ".", cwd=origin)
         git("commit", "-qm", "x", cwd=origin)
         code, out = self.sync()
@@ -241,6 +243,13 @@ class DesignFloorSyncTests(unittest.TestCase):
         code, out = self.sync()
         self.assertEqual((code, len(self.prs)), (0, 1), out)
         self.assertEqual(git("show", "design-floor/preset-saas-1.1.0:own.css", cwd=origin), self.new)
+
+    def test_only_one_run_opens_pull_requests_at_a_time(self):
+        self.app("behind", self.old)
+        with sync.only_run(), self.assertRaises(SystemExit):
+            self.sync()
+        self.assertEqual(self.prs, {})
+        self.assertEqual(self.sync()[0], 0)
 
     def test_a_mistyped_name_stops(self):
         (self.root / "apps").mkdir()
