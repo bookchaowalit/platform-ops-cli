@@ -71,6 +71,23 @@ class Sql(unittest.TestCase):
         for line in ('User ||--o| Card : "userId"', 'User |o--o| Card : "owner"', 'User |o--o{ Card : "other"'):
             self.assertIn(line, page)
 
+    def test_embedded_sql_waits_for_its_table(self) -> None:
+        tables: dict = {}
+        rc.read_embedded([("ALTER TABLE pay ADD COLUMN refunded bigint; CREATE TABLE refund (id int);", "a.py"),
+                          ("CREATE TABLE pay (id int, kind text CHECK (kind IN ('a')));", "m.py"),
+                          ("ALTER TABLE pay DROP CONSTRAINT pay_kind_check;", "z.py"),
+                          ("ALTER TABLE elsewhere ADD COLUMN x int; CREATE TABLE lone (id int);", "z.py")], tables)
+        self.assertEqual([c[0] for c in tables["pay"].columns], ["id", "kind", "refunded"])
+        self.assertEqual(tables["pay"].columns[1], ("kind", "text", ""))
+        self.assertEqual(sorted(tables), ["lone", "pay", "refund"])
+        both: dict = {}
+        rc.read_embedded([("CREATE TABLE u (n INTEGER);", "a.py"), ("CREATE TABLE u (n BIGINT);", "a.py")], both)
+        self.assertEqual(both["u"].columns, [("n", "BIGINT", "")])
+
+    def test_next_handler_reexport(self) -> None:
+        found = rc.script_routes("export { login as GET, POST } from '@/lib/auth';", "app/api/login/route.ts")
+        self.assertEqual([r[:2] for r in found], [("GET", "/api/login"), ("POST", "/api/login")])
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 

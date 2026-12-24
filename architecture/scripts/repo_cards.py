@@ -303,6 +303,25 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
             alter(tables, tables[name], match.group(2))
 
 
+def read_embedded(blocks: list[tuple[str, str]], tables: dict[str, Table]) -> None:
+    """SQL kept in code. File order says nothing about its order: a block waits until the tables it alters exist."""
+    # A service with both dialects keeps SQLite for tests; the first definition of a table wins.
+    waiting = sorted(blocks, key=lambda b: not re.search(r"\b(timestamptz|bigint|bigserial|jsonb|uuid|double\s+precision)\b", b[0], re.I))
+    while waiting:
+        later = []
+        for sql, source in waiting:
+            made = {clean(m.group(1)) for m in CREATE.finditer(sql)}
+            if {clean(m.group(1)) for m in ALTER.finditer(sql)} <= made | set(tables):
+                read_sql(sql, source, tables)
+            else:
+                later.append((sql, source))
+        if len(later) == len(waiting):
+            for sql, source in later:  # alters a table made elsewhere: read what it does create
+                read_sql(sql, source, tables)
+            return
+        waiting = later
+
+
 def without_check(rules: str) -> str:
     while found := re.search(r"\bCHECK\s*\(", rules, re.I):
         end = balanced(rules, found.end() - 1)
@@ -352,7 +371,17 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
             tables[clean(m.group(1))] = tables.pop(table.name, table)
             table.name = clean(m.group(1))
         elif m := re.match(r"DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?\"?(\w+)", action, re.I):
-            table.constraints = [c for c in table.constraints if not re.match(rf'CONSTRAINT\s+"?{m.group(1)}\b', c, re.I)]
+            named = m.group(1).lower()
+            table.constraints = [c for c in table.constraints if not re.match(rf'CONSTRAINT\s+"?{named}\b', c, re.I)]
+            for i, (column, kind, rules) in enumerate(table.columns):  # PostgreSQL's own names for inline rules
+                if named == f"{table.name}_{column}_check":
+                    rules = without_check(rules)
+                elif named == f"{table.name}_{column}_key":
+                    rules = re.sub(r"\bUNIQUE\b\s*", "", rules, flags=re.I).strip()
+                elif named == f"{table.name}_{column}_fkey":
+                    rules = re.sub(rf"\bREFERENCES\s+{NAME}\s*(?:\([^)]*\))?(?:\s+ON\s+(?:DELETE|UPDATE)\s+(?:CASCADE|RESTRICT|NO\s+ACTION|SET\s+NULL|SET\s+DEFAULT))*", "", rules, flags=re.I).strip()
+                    table.refs = [r for r in table.refs if r[0] != column]
+                table.columns[i] = (column, kind, rules)
         elif m := re.match(r"ADD\s+(CONSTRAINT\s+.+|PRIMARY\s+KEY.+|FOREIGN\s+KEY.+|UNIQUE.+|CHECK.+)$", action, re.I):
             add_part(table, m.group(1))
 
@@ -497,7 +526,11 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
     text = re.sub(r"^[ \t]*//.*$", "", text, flags=re.M)
     if match := NEXT_ROUTE.search(source):
         path = "/" + "/".join(p for p in match.group(1).split("/") if p and not re.match(r"^\(.*\)$", p))
-        return [(m.group(1), path, f"{source}:{line(m.start())}") for m in NEXT_METHOD.finditer(text)]
+        found = [(m.group(1), m.start()) for m in NEXT_METHOD.finditer(text)]
+        for block in re.finditer(r"export\s*\{([^}]*)\}", text):  # export { login as GET } from '…'
+            found += [(name, block.start()) for part in block.group(1).split(",")
+                      if (name := part.split(" as ")[-1].strip()).lower() in HTTP and name.isupper()]
+        return [(verb, path, f"{source}:{line(at)}") for verb, at in found]
     out = [(m.group(2).upper(), m.group(3), f"{source}:{line(m.start())}") for m in JS_ROUTE.finditer(text)]
     if source.endswith(".go"):
         for m in GO_ROUTE.finditer(text):
@@ -629,6 +662,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
         if (root / "cell.yaml").is_file():
             facts.cell_spec = yaml.safe_load((root / "cell.yaml").read_text()) or {}
         mounted: dict[str, str] = {}
+        embedded: list[tuple[str, str]] = []
         postgres = any(f.endswith(".sql") and "postgres" in f and usable(f) for f in facts.files)
         for path in facts.files:
             if postgres and "sqlite" in path:
@@ -661,15 +695,15 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                 facts.routes += python_routes(tree, path)
                 mounted |= mounts(tree)
                 alembic(tree, path, facts.tables)
-                for node in ast.walk(tree):
-                    value = literal(node)
-                    if value and "CREATE TABLE" in value.upper():
-                        read_sql(value.replace("{…}.", ""), path, facts.tables)
+                found = [(node.lineno, value) for node in ast.walk(tree)
+                         if (value := literal(node)) and re.search(r"\b(CREATE|ALTER)\s+TABLE\b", value, re.I)]
+                embedded += [(value.replace("{…}.", ""), path) for _, value in sorted(found)]
             elif suffix != ".sh":
                 facts.routes += script_routes(text, path)
                 if "CREATE TABLE" in text:
                     for chunk in re.findall(r"`([^`]*CREATE TABLE[^`]*)`", text, re.S):
                         read_sql(chunk, path, facts.tables)
+        read_embedded(embedded, facts.tables)
     seen: set[tuple[str, str]] = set()
     unique = []
     for method, path, source in facts.routes:
@@ -960,7 +994,7 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
             owned = package if package in all_facts else names.get(package.split("/")[-1]) if package.startswith("@bookchaowalit") else None
             if owned and owned != full_name:
                 edges.setdefault((full_name, owned), "pinned package")
-    return sorted((a, b, why) for (a, b), why in edges.items())
+    return sorted((a, b, why) for (a, b), why in edges.items() if b in all_facts)  # only a carded repository can be linked
 
 
 def render_edges(edges: list[tuple[str, str, str]], hub: Hub) -> str:
