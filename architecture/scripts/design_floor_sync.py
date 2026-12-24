@@ -61,9 +61,9 @@ def reference(name: str) -> tuple[Path, dict]:
     raise SystemExit(f"no design-floor file is named {name}")
 
 
-def vendored(repo: Path, name: str) -> list[str]:
+def vendored(repo: Path, commit: str, name: str) -> list[str]:
     done = subprocess.run(
-        ["git", "grep", "-lE", f"^/\\* design-floor {name} [0-9]", "origin/HEAD", "--", "*.css"],
+        ["git", "grep", "-lE", f"^/\\* design-floor {name} [0-9]", commit, "--", "*.css"],
         cwd=repo, capture_output=True, text=True, timeout=60,
     )
     if done.returncode > 1:
@@ -77,25 +77,26 @@ def pull_requests(repo: Path, branch: str) -> list[str]:
     return run("gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--jq", ".[].url", cwd=repo).split()
 
 
-def update(repo: Path, name: str, paths: list[str], old: str) -> str:
+def update(repo: Path, commit: str, name: str, paths: list[str], old: str) -> str:
     source, latest = reference(name)
     branch = f"design-floor/{name}-{latest['version']}"
     if existing := pull_requests(repo, branch):
         return f"already has {existing[0]}"
     base = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo).strip().split("/", 1)[1]
     title = f"design: shared theme {name} {old} -> {latest['version']}"
-    if not run("git", "ls-remote", "--heads", "origin", branch, cwd=repo).strip():
-        with tempfile.TemporaryDirectory(prefix="design-floor-sync-") as temp:
-            tree = Path(temp) / "tree"
-            run("git", "worktree", "add", "--detach", str(tree), "origin/HEAD", cwd=repo)
-            try:
-                for path in paths:
-                    (tree / path).write_bytes(source.read_bytes())
-                run("git", "add", "--", *paths, cwd=tree)
-                run("git", "commit", "-m", title, cwd=tree)
-                run("git", "push", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
-            finally:
-                run("git", "worktree", "remove", "--force", str(tree), cwd=repo)
+    # The commit that was checked, not a newer origin/HEAD, so an edit made since shows up as a conflict. A branch
+    # without a pull request is a leftover of a failed run and is rebuilt.
+    with tempfile.TemporaryDirectory(prefix="design-floor-sync-") as temp:
+        tree = Path(temp) / "tree"
+        run("git", "worktree", "add", "--detach", str(tree), commit, cwd=repo)
+        try:
+            for path in paths:
+                (tree / path).write_bytes(source.read_bytes())
+            run("git", "add", "--", *paths, cwd=tree)
+            run("git", "commit", "-m", title, cwd=tree)
+            run("git", "push", "--force", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
+        finally:
+            run("git", "worktree", "remove", "--force", str(tree), cwd=repo)
     body = (
         f"Updates the vendored shared theme `{name}` from {old} to {latest['version']}, unchanged from its reference "
         "(`platform-ops-cli`, `architecture/design-floor`; see its CHANGELOG.md).\n\n"
@@ -108,6 +109,9 @@ def update(repo: Path, name: str, paths: list[str], old: str) -> str:
 def sync(root: Path, names: list[str], open_prs: bool) -> int:
     if drift.check():
         return 1
+    if not root.is_dir():
+        print(f"  FAIL: {root} is not a folder")
+        return 1
     releases = drift.load_releases()
     problems = users = 0
     repos = [repo for repo in clones(root) if run("git", "remote", cwd=repo).split()]
@@ -117,14 +121,15 @@ def sync(root: Path, names: list[str], open_prs: bool) -> int:
         try:
             if failure:
                 raise RuntimeError(failure)
+            commit = run("git", "rev-parse", "origin/HEAD", cwd=repo).strip()
             for name in names:
-                paths = vendored(repo, name)
+                paths = vendored(repo, commit, name)
                 if not paths:
                     continue
                 users += 1
                 behind, versions = [], set()
                 for path in paths:
-                    info = drift.parse_text(run("git", "show", f"origin/HEAD:{path}", cwd=repo))
+                    info = drift.parse_text(run("git", "show", f"{commit}:{path}", cwd=repo))
                     status = drift.classify(info, releases) if info else "unknown"
                     if status in ("edited", "unknown"):
                         print(f"  FAIL: {repo.name} {path} is {status}; fix it by hand")
@@ -137,7 +142,7 @@ def sync(root: Path, names: list[str], open_prs: bool) -> int:
                     continue
                 old = min(versions, key=drift.semver)
                 latest = reference(name)[1]["version"]
-                result = update(repo, name, behind, old) if open_prs else "would open a pull request"
+                result = update(repo, commit, name, behind, old) if open_prs else "would open a pull request"
                 print(f"  {repo.name}: {name} {old} -> {latest}: {result}")
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             print(f"  FAIL: {repo.name}: {error}")

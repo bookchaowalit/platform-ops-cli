@@ -13,7 +13,8 @@ Type=oneshot
 WorkingDirectory=%h/code/bookchaowalit-empire
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=GIT_TERMINAL_PROMPT=0
-ExecStart=/usr/bin/python3 %h/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/architecture/scripts/design_floor_sync.py --root %h/code/bookchaowalit-empire/repositories/github --open-prs
+# Runs the tool and the themes as they are on origin/main, whatever this clone has checked out.
+ExecStart=/bin/bash -c 'set -e; hub="$HOME/code/bookchaowalit-empire/repositories/github"; ops="$hub/bookchaowalit/public/platform-ops-cli"; tmp=$(mktemp -d); trap "git -C $ops worktree remove --force $tmp/ops; rmdir $tmp" EXIT; git -C "$ops" fetch -q origin main; git -C "$ops" worktree add -q --detach "$tmp/ops" origin/main; python3 "$tmp/ops/architecture/scripts/design_floor_sync.py" --root "$hub" --open-prs'
 TimeoutStartSec=30min
 NoNewPrivileges=true
 StandardInput=null

@@ -134,7 +134,7 @@ tasks:
     dir: '{{.USER_WORKING_DIR}}'
     desc: Show which apps are behind a shared design-floor theme; OPEN_PRS=1 opens one pull request per app
     cmds:
-      - '{{.PY}} "{{.TASKFILE_DIR}}/scripts/design_floor_sync.py" --root {{if .ROOT}}{{.ROOT}}{{else}}"{{.SCAN_ROOT}}"{{end}}{{if .OPEN_PRS}} --open-prs{{end}}'
+      - '{{.PY}} "{{.TASKFILE_DIR}}/scripts/design_floor_sync.py" --root {{if .ROOT}}{{.ROOT}}{{else}}"{{.SCAN_ROOT}}"{{end}}{{if eq (print .OPEN_PRS) "1"}} --open-prs{{end}}'
 
   docs:catalog:check:
     dir: '{{.USER_WORKING_DIR}}'

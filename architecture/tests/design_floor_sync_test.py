@@ -97,11 +97,21 @@ class DesignFloorSyncTests(unittest.TestCase):
         self.assertIn("already has https://example.test/pr/1", self.sync()[1])
 
     def test_a_branch_left_without_a_pull_request_gets_one(self):
+        """The branch is rebuilt, so a copy added since the failed run is in it too."""
         self.app("behind", self.old)
         self.sync()
         self.prs.clear()
+        origin = self.root / "origins/behind"
+        (origin / "second.css").write_text(self.old)
+        git("add", ".", cwd=origin)
+        git("commit", "-qm", "second", cwd=origin)
         code, out = self.sync()
         self.assertEqual((code, len(self.prs)), (0, 1), out)
+        self.assertEqual(git("show", "design-floor/preset-saas-1.1.0:second.css", cwd=origin), self.new)
+
+    def test_a_missing_root_is_a_failure(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(sync.sync(self.root / "nowhere", ["preset-saas"], False), 1)
 
     def test_report_only_by_default(self):
         self.app("behind", self.old)
