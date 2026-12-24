@@ -190,6 +190,35 @@ class DesignFloorSyncTests(unittest.TestCase):
         self.assertEqual((code, self.prs), (1, {}), out)
         self.assertEqual(git("rev-parse", branch, cwd=origin), git("rev-parse", "main", cwd=origin))
 
+    def test_goes_on_when_the_app_updated_one_copy_itself(self):
+        self.app("behind", self.old)
+        origin = self.root / "origins/behind"
+        (origin / "second.css").write_text(self.old)
+        git("add", ".", cwd=origin)
+        git("commit", "-qm", "second", cwd=origin)
+        self.gh_fails = "midway"
+        self.sync()
+        self.gh_fails = ""
+        (origin / "second.css").write_text(self.new)
+        git("commit", "-qam", "by hand", cwd=origin)
+        code, out = self.sync()
+        self.assertEqual((code, len(self.prs)), (0, 1), out)
+        self.assertEqual(git("show", f"design-floor/preset-saas-1.1.0:{THEME}", cwd=origin), self.new)
+
+    def test_a_broken_checkout_does_not_stop_the_others_and_one_without_a_remote_is_skipped(self):
+        self.app("behind", self.old)
+        (self.root / "apps/a-broken/.git").mkdir(parents=True)
+        (self.root / "apps/local").mkdir()
+        git("init", "-q", cwd=self.root / "apps/local")
+        code, out = self.sync()
+        self.assertEqual((code, len(self.prs)), (1, 1), out)
+        self.assertIn("1 problem(s)", out)
+
+    def test_a_mistyped_name_stops(self):
+        (self.root / "apps").mkdir()
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit):
+            sync.sync(self.root / "apps", ["preset-sass"], False)
+
     def test_a_missing_root_is_a_failure(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(sync.sync(self.root / "nowhere", ["preset-saas"], False), 1)

@@ -24,6 +24,7 @@ from pathlib import Path
 import design_floor_drift as drift
 
 DEFAULT_THEMES = ["preset-saas"]
+NO_REMOTE = "no remote"
 
 
 def run(*args: str, cwd: Path | None = None) -> str:
@@ -49,8 +50,10 @@ def clones(root: Path) -> list[Path]:
 
 
 def fetch(repo: Path) -> str | None:
-    """Bring origin up to date: None when done, else what went wrong."""
+    """Bring origin up to date: None when done, else what went wrong (NO_REMOTE: nothing to sync)."""
     try:
+        if not run("git", "remote", cwd=repo).split():
+            return NO_REMOTE
         run("git", "fetch", "-q", "origin", cwd=repo)
         run("git", "remote", "set-head", "origin", "--auto", cwd=repo)  # follows a renamed default branch
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
@@ -95,7 +98,7 @@ def waiting(repo: Path, name: str) -> list[str]:
     return [row.split()[1] for row in rows if re.match(rf"design-floor/{re.escape(name)}-\d", row)]
 
 
-def leftover(repo: Path, branch: str, paths: list[str], css: str) -> str:
+def leftover(repo: Path, branch: str, css: str) -> str:
     """The tip of a branch that a run pushed without getting its pull request: one commit on the default branch
     that only brings vendored copies up to date, so it can be rebuilt. Empty when there is no such branch, or
     when it holds anything else: then the push below fails instead of overwriting someone's work."""
@@ -105,8 +108,11 @@ def leftover(repo: Path, branch: str, paths: list[str], css: str) -> str:
     tip, *parents = run("git", "rev-list", "--parents", "-n", "1", "FETCH_HEAD", cwd=repo).split()
     if len(parents) != 1 or run("git", "merge-base", parents[0], "origin/HEAD", cwd=repo).strip() != parents[0]:
         return ""
-    changed = run("git", "-c", "core.quotePath=false", "diff", "--name-only", parents[0], tip, cwd=repo).splitlines()
-    same = changed and set(changed) <= set(paths) and all(run("git", "show", f"{tip}:{path}", cwd=repo) == css for path in changed)
+    rows = run("git", "-c", "core.quotePath=false", "diff", "--raw", "--no-renames", parents[0], tip, cwd=repo).splitlines()
+    same = bool(rows)
+    for row in rows:
+        (old_mode, new_mode, _, _, status), path = row[1:].split("\t")[0].split(), row.split("\t", 1)[1]
+        same = same and status == "M" and old_mode == new_mode and run("git", "show", f"{tip}:{path}", cwd=repo) == css
     return tip if same else ""
 
 
@@ -137,7 +143,7 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_
         return "would open a pull request"
     base = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo).strip().split("/", 1)[1]
     title = f"design: shared theme {name} {old} -> {latest['version']}"
-    push(repo, commit, branch, title, paths, source, leftover(repo, branch, paths, source.read_text(encoding="utf-8")))
+    push(repo, commit, branch, title, paths, source, leftover(repo, branch, source.read_text(encoding="utf-8")))
     body = (
         f"Updates the vendored shared theme `{name}` from {old} to {latest['version']}, unchanged from its reference "
         "(`platform-ops-cli`, `architecture/design-floor`; see its CHANGELOG.md).\n\n"
@@ -158,12 +164,16 @@ def sync(root: Path, names: list[str], open_prs: bool) -> int:
     if not root.is_dir():
         print(f"  FAIL: {root} is not a folder")
         return 1
+    for name in names:
+        reference(name)  # a mistyped name stops here
     releases = drift.load_releases()
     problems = users = 0
-    repos = [repo for repo in clones(root) if run("git", "remote", cwd=repo).split()]
+    repos = clones(root)
     with ThreadPoolExecutor(max_workers=8) as pool:
         fetched = list(pool.map(fetch, repos))
     for repo, failure in zip(repos, fetched, strict=True):
+        if failure == NO_REMOTE:
+            continue
         try:
             if failure:
                 raise RuntimeError(failure)
