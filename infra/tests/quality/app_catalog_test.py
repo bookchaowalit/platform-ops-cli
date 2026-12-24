@@ -155,7 +155,7 @@ class AppCatalogTest(unittest.TestCase):
 
     def test_nested_exports_joined_words_and_strings_in_a_route(self) -> None:
         app = self.app({
-            "app/api/a/route.ts": "export const { handlers: { GET, POST: other }, x = f({}), PUT } = auth()\n",
+            "app/api/a/route.ts": "export const { handlers: { GET, POST: other }, x = f({}), y = HEAD, PUT = z } = auth()\n",
             "app/api/b/route.ts": "export { run/**/as/**/GET }\nconst s = 'export const POST = 1', t = `\nexport function PUT() {}`\n"})
         self.assertEqual([a["name"] for a in app["api"]], ["GET /api/a", "PUT /api/a", "GET /api/b"])
 
@@ -173,6 +173,19 @@ class AppCatalogTest(unittest.TestCase):
         self.assertEqual((apps["acme/flows"]["level"], len(apps["acme/flows"]["problems"])), ("read", 2))
         for name in ("acme/syntax", "acme/shape"):
             self.assertEqual((apps[name]["level"], apps[name]["modules"], len(apps[name]["problems"])), ("scan", [], 1))
+
+    def test_yaml_constructor_errors_do_not_stop_the_catalog(self) -> None:
+        for number, bad in enumerate(('x: !!int ""\n', "x: !!bool maybe\n", "x: 2026-02-30\n")):
+            self.repo(f"flows{number}", {**WEB, "DOCPACK/flows.yaml": bad})
+            self.repo(f"cell{number}", {**CELL, "cell.yaml": bad})
+            self.repo(f"pack{number}", {**WEB, "DOCPACK/docpack.yaml": bad, "DOCPACK/11-business-rules-data.md": RULES.replace("---\n|", f"{bad}---\n|")})
+        apps = {a["repo"]: a for a in self.collect()["apps"]}
+        self.assertEqual(len(apps), 9)
+        self.assertTrue(all(len(a["problems"]) == 1 for name, a in apps.items() if "pack" not in name))
+
+    def test_a_rule_id_repeated_in_one_document_is_ambiguous(self) -> None:
+        app = self.app({**WEB, "DOCPACK/11-business-rules-data.md": RULES + "| BR-01 | other | other |\n"})
+        self.assertEqual(app["problems"], ["FL-001: รหัสกฎ BR-01 ซ้ำกันหลายกฎ"])
 
     def test_the_scan_finds_screens_routes_schedules_and_the_diagram(self) -> None:
         app = self.app({k: v for k, v in WEB.items() if not k.startswith("DOCPACK/")} | {

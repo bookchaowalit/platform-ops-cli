@@ -92,8 +92,9 @@ def next_operations(tree: Tree, path: str) -> list[str]:
     match = NEXT_ROUTE.search(path)
     names: list[str] = []
     for direct, listed, unpacked in NEXT_EXPORT.findall(rules_report.without_comments(tree.text(path), path, strings=False)):
+        unpacked = re.sub(r"=[^,{}]*(?:\{[^{}]*\}[^,{}]*)?", "", unpacked)  # default values are not exported
         names += [direct, *(re.split(r"\sas\s", item)[-1].strip() for item in listed.split(",")),
-                  *re.findall(r"(\w+)\s*(?=[,}=]|$)", unpacked)]  # a name before ":" is a key, not an export
+                  *re.findall(r"(\w+)\s*(?=[,}]|$)", unpacked)]  # a name before ":" is a key, not an export
     return [f"{m} {route_path(match.group(1) if match else '')}" for m in dict.fromkeys(names) if m in METHODS]
 
 
@@ -311,7 +312,7 @@ def pack_rules(path: str, documents: list[dict]) -> dict[str, str | None]:
     known: dict[str, str | None] = {}
     for rule in (r for d in own_documents(path, documents) for r in d["rules"]):
         known[rule["local_id"]] = rule["id"] if rule["local_id"] not in known and used[rule["id"]] == 1 else None
-    return known
+    return known | {local: None for d in own_documents(path, documents) for local in d["repeated"]}
 
 
 def own_documents(path: str, documents: list[dict]) -> list[dict]:
@@ -322,8 +323,8 @@ def read_modules(tree: Tree, path: str, known_rules: dict[str, str | None], prob
     """Modules of a flows file, and the file itself ({} when it cannot be used)."""
     try:
         document = yaml.safe_load(tree.text(path))
-    except (yaml.YAMLError, ValueError) as error:  # ValueError: an impossible date such as 2026-02-30
-        problems.append(f"{path}: อ่านไฟล์ไม่ได้ ({str(error).splitlines()[0]})")
+    except rules_report.YAML_ERRORS as error:
+        problems.append(f"{path}: อ่านไฟล์ไม่ได้ ({rules_report.first_line(error)})")
         return [], {}
     if not isinstance(document, dict) or document.get("doc_type") != FLOWS_DOC or not isinstance(document.get("modules"), list):
         problems.append(f"{path}: ต้องมี doc_type: {FLOWS_DOC} และ modules")
@@ -415,8 +416,8 @@ def application(tree: Tree, name: str, ref: str, documents: list[dict], systems:
             if isinstance(cell, dict) and cell.get("cell") and isinstance(cell.get("resources"), dict) and pin:
                 modules = cell_modules(cell, tuple(int(x) for x in pin.group(1).strip(".").split(".")), tree.text("pyproject.toml"))
                 level = "cell"
-        except (yaml.YAMLError, ValueError, TypeError, AttributeError) as error:  # one bad declaration must not stop the catalog
-            problems.append(f"{cell_file}: อ่านไฟล์ไม่ได้ ({str(error).splitlines()[0]})")
+        except rules_report.YAML_ERRORS as error:  # one bad declaration must not stop the catalog
+            problems.append(f"{cell_file}: อ่านไฟล์ไม่ได้ ({rules_report.first_line(error)})")
         if level == "cell":
             left["api"] = [a["name"] for a in found["api"]]  # custom routes, beside the ones the kit makes
             found["api"] = unique(found["api"] + [{"name": a, "path": cell_file} for m in modules for f in m["flows"] for a in f["api"]])

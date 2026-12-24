@@ -43,6 +43,8 @@ REFERENCE = re.compile(r"`([^`]+?)::([^`]+)`")
 FRONT_MATTER = re.compile(r"\A---\n(.*?)\n---\n", re.S)
 FENCED = re.compile(r"^(```|~~~).*?^\1", re.M | re.S)
 APPROVED = {"approved", "accepted", "อนุมัติ", "อนุมัติแล้ว"}
+# PyYAML also lets plain errors out of its constructors: 2026-02-30 (ValueError), !!int "" (IndexError), !!bool x (KeyError)
+YAML_ERRORS = (yaml.YAMLError, ValueError, LookupError, TypeError, AttributeError, RecursionError)
 STATES = {"ok": "มีโค้ดและการทดสอบ", "no_test": "ยังไม่มีการทดสอบ", "no_code": "ยังไม่ผูกกับโค้ด", "broken": "จุดอ้างอิงเสีย"}
 
 
@@ -188,25 +190,31 @@ def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, ca
     return {"path": path, "symbol": symbol, "line": line, "ok": line is not None}
 
 
+def first_line(error: Exception) -> str:
+    return (str(error) or type(error).__name__).splitlines()[0]
+
+
 def parse_document(repo: Path, commit: str, path: str, text: str) -> dict:
     match = FRONT_MATTER.match(text)
     problems: list[str] = []
     try:
         meta = yaml.safe_load(match.group(1)) if match else {}
-    except (yaml.YAMLError, ValueError) as error:  # ValueError: an impossible date such as 2026-02-30
+    except YAML_ERRORS as error:
         meta = {}
-        problems.append(f"อ่านข้อมูลหัวเอกสารไม่ได้ ({str(error).splitlines()[0]})")
+        problems.append(f"อ่านข้อมูลหัวเอกสารไม่ได้ ({first_line(error)})")
     meta = meta if isinstance(meta, dict) else {}
     folder = PurePosixPath(path).parent
     try:
         pack = yaml.safe_load(git(repo, "show", f"{commit}:{folder}/docpack.yaml") or "") or {}
-    except (yaml.YAMLError, ValueError):
+    except YAML_ERRORS as error:
         pack = {}
+        problems.append(f"อ่าน docpack.yaml ไม่ได้ ({first_line(error)})")
     pack = pack if isinstance(pack, dict) else {}
     prefix = str(pack.get("prefix") or "").strip()
     if not prefix:
         problems.append("ไม่มี prefix ใน docpack.yaml จึงสร้างรหัสกลางไม่ได้")
     rules: dict[str, dict] = {}
+    repeated: set[str] = set()
     traces: dict[str, tuple[str, str]] = {}
     for heading, header, rows in tables(text):
         for row in rows:
@@ -220,6 +228,7 @@ def parse_document(repo: Path, commit: str, path: str, text: str) -> dict:
                     problems.append(f"{row[0]}: มีแถวโค้ดและการทดสอบซ้ำ")
                 traces[row[0]] = (row[1], row[2]) if len(row) > 2 else (row[1] if len(row) > 1 else "", "")
             elif row[0] in rules:
+                repeated.add(row[0])
                 problems.append(f"{row[0]}: รหัสกฎซ้ำในเอกสารเดียวกัน")
             else:
                 rules[row[0]] = {
@@ -245,7 +254,7 @@ def parse_document(repo: Path, commit: str, path: str, text: str) -> dict:
         "prefix": prefix, "title": str(pack.get("brand") or meta.get("title") or repo.name), "doc": path,
         "version": str(meta.get("version") or ""), "date": str(meta.get("date") or meta.get("updated") or ""),
         "status": status, "approved": status.strip().lower() in APPROVED,
-        "rules": list(rules.values()), "problems": problems,
+        "rules": list(rules.values()), "repeated": sorted(repeated), "problems": problems,
     }
 
 
