@@ -57,7 +57,7 @@ const part=(h,x,f,t,c='')=>x.length?`<div class="${c}"><h4>${h}</h4>${ul(x,f,t)}
 const url=(a,p,l)=>`https://github.com/${a.repo}/blob/${a.commit}/${p.split('/').map(encodeURIComponent).join('/')}${l?'#L'+l:''}`;
 const link=(a,p,label,l)=>`<a href="${e(url(a,p,l))}" target="_blank" rel="noopener">${e(label)}</a>`;
 function flow(a,f){const ref=r=>(r.ok?link(a,r.path,r.symbol,r.line):`<span class="problems">${e(r.symbol)} หาไม่พบ</span>`)+`<span class="path">${e(r.path)}</span>`;
-const rule=i=>{const r=a.rules.find(x=>x.local_id===i);return r?`<span class="mono">${e(r.id)}</span> ${e(r.condition)} → ${e(r.outcome.map(o=>o.text).join(' · '))}`:e(i)};
+const rule=i=>{const [r,more]=a.rules.filter(x=>x.id===i);return r&&!more?`<span class="mono">${e(r.id)}</span> ${e(r.condition)} → ${e(r.outcome.map(o=>o.text).join(' · '))}`:e(i)};
 const mono=x=>`<span class="mono">${e(x)}</span>`,used=f.status==='ใช้งานในโค้ด';
 return `<details id="${e(f.id)}"><summary><span class="mono">${e(f.id)}</span><b>${e(f.name)}</b><i class="${used?'':'off'}">${used?`${f.steps.length} ขั้น`:e(f.status)}</i></summary><div class="flow">
 <div><h4>ใครเริ่ม</h4><p>${e(f.actor)}</p></div><div><h4>เริ่มเมื่อ</h4><p>${e(f.trigger)}</p></div>

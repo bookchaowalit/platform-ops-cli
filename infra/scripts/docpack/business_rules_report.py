@@ -144,23 +144,31 @@ def python_definition(text: str, parts: list[str]) -> int | None | bool:
     return min((n.lineno for n in nodes), default=None)
 
 
-def without_block_comments(text: str) -> str:
-    """`/* ... */` blanked, its newlines kept so line numbers stay those of the file."""
-    return re.sub(r"/\*.*?\*/", lambda m: "\n" * m.group().count("\n"), text, flags=re.S)
+# Strings (and JavaScript regular expressions) are matched first, so "https://x" is not cut as a comment.
+QUOTED = r'"(?:\\[\s\S]|[^"\\\n])*"|' + r"'(?:\\[\s\S]|[^'\\\n])*'"
+JS_REGEX = r"(?:=>|\breturn\b|[=(,:;!&|?{}\[])\s*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/"
+C_COMMENTS = re.compile(rf"{QUOTED}|`(?:\\[\s\S]|[^`\\])*`|(?P<comment>//[^\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->)|{JS_REGEX}")
+HASH_COMMENTS = re.compile(rf"(\"\"\"|''')[\s\S]*?\1|{QUOTED}|(?P<comment>(?<![\w${{])#[^\n]*)")
+DASH_COMMENTS = re.compile(rf"{QUOTED}|(?P<comment>--[^\n]*|/\*[\s\S]*?\*/)")
+COMMENTS = {**dict.fromkeys((".py", ".sh", ".bash", ".rb", ".yml", ".yaml", ".toml"), HASH_COMMENTS), ".sql": DASH_COMMENTS}
+
+
+def without_comments(text: str, path: str) -> str:
+    """Comments removed, whole-line or trailing; their newlines are kept so line numbers stay those of the file."""
+    pattern = COMMENTS.get(PurePosixPath(path).suffix.lower(), C_COMMENTS)
+    return pattern.sub(lambda m: m.group() if m["comment"] is None else "\n" * m.group().count("\n"), text)
 
 
 def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, cache: dict[str, str | None]) -> dict:
     """One `path::symbol`; ok when that commit has the file and the file defines the symbol (or, for a test,
-    calls it(...)/test(...) with that title). Commented-out lines do not count."""
+    calls it(...)/test(...) with that title). Text in a comment does not count."""
     if path not in cache:
         cache[path] = git(repo, "show", f"{commit}:{path}")
     text = cache[path]
     line = None
     if text is not None and symbol.strip():
         python = path.endswith(".py")
-        # commented-out lines are blanked, so line numbers stay those of the file
-        source = text if python else without_block_comments(text)
-        lines = ["" if COMMENT.match(body) else body for body in source.splitlines()]
+        lines = ["" if COMMENT.match(body) else body for body in without_comments(text, path).splitlines()]
         parts = symbol.split("::")  # pytest style Class::method: each part is defined inside the one before
         if all(re.fullmatch(r"[A-Za-z_$][\w$]*", p) for p in parts):
             found = python_definition(text, parts) if python else False
@@ -176,13 +184,13 @@ def parse_document(repo: Path, commit: str, path: str, text: str) -> dict:
     match = FRONT_MATTER.match(text)
     try:
         meta = yaml.safe_load(match.group(1)) if match else {}
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):  # ValueError: an impossible date such as 2026-02-30
         meta = {}
     meta = meta if isinstance(meta, dict) else {}
     folder = PurePosixPath(path).parent
     try:
         pack = yaml.safe_load(git(repo, "show", f"{commit}:{folder}/docpack.yaml") or "") or {}
-    except yaml.YAMLError:
+    except (yaml.YAMLError, ValueError):
         pack = {}
     pack = pack if isinstance(pack, dict) else {}
     problems: list[str] = []

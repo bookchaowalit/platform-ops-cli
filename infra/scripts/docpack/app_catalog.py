@@ -23,6 +23,7 @@ import datetime as dt
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path, PurePosixPath
 
 import yaml
@@ -40,7 +41,10 @@ SKIP = re.compile(r"(^|/)(node_modules|tests?|__tests__|e2e|fixtures?|examples?|
 SCREEN = re.compile(r"(?:^|/)app/(?:(.*)/)?page\.(?:tsx|jsx|ts|js|mdx)$")
 PAGES_DIR = re.compile(r"(?:^|/)(?:src/)?pages/(?!api/)(.+)\.(?:tsx|jsx|astro|vue)$")
 NEXT_ROUTE = re.compile(r"(?:^|/)app/(?:(.*)/)?route\.(?:ts|js)$")
-NEXT_METHOD = re.compile(r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b|export\s*\{([^}]*)\}")
+METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
+# one name; `export { a as GET }`; `export const { GET, post: POST } = handlers`
+NEXT_EXPORT = re.compile(r"\bexport\s+(?:async\s+)?(?:function|const|let|var)\s+(\w+)|\bexport\s*\{([^}]*)\}"
+                         r"|\bexport\s+(?:const|let|var)\s*\{([^}]*)\}")
 PY_ROUTE = re.compile(r"@([\w.]+)\.(get|post|put|patch|delete)\(\s*(?:path\s*=\s*)?f?([\"'])(.*?)\3")
 PY_PREFIX = re.compile(r"(\w+)\s*(?::\s*APIRouter\s*)?=\s*APIRouter\([^)]*?prefix\s*=\s*[\"']([^\"']+)[\"']", re.S)
 PY_IMPORT = re.compile(r"^from\s+([\w.]+)\s+import\s+(\([^)]*\)|[^\n#]+)", re.M)
@@ -86,10 +90,11 @@ def route_path(folder: str | None) -> str:
 
 def next_operations(tree: Tree, path: str) -> list[str]:
     match = NEXT_ROUTE.search(path)
-    methods: list[str] = []
-    for direct, group in NEXT_METHOD.findall(tree.text(path)):
-        methods += [direct] if direct else re.findall(r"\b(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)\b", group)
-    return [f"{m} {route_path(match.group(1) if match else '')}" for m in dict.fromkeys(methods)]
+    names: list[str] = []
+    for direct, listed, unpacked in NEXT_EXPORT.findall(rules_report.without_comments(tree.text(path), path)):
+        names += [direct, *(re.split(r"\sas\s", item)[-1].strip() for item in listed.split(",")),
+                  *(item.split("=")[0].split(":")[-1].strip() for item in unpacked.split(","))]
+    return [f"{m} {route_path(match.group(1) if match else '')}" for m in dict.fromkeys(names) if m in METHODS]
 
 
 def imported_prefixes(tree: Tree, path: str, text: str) -> dict[str, str]:
@@ -300,19 +305,39 @@ def as_list(value: object) -> list:
     return value if isinstance(value, list) else [] if value in (None, "") else [value]
 
 
-def read_modules(tree: Tree, path: str, known_rules: set[str], problems: list[str]) -> tuple[list[dict], dict]:
+def pack_rules(path: str, documents: list[dict]) -> dict[str, str | None]:
+    """Index ID of each rule in the DOCPACK that holds `path`, by local ID; None when the ID names more than one rule."""
+    used = Counter(r["id"] for d in documents for r in d["rules"])
+    known: dict[str, str | None] = {}
+    for rule in (r for d in own_documents(path, documents) for r in d["rules"]):
+        known[rule["local_id"]] = rule["id"] if rule["local_id"] not in known and used[rule["id"]] == 1 else None
+    return known
+
+
+def own_documents(path: str, documents: list[dict]) -> list[dict]:
+    return [d for d in documents if d["doc"].startswith(f"{PurePosixPath(path).parent}/")]
+
+
+def read_modules(tree: Tree, path: str, known_rules: dict[str, str | None], problems: list[str]) -> tuple[list[dict], dict]:
+    """Modules of a flows file, and the file itself ({} when it cannot be used)."""
     try:
         document = yaml.safe_load(tree.text(path))
-    except yaml.YAMLError as error:
+    except (yaml.YAMLError, ValueError) as error:  # ValueError: an impossible date such as 2026-02-30
         problems.append(f"{path}: อ่านไฟล์ไม่ได้ ({str(error).splitlines()[0]})")
         return [], {}
     if not isinstance(document, dict) or document.get("doc_type") != FLOWS_DOC or not isinstance(document.get("modules"), list):
         problems.append(f"{path}: ต้องมี doc_type: {FLOWS_DOC} และ modules")
         return [], {}
     modules, seen = [], set()
-    for module in document["modules"]:
+    for number, module in enumerate(document["modules"], 1):
+        if not isinstance(module, dict):
+            problems.append(f"{path}: module ลำดับที่ {number} ว่างหรือผิดรูปแบบ")
+            continue
         flows = []
         for raw in as_list(module.get("flows")):
+            if not isinstance(raw, dict):
+                problems.append(f"{path}: module ลำดับที่ {number} มี flow ที่ว่างหรือผิดรูปแบบ")
+                continue
             flow = {key: [str(v) for v in as_list(raw.get(key))] for key in FLOW_LISTS}
             flow |= {key: str(raw.get(key) or "") for key in ("id", "name", "actor", "trigger", "result", "status")}
             if not flow["id"] or flow["id"] in seen:
@@ -332,6 +357,8 @@ def read_modules(tree: Tree, path: str, known_rules: set[str], problems: list[st
                 flow[key] = checked
             problems += [f"{flow['id']}: ไม่มีหน้าจอ {s}" for s in flow["screens"] if s not in tree.paths]
             problems += [f"{flow['id']}: ไม่มีกฎ {r}" for r in flow["rules"] if r not in known_rules]
+            problems += [f"{flow['id']}: รหัสกฎ {r} ซ้ำกันหลายกฎ" for r in flow["rules"] if known_rules.get(r, r) is None]
+            flow["rules"] = [known_rules.get(r) or r for r in flow["rules"]]
             flows.append(flow)
         modules.append({key: str(module.get(key) or "") for key in ("id", "name", "purpose")} | {"flows": flows})
     return modules, document
@@ -369,27 +396,31 @@ def application(tree: Tree, name: str, ref: str, documents: list[dict], systems:
     known = [j["schedule"] for j in found["jobs"]]
     found["jobs"] += [{"name": j["id"], "schedule": f"{j.get('schedule')}", "path": "", "what": str(j.get("what") or "")}
                       for j in jobs if str(j.get("source") or "").split(" ")[0] == name and j.get("schedule") not in known]
-    rules = {r["local_id"]: r for d in documents for r in d["rules"]}
     level, modules, left, document = "scan", [], {"screens": [], "api": []}, {}
     flow_docs = [p for p in tree.paths if re.search(r"(^|/)DOCPACK/flows\.yaml$", p)]
     cell_file = "cell.yaml" if "cell.yaml" in tree.paths else None
     if flow_docs:
-        modules, document = read_modules(tree, flow_docs[0], set(rules), problems)
+        modules, document = read_modules(tree, flow_docs[0], pack_rules(flow_docs[0], documents), problems)
         problems += [f"{p}: อ่านเฉพาะไฟล์แรก" for p in flow_docs[1:]]
-        if modules:
+        if document:  # also with no modules yet: then every screen and route is unclaimed
             level, left = "read", unclaimed(tree, found, modules, document)
             seen = {normal(a["name"]) for a in found["api"]}  # a hand-written router is not seen by the scan
             found["api"] = unique(found["api"] + [{"name": a, "path": ""} for m in modules for f in m["flows"] for a in f["api"]
                                                   if normal(a) not in seen])
     elif cell_file:
-        cell = yaml.safe_load(tree.text(cell_file))
         pin = re.search(r"platform-cellkit/releases/download/v([\d.]+)", tree.text("pyproject.toml"))
-        if isinstance(cell, dict) and cell.get("cell") and isinstance(cell.get("resources"), dict) and pin:
-            level = "cell"
-            modules = cell_modules(cell, tuple(int(x) for x in pin.group(1).strip(".").split(".")), tree.text("pyproject.toml"))
+        try:
+            cell = yaml.safe_load(tree.text(cell_file))
+            if isinstance(cell, dict) and cell.get("cell") and isinstance(cell.get("resources"), dict) and pin:
+                modules = cell_modules(cell, tuple(int(x) for x in pin.group(1).strip(".").split(".")), tree.text("pyproject.toml"))
+                level = "cell"
+        except (yaml.YAMLError, ValueError, TypeError, AttributeError) as error:  # one bad declaration must not stop the catalog
+            problems.append(f"{cell_file}: อ่านไฟล์ไม่ได้ ({str(error).splitlines()[0]})")
+        if level == "cell":
             left["api"] = [a["name"] for a in found["api"]]  # custom routes, beside the ones the kit makes
             found["api"] = unique(found["api"] + [{"name": a, "path": cell_file} for m in modules for f in m["flows"] for a in f["api"]])
-    pack = next((d for d in documents if d["prefix"]), None)
+    packs = own_documents(flow_docs[0], documents) if document else documents
+    pack = next((d for d in packs if d["prefix"]), None)
     prefix = pack["prefix"] if pack else str(document.get("prefix") or "") or name.split("/")[1]
     for module in modules:
         for flow in module["flows"]:
@@ -399,7 +430,7 @@ def application(tree: Tree, name: str, ref: str, documents: list[dict], systems:
     return {
         "repo": name, "name": pack["title"] if pack else name.split("/")[1], "commit": tree.commit, "ref": ref, "level": level,
         "purpose": next((t for t in texts if t), ""), "systems": [{"name": str(s.get("name")), "status": str(s.get("status"))} for s in mine],
-        "modules": modules, "rules": list(rules.values()), "diagram": diagram_steps(tree), **found, "unclaimed": left, "problems": problems,
+        "modules": modules, "rules": [r for d in documents for r in d["rules"]], "diagram": diagram_steps(tree), **found, "unclaimed": left, "problems": problems,
         "status": str(document.get("status") or ""), "open_questions": [str(q) for q in as_list(document.get("open_questions"))],
     }
 

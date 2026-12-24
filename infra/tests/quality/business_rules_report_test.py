@@ -191,6 +191,31 @@ class BusinessRulesReportTest(unittest.TestCase):
         self.assertFalse(ok("tests/b.test.ts", "old", True))
         self.assertFalse(ok("tests/b.test.ts", "replays twice", True))
 
+    def test_trailing_comments_do_not_count_and_strings_are_not_comments(self) -> None:
+        repo = self.repo("shop")
+        (repo / "tests/c.test.ts").write_text(
+            "const x = 1; // it('gone', () => {})\nconst y = 2 // function lost() {}\n"
+            "const u = 'https://a.b'; it('after url', () => {})\nconst r = /[\"'`]\\/\\//; it('after regex', () => {})\n"
+            "const g = 'src/**'; it('GET //x', () => {}) /* it('boxed', f) */\nconst h = `/*`; function kept() {}\n", encoding="utf-8")
+        (repo / "run.sh").write_text("true # function gone\nx=\"# y\"; function kept() { :; }\n", encoding="utf-8")
+        (repo / "a.sql").write_text("select 1; -- function gone\n", encoding="utf-8")
+        self.commit(repo)
+        commit = report.default_commit(repo, "HEAD")
+        assert commit is not None
+
+        def line(path: str, symbol: str) -> int | None:
+            return report.reference(repo, commit, path, symbol, test=True, cache={})["line"]
+
+        for path, symbol in (("tests/c.test.ts", "gone"), ("tests/c.test.ts", "lost"), ("tests/c.test.ts", "boxed"),
+                             ("run.sh", "gone"), ("a.sql", "gone")):
+            self.assertIsNone(line(path, symbol), (path, symbol))
+        self.assertEqual([line("tests/c.test.ts", s) for s in ("after url", "after regex", "GET //x", "kept")], [3, 4, 5, 6])
+        self.assertEqual(line("run.sh", "kept"), 2)
+
+    def test_an_impossible_date_does_not_stop_the_index(self) -> None:
+        self.repo("shop", DOC.replace("2026-01-02", "2026-02-30"))
+        self.assertEqual(len(self.collect()["systems"][0]["rules"]), 3)
+
 
 if __name__ == "__main__":
     unittest.main()

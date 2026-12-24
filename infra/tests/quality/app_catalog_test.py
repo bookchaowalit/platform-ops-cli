@@ -130,6 +130,38 @@ class AppCatalogTest(unittest.TestCase):
         app = self.app({**WEB, "DOCPACK/flows.yaml": "a: [\n"})
         self.assertEqual((app["level"], app["modules"], len(app["problems"])), ("scan", [], 1))
 
+    def test_a_flow_only_uses_rules_of_its_own_docpack(self) -> None:
+        other = {"apps/bank/DOCPACK/11-business-rules-data.md": RULES.replace("empty cart", "no money") + "| BR-02 | x | y |\n",
+                 "apps/bank/DOCPACK/docpack.yaml": "prefix: BANK\nbrand: Bank\n"}
+        app = self.app({**WEB, **other})
+        self.assertEqual((app["name"], app["problems"], app["modules"][0]["flows"][0]["rules"]), ("Shop", [], ["SHOP-BR-01"]))
+        self.assertEqual({r["id"] for r in app["rules"]}, {"SHOP-BR-01", "BANK-BR-01", "BANK-BR-02"})
+        self.repo("two", {**WEB, **other, "DOCPACK/flows.yaml": FLOWS.replace("BR-01", "BR-02")})
+        self.repo("same", {**WEB, **other, "apps/bank/DOCPACK/docpack.yaml": "prefix: SHOP\n"})
+        problems = {a["repo"]: a["problems"] for a in self.collect()["apps"]}
+        self.assertEqual(problems["acme/two"], ["FL-001: ไม่มีกฎ BR-02"])
+        self.assertEqual(problems["acme/same"], ["FL-001: รหัสกฎ BR-01 ซ้ำกันหลายกฎ"])
+
+    def test_an_empty_module_list_leaves_everything_unclaimed(self) -> None:
+        app = self.app({**WEB, "DOCPACK/flows.yaml": "doc_type: app-flows\nmodules: []\n"})
+        self.assertEqual(app["level"], "read")
+        self.assertEqual(app["unclaimed"], {"screens": ["app/(shop)/order/page.tsx"], "api": ["GET /api/health", "POST /api/orders/{id}"]})
+
+    def test_route_exports_are_read_by_the_name_they_export(self) -> None:
+        app = self.app({
+            "app/api/a/route.ts": "export const { GET, post: POST } = handlers\n",
+            "app/api/b/route.ts": "// export const GET = 1\n/* export function PUT() {} */\nexport { run as PATCH, DELETE as remove } // export { HEAD }\n"})
+        self.assertEqual([a["name"] for a in app["api"]], ["GET /api/a", "POST /api/a", "PATCH /api/b"])
+
+    def test_malformed_files_are_problems_of_their_own_application(self) -> None:
+        self.repo("flows", {**WEB, "DOCPACK/flows.yaml": FLOWS.replace("not_flows", "  - null\n  - {id: M02, name: x, flows: [null]}\nnot_flows")})
+        self.repo("syntax", {**CELL, "cell.yaml": "a: [\n"})
+        self.repo("shape", {**CELL, "cell.yaml": "cell: x\nresources: {item: {fields: {name: null}}}\n"})
+        apps = {a["repo"]: a for a in self.collect()["apps"]}
+        self.assertEqual((apps["acme/flows"]["level"], len(apps["acme/flows"]["problems"])), ("read", 2))
+        for name in ("acme/syntax", "acme/shape"):
+            self.assertEqual((apps[name]["level"], apps[name]["modules"], len(apps[name]["problems"])), ("scan", [], 1))
+
     def test_the_scan_finds_screens_routes_schedules_and_the_diagram(self) -> None:
         app = self.app({k: v for k, v in WEB.items() if not k.startswith("DOCPACK/")} | {
             "api/app.py": 'router = APIRouter(prefix="/v1")\n@router.get(\n    "/items/{id}")\ndef a(): ...\n@router.post("")\ndef b(): ...\n',
