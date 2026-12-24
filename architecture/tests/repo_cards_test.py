@@ -88,6 +88,53 @@ class Sql(unittest.TestCase):
         found = rc.script_routes("export { login as GET, POST } from '@/lib/auth';", "app/api/login/route.ts")
         self.assertEqual([r[:2] for r in found], [("GET", "/api/login"), ("POST", "/api/login")])
 
+    def test_computed_columns_are_flagged(self) -> None:
+        tables: dict = {}
+        rc.read_sql("CREATE TABLE a ({…}, run_id text NOT NULL, PRIMARY KEY (week)); CREATE TABLE b (id int);", "w.py", tables)
+        self.assertEqual([tables["a"].partial, tables["b"].partial], [True, False])
+        page = rc.render_data(rc.Facts("a/b", tables=tables))
+        self.assertEqual(page.count("**Incomplete:**"), 1)
+
+    def test_alembic_changes(self) -> None:
+        tables: dict = {}
+        for text in ("""
+def upgrade():
+    op.create_table("projects", sa.Column("id", sa.Uuid(), nullable=False), sa.PrimaryKeyConstraint("id"))
+    op.create_table("assets", sa.Column("id", sa.Uuid()), sa.Column("project_id", sa.Uuid(), nullable=False),
+        sa.Column("old", sa.Text()), sa.ForeignKeyConstraint(["project_id"], ["projects.id"], ondelete="CASCADE"))
+def downgrade():
+    op.drop_table("assets")
+""", """
+def upgrade():
+    op.add_column("projects", sa.Column("quality", sa.String(20), nullable=True))
+    op.alter_column("projects", "quality", nullable=False, type_=sa.Text())
+    op.drop_column("assets", "old")
+    op.create_index("one", "assets", ["project_id"], unique=True)
+"""):
+            rc.alembic(rc.ast.parse(text), "v.py", tables)
+        self.assertEqual(tables["projects"].columns, [("id", "Uuid()", "nullable=False"), ("quality", "Text()", "nullable=False")])
+        self.assertEqual([c[0] for c in tables["assets"].columns], ["id", "project_id"])
+        self.assertIn('projects ||--o| assets : "project_id"', rc.render_data(rc.Facts("a/b", tables=tables)))
+
+    def test_empty_path_and_go_groups(self) -> None:
+        tree = rc.ast.parse('router = APIRouter(prefix="/competitors")\n@router.get("")\ndef a(): ...')
+        self.assertEqual([r[:2] for r in rc.python_routes(tree, "a.py")], [("GET", "/competitors")])
+        go = """v1 := engine.Group("/api/v1")
+            auth := v1.Group("/auth")
+            engine.GET("/health", h)
+            auth.POST("/login", h)
+            open := v1.Group("")
+            open.GET("", list)
+            mux.HandleFunc("POST /plain", h)"""
+        self.assertEqual([r[:2] for r in rc.script_routes(go, "r.go")],
+                         [("GET", "/health"), ("POST", "/api/v1/auth/login"), ("GET", "/api/v1"), ("POST", "/plain")])
+
+    def test_embedded_changes_keep_their_order(self) -> None:
+        tables: dict = {}
+        rc.read_embedded([("CREATE TABLE m (v INTEGER);", "a.py"), ("ALTER TABLE m ALTER COLUMN v TYPE BIGINT;", "a.py"),
+                          ("ALTER TABLE m ALTER COLUMN v TYPE numeric(19,4);", "a.py")], tables)
+        self.assertEqual(tables["m"].columns[0][1], "numeric(19,4)")
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 

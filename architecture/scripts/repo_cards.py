@@ -110,6 +110,7 @@ class Table:
     refs: list[tuple[str, str]] = field(default_factory=list)  # column(s), target table
     primary: list[str] = field(default_factory=list)
     unique: list[frozenset[str]] = field(default_factory=list)  # unique indexes
+    partial: bool = False  # code computes some of the columns
 
     def one_at_most(self, columns: str) -> bool:
         """Whether a key inside these columns allows one row per value."""
@@ -293,11 +294,14 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                 continue  # IF NOT EXISTS repeated by a later migration
             table = Table(name, source)
             for part in parts:
+                if part.strip().startswith("{"):
+                    table.partial = True
+                    continue
                 if (like := re.match(rf"LIKE\s+({NAME})", part, re.I)) and clean(like.group(1)) in tables:
                     table.columns += tables[clean(like.group(1))].columns
                     continue
                 add_part(table, part)
-            if table.columns:
+            if table.columns or table.partial:
                 tables[name] = table
         elif name in tables:
             alter(tables, tables[name], match.group(2))
@@ -305,8 +309,14 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
 
 def read_embedded(blocks: list[tuple[str, str]], tables: dict[str, Table]) -> None:
     """SQL kept in code. File order says nothing about its order: a block waits until the tables it alters exist."""
-    # A service with both dialects keeps SQLite for tests; the first definition of a table wins.
-    waiting = sorted(blocks, key=lambda b: not re.search(r"\b(timestamptz|bigint|bigserial|jsonb|uuid|double\s+precision)\b", b[0], re.I))
+    # A service with both dialects keeps SQLite for tests, and the first definition of a table wins: a block that only
+    # repeats tables of a PostgreSQL block goes last. Every other block keeps its place.
+    def made_by(block: tuple[str, str]) -> set[str]:
+        return {clean(m.group(1)) for m in CREATE.finditer(block[0])}
+
+    postgres = [bool(re.search(r"\b(timestamptz|bigint|bigserial|jsonb|uuid|double\s+precision)\b", b[0], re.I)) for b in blocks]
+    in_postgres = set().union(*(made_by(b) for b, is_pg in zip(blocks, postgres) if is_pg))
+    waiting = sorted(blocks, key=lambda b: bool(made_by(b)) and not postgres[blocks.index(b)] and made_by(b) <= in_postgres)
     while waiting:
         later = []
         for sql, source in waiting:
@@ -387,30 +397,85 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
 
 
 def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
-    """op.create_table("name", sa.Column("x", sa.Text(), nullable=False), ...)"""
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)):
+    """op.create_table("name", sa.Column("x", sa.Text(), nullable=False), ...) and the later changes, in upgrade() only."""
+    def words(node: ast.AST | None) -> list[str]:
+        items = node.elts if isinstance(node, (ast.List, ast.Tuple)) else [node]
+        return [str(i.value) for i in items if isinstance(i, ast.Constant)]
+
+    def add_column(table: Table, arg: ast.Call) -> None:
+        kind = ast.unparse(arg.args[1]) if len(arg.args) > 1 else ""
+        rules = [f"{k.arg}={ast.unparse(k.value)}" for k in arg.keywords if k.arg]
+        column = str(arg.args[0].value)  # type: ignore[attr-defined]
+        table.columns.append((column, re.sub(r"\b(sa|postgresql)\.", "", kind), ", ".join(rules)))
+        if "primary_key=True" in rules:
+            table.primary.append(column)
+        if "unique=True" in rules:
+            table.unique.append(frozenset([column]))
+        for target in re.findall(r"ForeignKey\('([\w.]+)\.\w+'", ast.unparse(arg)):
+            table.refs.append((column, target.split(".")[-1]))
+
+    upgrades = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "upgrade"]
+    calls = [n for scope in upgrades or [tree] for n in ast.walk(scope) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+             and ast.unparse(n.func.value) == "op" and n.args and isinstance(n.args[0], ast.Constant)]
+    for node in sorted(calls, key=lambda n: (n.lineno, n.col_offset)):
+        verb, name = node.func.attr, str(node.args[0].value)  # type: ignore[attr-defined]
+        options = {k.arg: k.value for k in node.keywords if k.arg}
+        if verb == "create_table":
+            table = Table(name, source)
+            for arg in node.args[1:]:
+                if not (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute)):
+                    continue
+                if arg.func.attr == "Column" and arg.args and isinstance(arg.args[0], ast.Constant):
+                    add_column(table, arg)
+                elif arg.func.attr.endswith("Constraint"):
+                    table.constraints.append(re.sub(r"\bsa\.", "", ast.unparse(arg)))
+                    if arg.func.attr == "ForeignKeyConstraint" and len(arg.args) > 1 and words(arg.args[1]):
+                        table.refs.append((", ".join(words(arg.args[0])), words(arg.args[1])[0].split(".")[-2]))
+                    elif arg.func.attr == "PrimaryKeyConstraint":
+                        table.primary = [w for a in arg.args for w in words(a)]
+                    elif arg.func.attr == "UniqueConstraint":
+                        table.unique.append(frozenset(w for a in arg.args for w in words(a)))
+            if table.columns and name not in tables:
+                tables[name] = table
+        elif verb == "create_foreign_key" and len(node.args) > 3:
+            child, parent = words(node.args[1]), words(node.args[2])
+            if child and parent and child[0] in tables:
+                tables[child[0]].refs.append((", ".join(words(node.args[3])), parent[0]))
+        elif verb in {"create_index", "create_unique_constraint"} and len(node.args) > 2:
+            unique = verb == "create_unique_constraint" or ast.unparse(options.get("unique", ast.Constant(False))) == "True"
+            whole = not any(k.endswith("_where") for k in options)  # a partial index allows repeats outside it
+            if unique and whole and (owner := words(node.args[1])) and owner[0] in tables and words(node.args[2]):
+                tables[owner[0]].unique.append(frozenset(words(node.args[2])))
+        elif name not in tables:
             continue
-        if node.func.attr != "create_table" or not node.args or not isinstance(node.args[0], ast.Constant):
-            continue
-        name = str(node.args[0].value).lower()
-        table = Table(name, source)
-        for arg in node.args[1:]:
-            if not (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute)):
+        elif verb == "add_column" and len(node.args) > 1 and isinstance(node.args[1], ast.Call) and node.args[1].args and isinstance(node.args[1].args[0], ast.Constant):
+            add_column(tables[name], node.args[1])
+        elif verb == "drop_table":
+            del tables[name]
+        elif verb == "rename_table" and len(node.args) > 1:
+            table = tables.pop(name)
+            table.name = words(node.args[1])[0]
+            tables[table.name] = table
+        elif verb in {"drop_column", "alter_column"} and len(node.args) > 1:
+            table, column = tables[name], words(node.args[1])[0]
+            if verb == "drop_column":
+                table.columns = [c for c in table.columns if c[0] != column]
+                table.refs = [r for r in table.refs if column not in r[0].split(", ")]
                 continue
-            if arg.func.attr == "Column" and arg.args and isinstance(arg.args[0], ast.Constant):
-                kind = ast.unparse(arg.args[1]) if len(arg.args) > 1 else ""
-                rules = [f"{k.arg}={ast.unparse(k.value)}" for k in arg.keywords if k.arg]
-                column = str(arg.args[0].value)
-                table.columns.append((column, re.sub(r"\b(sa|postgresql)\.", "", kind), ", ".join(rules)))
-                if "primary_key=True" in rules:
-                    table.primary.append(column)
-                for target in re.findall(r"ForeignKey\('([\w.]+)\.\w+'", ast.unparse(arg)):
-                    table.refs.append((column, target.split(".")[-1]))
-            elif arg.func.attr.endswith("Constraint"):
-                table.constraints.append(re.sub(r"\bsa\.", "", ast.unparse(arg)))
-        if table.columns and name not in tables:
-            tables[name] = table
+            for i, (known, kind, rules) in enumerate(table.columns):
+                if known != column:
+                    continue
+                kept = [r for r in rules.split(", ") if r]
+                for key in ("nullable", "server_default"):
+                    if key in options:
+                        kept = [r for r in kept if not r.startswith(f"{key}=")] + [f"{key}={ast.unparse(options[key])}"]
+                if "type_" in options:
+                    kind = re.sub(r"\b(sa|postgresql)\.", "", ast.unparse(options["type_"]))
+                new = words(options.get("new_column_name"))
+                table.columns[i] = (new[0] if new else known, kind, ", ".join(kept))
+                if new:
+                    table.primary = [new[0] if c == column else c for c in table.primary]
+                    table.refs = [(", ".join(new[0] if c == column else c for c in r[0].split(", ")), r[1]) for r in table.refs]
 
 
 # --------------------------------------------------------------------------- routes
@@ -447,7 +512,7 @@ def python_routes(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
         if not re.search(r"(app|router|api|routes?)$", owner, re.I):
             continue
         first = node.args[0]
-        path = literal(first) or (constants.get(first.id) if isinstance(first, ast.Name) else None)
+        path = constants.get(first.id) if isinstance(first, ast.Name) else literal(first)
         if path is None or not (path.startswith("/") or path == ""):
             continue
         methods = [verb.upper()]
@@ -512,7 +577,8 @@ def compared_paths(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
 
 JS_ROUTE = re.compile(r"\b(\w*(?:app|router|api|server|routes?))\.(get|post|put|patch|delete)\(\s*[`'\"](/[^`'\"\s]*)[`'\"]", re.I)
 JS_PATH = re.compile(r"(?:pathname|path|url\.pathname)\s*===?\s*[`'\"](/[^`'\"\s]*)[`'\"]")
-GO_ROUTE = re.compile(r"\.(?:HandleFunc|Handle|Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE)\(\s*\"(?:(GET|POST|PUT|PATCH|DELETE)\s+)?(/[^\"]*)\"")
+GO_GROUP = re.compile(r"\b(\w+)\s*:?=\s*(\w+)\.Group\(\s*\"([^\"]*)\"")
+GO_ROUTE = re.compile(r"(?:\b(\w+))?\.(?:HandleFunc|Handle|Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE)\(\s*\"(?:(GET|POST|PUT|PATCH|DELETE)\s+)?(/[^\"]*|)\"\s*,")
 NEXT_ROUTE = re.compile(r"(?:^|/)app/(.*?)/?route\.(?:ts|js)$")
 NEXT_METHOD = re.compile(r"export\s+(?:async\s+)?(?:function|const)\s+(GET|POST|PUT|PATCH|DELETE)\b")
 
@@ -533,9 +599,14 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
         return [(verb, path, f"{source}:{line(at)}") for verb, at in found]
     out = [(m.group(2).upper(), m.group(3), f"{source}:{line(m.start())}") for m in JS_ROUTE.finditer(text)]
     if source.endswith(".go"):
-        for m in GO_ROUTE.finditer(text):
-            verb = m.group(1) or re.match(r"\.(\w+)", m.group(0)).group(1).upper()  # type: ignore[union-attr]
-            out.append((verb if verb.lower() in HTTP else "ANY", m.group(2), f"{source}:{line(m.start())}"))
+        out, groups = [], {}
+        for m in sorted([*GO_GROUP.finditer(text), *GO_ROUTE.finditer(text)], key=lambda m: m.start()):
+            if m.re is GO_GROUP:
+                groups[m.group(1)] = groups.get(m.group(2), "") + m.group(3)
+                continue
+            verb = m.group(2) or re.search(r"\.(\w+)\(", m.group(0)).group(1).upper()  # type: ignore[union-attr]
+            if path := groups.get(m.group(1) or "", "") + m.group(3):
+                out.append((verb if verb.lower() in HTTP else "ANY", path, f"{source}:{line(m.start())}"))
     elif not source.endswith((".tsx", ".jsx")):
         out += [("ANY", m.group(1), f"{source}:{line(m.start())}") for m in JS_PATH.finditer(text)]
     return out
@@ -940,7 +1011,7 @@ def render_data(facts: Facts) -> str:
     out = head(f"{name} data dictionary", f"Tables, columns, constraints and relationships of {facts.full_name}, read from its migrations.",
                ["kb", "data-dictionary", "erd", "generated"], [f"../repos/{name}.md"])
     out += [f"# {name}: data dictionary", "", f"Read from the migrations of `{facts.full_name}` at `{facts.commit[:10]}`; the live database was not queried.", ""]
-    required = {(t.name, c) for t in facts.tables.values() for c, _, r in t.columns if c in t.primary or re.search(r"NOT\s+NULL", r, re.I)}
+    required = {(t.name, c) for t in facts.tables.values() for c, _, r in t.columns if c in t.primary or re.search(r"NOT\s+NULL|nullable=False", r, re.I)}
     links = sorted({(t.name, target, "||" if all((t.name, c.strip()) in required for c in column.split(",")) else "|o",
                      "o|" if t.one_at_most(column) else "o{", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
     if links:
@@ -958,6 +1029,8 @@ def render_data(facts: Facts) -> str:
                 "| column | type | rules |", "|---|---|---|"]
         out += [f"| `{c}` | {cell(k, 80)} | {cell(defaults(r), 260)} |" for c, k, r in table.columns]
         extra = [c for c in table.constraints if not re.match(r"PRIMARY\s+KEY", c, re.I)]
+        if table.partial:
+            out += ["", "**Incomplete:** the code computes some of these columns (key columns included); read the source."]
         if extra:
             out += [""] + [f"- `{code(c, 320)}`" for c in extra]
         out.append("")
