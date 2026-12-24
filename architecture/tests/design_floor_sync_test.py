@@ -60,10 +60,15 @@ class DesignFloorSyncTests(unittest.TestCase):
         if args[0] != "gh":
             return REAL_RUN(*args, cwd=cwd)
         self.assertEqual(args[args.index("-R") + 1], f"origins/{cwd.name}")
+        if self.gh_fails == "down":
+            raise RuntimeError("gh gave no answer")
         if "--head" not in args:
             return "".join(f"{key.split(':', 1)[1]} {url}\n" for key, url in self.prs.items() if key.startswith(f"{cwd.name}:"))
         branch = args[args.index("--head") + 1]
         if args[2] == "create":
+            if self.gh_fails == "midway":
+                self.gh_fails = "down"
+                raise RuntimeError("gh gave no answer")
             if self.gh_fails != "before":
                 self.prs[f"{cwd.name}:{branch}"] = "https://example.test/pr/1"
             if self.gh_fails:
@@ -124,6 +129,31 @@ class DesignFloorSyncTests(unittest.TestCase):
         self.gh_fails = ""
         code, out = self.sync()
         self.assertEqual((code, len(self.prs)), (0, 1), out)
+
+    def test_goes_on_from_the_branch_of_a_run_that_lost_github(self):
+        self.app("behind", self.old)
+        origin = self.root / "origins/behind"
+        self.gh_fails = "midway"
+        self.assertEqual(self.sync()[0], 1)
+        self.assertIn("design-floor/", git("branch", "--list", "design-floor/*", cwd=origin))
+        self.gh_fails = ""
+        code, out = self.sync()
+        self.assertEqual((code, len(self.prs)), (0, 1), out)
+
+    def test_a_leftover_branch_with_someones_commit_is_left_alone(self):
+        self.app("behind", self.old)
+        origin = self.root / "origins/behind"
+        self.gh_fails = "midway"
+        self.sync()
+        self.gh_fails = ""
+        git("checkout", "-q", "design-floor/preset-saas-1.1.0", cwd=origin)
+        (origin / "README.md").write_text("fix")
+        git("commit", "-qam", "fix", cwd=origin)
+        tip = git("rev-parse", "HEAD", cwd=origin)
+        git("checkout", "-q", "main", cwd=origin)
+        code, out = self.sync()
+        self.assertEqual((code, self.prs), (1, {}), out)
+        self.assertEqual(git("rev-parse", "design-floor/preset-saas-1.1.0", cwd=origin), tip)
 
     def test_a_pull_request_made_without_an_answer_keeps_its_branch(self):
         self.app("behind", self.old)

@@ -95,6 +95,37 @@ def waiting(repo: Path, name: str) -> list[str]:
     return [row.split()[1] for row in rows if re.match(rf"design-floor/{re.escape(name)}-\d", row)]
 
 
+def leftover(repo: Path, branch: str, paths: list[str], css: str) -> str | None:
+    """The tip of a branch an earlier run pushed before GitHub stopped answering: one commit on the default
+    branch that changes only the vendored copies. Anything else on the branch is someone's work: None."""
+    if not run("git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}", cwd=repo):
+        return None
+    run("git", "fetch", "-q", "origin", f"refs/heads/{branch}", cwd=repo)
+    tip, *parents = run("git", "rev-list", "--parents", "-n", "1", "FETCH_HEAD", cwd=repo).split()
+    if len(parents) != 1 or run("git", "merge-base", parents[0], "origin/HEAD", cwd=repo).strip() != parents[0]:
+        return None
+    changed = run("git", "-c", "core.quotePath=false", "diff", "--name-only", parents[0], tip, cwd=repo).splitlines()
+    same = sorted(changed) == sorted(paths) and all(run("git", "show", f"{tip}:{path}", cwd=repo) == css for path in paths)
+    return tip if same else None
+
+
+def push(repo: Path, commit: str, branch: str, title: str, paths: list[str], source: Path) -> str:
+    # The commit that was checked, not a newer origin/HEAD, so an edit made since shows up as a conflict. The
+    # empty lease makes the push fail when the branch exists: it may hold someone's work.
+    with tempfile.TemporaryDirectory(prefix="design-floor-sync-") as temp:
+        tree = Path(temp) / "tree"
+        run("git", "worktree", "add", "--detach", str(tree), commit, cwd=repo)
+        try:
+            for path in paths:
+                (tree / path).write_bytes(source.read_bytes())
+            run("git", "add", "--", *paths, cwd=tree)
+            run("git", "commit", "-m", title, cwd=tree)
+            run("git", "push", f"--force-with-lease=refs/heads/{branch}:", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
+            return run("git", "rev-parse", "HEAD", cwd=tree).strip()
+        finally:
+            run("git", "worktree", "remove", "--force", str(tree), cwd=repo)
+
+
 def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_prs: bool) -> str:
     source, latest = reference(name)
     branch = f"design-floor/{name}-{latest['version']}"
@@ -106,20 +137,9 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_
         return "would open a pull request"
     base = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo).strip().split("/", 1)[1]
     title = f"design: shared theme {name} {old} -> {latest['version']}"
-    # The commit that was checked, not a newer origin/HEAD, so an edit made since shows up as a conflict. The
-    # empty lease makes the push fail when the branch exists: it may hold someone's work.
-    with tempfile.TemporaryDirectory(prefix="design-floor-sync-") as temp:
-        tree = Path(temp) / "tree"
-        run("git", "worktree", "add", "--detach", str(tree), commit, cwd=repo)
-        try:
-            for path in paths:
-                (tree / path).write_bytes(source.read_bytes())
-            run("git", "add", "--", *paths, cwd=tree)
-            run("git", "commit", "-m", title, cwd=tree)
-            pushed = run("git", "rev-parse", "HEAD", cwd=tree).strip()
-            run("git", "push", f"--force-with-lease=refs/heads/{branch}:", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
-        finally:
-            run("git", "worktree", "remove", "--force", str(tree), cwd=repo)
+    pushed = leftover(repo, branch, paths, source.read_text(encoding="utf-8"))
+    if not pushed:
+        pushed = push(repo, commit, branch, title, paths, source)
     body = (
         f"Updates the vendored shared theme `{name}` from {old} to {latest['version']}, unchanged from its reference "
         "(`platform-ops-cli`, `architecture/design-floor`; see its CHANGELOG.md).\n\n"
