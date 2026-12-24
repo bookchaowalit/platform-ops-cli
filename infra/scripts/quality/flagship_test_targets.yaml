@@ -134,9 +134,15 @@ targets:
     path: github/bookchaowalit/public/book-apps/tools/career-job-scraper
     kind: python
     # Offline suite (fixtures only); never run it with live sending armed.
-    command: ["python3", "-m", "pytest", "-q"]
+    command: ["python3", "-m", "pytest", "-q", "tests"]
     refuse_env: [BOOK_JOB_LIVE_SEND_ENABLED, BOOK_JOB_SEND_UNLOCK]
+    # Caller settings that would change which tests run or where they look for data.
+    unset_env: [PYTEST_ADDOPTS, PIPELINE_DATA_DIR, BOOK_JOB_SCRAPING_ROOT]
     setup: uv sync --frozen
+    # python-dotenv before 1.2 ignores PYTHON_DOTENV_DISABLED.
+    setup_check: >-
+      import pytest; from importlib.metadata import version;
+      assert tuple(map(int, version("python-dotenv").split(".")[:2])) >= (1, 2)
     env:
       PYTHONUTF8: "1"
       PYTHON_DOTENV_DISABLED: "1"  # the checkout's .env must not arm the switches either

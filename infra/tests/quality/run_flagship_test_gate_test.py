@@ -74,6 +74,18 @@ class FlagshipTestGateTests(unittest.TestCase):
     def test_job_scraper_env_file_is_not_loaded(self) -> None:
         self.assertEqual(self.job_target()["env"]["PYTHON_DOTENV_DISABLED"], "1")
 
+    def test_setup_check_rejects_an_environment_that_fails_it(self) -> None:
+        self.assertTrue(self.mod.setup_ready(sys.executable, "import sys"))
+        self.assertFalse(self.mod.setup_ready(sys.executable, "assert False"))
+
+    def test_caller_settings_do_not_reach_the_job_scraper_suite(self) -> None:
+        names = self.job_target()["unset_env"]
+        self.assertIn("PYTEST_ADDOPTS", names)
+        code = f"import os, sys; sys.exit(any(n in os.environ for n in {names!r}))"
+        with patch.dict(os.environ, {n: "x" for n in names}):
+            result = self.mod.run_command([sys.executable, "-c", code], Path.cwd(), 30, unset_env=names)
+        self.assertEqual(result.status, "pass")
+
     def test_list_mode_exits_zero(self) -> None:
         code = self.mod.main(["--list"])
         self.assertEqual(code, 0)
