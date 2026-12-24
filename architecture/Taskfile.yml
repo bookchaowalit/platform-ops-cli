@@ -16,7 +16,7 @@ vars:
       common=$(git -C "{{.TASKFILE_DIR}}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
         && main=$(dirname "$common") || main="{{.TASKFILE_DIR}}/.."
       cd "$main/../.." && pwd
-  STANDALONE_TESTS: 'arch_store_test.py architecture_root_test.py archimate_dtd_test.py delivery_document_pack_test.py delivery_refinement_flow_test.py design_floor_drift_test.py design_floor_sync_test.py product_delivery_flow_test.py'
+  STANDALONE_TESTS: 'arch_store_test.py architecture_root_test.py archimate_dtd_test.py delivery_document_pack_test.py delivery_refinement_flow_test.py design_floor_drift_test.py design_floor_sync_test.py product_delivery_flow_test.py repo_cards_test.py'
 
 tasks:
   default:
@@ -105,6 +105,27 @@ tasks:
     desc: Regenerate docs/DOCUMENT-CATALOG.md and data/indexes/document-catalog.json
     cmds:
       - '{{.PY}} "{{.TASKFILE_DIR}}/scripts/document_catalog.py" --write'
+
+  kb:cards:
+    dir: '{{.USER_WORKING_DIR}}'
+    desc: Regenerate docs/kb (system and repository cards, data dictionaries, dependency map) in working copy DIR from the committed code and the hub registry
+    requires: {vars: [DIR]}
+    cmds:
+      - '{{.PY}} "{{.TASKFILE_DIR}}/scripts/repo_cards.py" --out "{{.DIR}}" {{.CLI_ARGS}}'
+
+  kb:refresh:
+    dir: '{{.USER_WORKING_DIR}}'
+    desc: Pull a fresh copy, regenerate docs/kb and the catalog, and push what changed through the normal gates (used by the weekly timer)
+    cmds:
+      - |
+        set -eu
+        work=$(mktemp -d "${TMPDIR:-/tmp}/kb-refresh-XXXXXX")
+        trap 'rm -rf "$work"' EXIT
+        {{.PY}} "{{.TASKFILE_DIR}}/scripts/arch_store.py" pull --dir "$work/docs"
+        {{.PY}} "{{.TASKFILE_DIR}}/scripts/repo_cards.py" --out "$work/docs" --fetch {{.CLI_ARGS}}
+        if [ -z "$(git -C "$work/docs" status --porcelain -- docs/kb)" ]; then echo "kb: up to date"; exit 0; fi
+        SOLO_ARCHITECTURE_ROOT="$work/docs" {{.PY}} "{{.TASKFILE_DIR}}/scripts/document_catalog.py" --write
+        SOLO_ARCHITECTURE_ROOT="$work/docs" {{.PY}} "{{.TASKFILE_DIR}}/scripts/arch_store.py" push "$work/docs"
 
   design-floor:check:
     dir: '{{.USER_WORKING_DIR}}'
