@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -26,7 +27,10 @@ DEFAULT_THEMES = ["preset-saas"]
 
 
 def run(*args: str, cwd: Path | None = None) -> str:
-    done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=180)
+    try:
+        done = subprocess.run(args, cwd=cwd, capture_output=True, encoding="utf-8", errors="replace", timeout=180)
+    except subprocess.TimeoutExpired as error:
+        raise RuntimeError(f"{' '.join(args[:3])}: no answer in {error.timeout:.0f} s") from error
     if done.returncode:
         raise RuntimeError(f"{' '.join(args[:3])}: {(done.stderr or done.stdout).strip()[:300]}")
     return done.stdout
@@ -65,7 +69,7 @@ def reference(name: str) -> tuple[Path, dict]:
 def vendored(repo: Path, commit: str, name: str) -> list[str]:
     done = subprocess.run(
         ["git", "-c", "core.quotePath=false", "grep", "-lE", f"^/\\* design-floor {name} [0-9]", commit, "--", "*.css"],
-        cwd=repo, capture_output=True, text=True, timeout=60,
+        cwd=repo, capture_output=True, encoding="utf-8", errors="replace", timeout=60,
     )
     if done.returncode > 1:
         raise RuntimeError(done.stderr.strip()[:300])
@@ -84,11 +88,20 @@ def pull_requests(repo: Path, branch: str) -> list[str]:
     return run("gh", "pr", "list", "-R", slug(repo), "--head", branch, "--state", "all", "--json", "url", "--jq", ".[].url", cwd=repo).split()
 
 
+def waiting(repo: Path, name: str) -> list[str]:
+    """Open pull requests for any version of this theme: a second one would conflict with the first."""
+    rows = run("gh", "pr", "list", "-R", slug(repo), "--state", "open", "--limit", "200", "--json", "url,headRefName",
+               "--jq", '.[]|.headRefName+" "+.url', cwd=repo).splitlines()
+    return [row.split()[1] for row in rows if re.match(rf"design-floor/{re.escape(name)}-\d", row)]
+
+
 def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_prs: bool) -> str:
     source, latest = reference(name)
     branch = f"design-floor/{name}-{latest['version']}"
     if existing := pull_requests(repo, branch):
         return f"already has {existing[0]}"
+    if older := waiting(repo, name):
+        return f"waits for {older[0]} to be merged or closed"
     if not open_prs:
         return "would open a pull request"
     base = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo).strip().split("/", 1)[1]
@@ -116,6 +129,8 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_
     try:
         return "opened " + run("gh", "pr", "create", "-R", slug(repo), "--head", branch, "--base", base, "--title", title, "--body", body, cwd=repo).strip()
     except RuntimeError:
+        if existing := pull_requests(repo, branch):  # it was made after all, or by another run
+            return f"already has {existing[0]}"
         run("git", "push", f"--force-with-lease=refs/heads/{branch}:{pushed}", "origin", f":refs/heads/{branch}", cwd=repo)  # the next run starts over
         raise
 

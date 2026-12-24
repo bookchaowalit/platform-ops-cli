@@ -39,7 +39,7 @@ class DesignFloorSyncTests(unittest.TestCase):
         hashes = {v: drift.body_hash(t.split("\n", 1)[1]) for v, t in (("1.0.0", self.old), ("1.1.0", self.new))}
         (floor / "releases.json").write_text(json.dumps({"preset-saas": hashes}))
         self.prs: dict[str, str] = {}
-        self.gh_fails = False
+        self.gh_fails = ""
         for patch in (
             mock.patch.object(drift, "FLOOR", floor),
             mock.patch.object(drift, "RELEASES", floor / "releases.json"),
@@ -59,12 +59,15 @@ class DesignFloorSyncTests(unittest.TestCase):
     def run_without_github(self, *args, cwd=None):
         if args[0] != "gh":
             return REAL_RUN(*args, cwd=cwd)
-        branch = args[args.index("--head") + 1]
         self.assertEqual(args[args.index("-R") + 1], f"origins/{cwd.name}")
+        if "--head" not in args:
+            return "".join(f"{key.split(':', 1)[1]} {url}\n" for key, url in self.prs.items() if key.startswith(f"{cwd.name}:"))
+        branch = args[args.index("--head") + 1]
         if args[2] == "create":
+            if self.gh_fails != "before":
+                self.prs[f"{cwd.name}:{branch}"] = "https://example.test/pr/1"
             if self.gh_fails:
-                raise RuntimeError("gh is down")
-            self.prs[f"{cwd.name}:{branch}"] = "https://example.test/pr/1"
+                raise RuntimeError("gh gave no answer")
         return self.prs.get(f"{cwd.name}:{branch}", "")
 
     def app(self, name: str, css: str | None) -> Path:
@@ -115,12 +118,35 @@ class DesignFloorSyncTests(unittest.TestCase):
     def test_a_failed_pull_request_leaves_no_branch_and_the_next_run_opens_it(self):
         self.app("behind", self.old)
         origin = self.root / "origins/behind"
-        self.gh_fails = True
+        self.gh_fails = "before"
         code, out = self.sync()
         self.assertEqual((code, git("branch", "--list", "design-floor/*", cwd=origin)), (1, ""), out)
-        self.gh_fails = False
+        self.gh_fails = ""
         code, out = self.sync()
         self.assertEqual((code, len(self.prs)), (0, 1), out)
+
+    def test_a_pull_request_made_without_an_answer_keeps_its_branch(self):
+        self.app("behind", self.old)
+        self.gh_fails = "after"
+        code, out = self.sync()
+        self.assertEqual((code, len(self.prs)), (0, 1), out)
+        self.assertIn("design-floor/", git("branch", "--list", "design-floor/*", cwd=self.root / "origins/behind"))
+
+    def test_waits_while_an_older_version_is_open(self):
+        self.app("behind", self.old)
+        self.prs["behind:design-floor/preset-saas-1.0.5"] = "https://example.test/pr/0"
+        code, out = self.sync()
+        self.assertEqual((code, len(self.prs)), (0, 1), out)
+        self.assertIn("waits for https://example.test/pr/0", out)
+
+    def test_a_copy_that_is_not_utf8_does_not_stop_the_others(self):
+        self.app("a-latin", self.old)
+        origin = self.root / "origins/a-latin"
+        (origin / THEME).write_bytes(self.old.encode() + b"/* caf\xe9 */\n")
+        git("commit", "-qam", "x", cwd=origin)
+        self.app("behind", self.old)
+        code, out = self.sync()
+        self.assertEqual((code, list(self.prs)), (1, ["behind:design-floor/preset-saas-1.1.0"]), out)
 
     def test_a_branch_someone_made_is_not_overwritten(self):
         self.app("behind", self.old)
