@@ -48,6 +48,7 @@ def fetch(repo: Path) -> str | None:
     """Bring origin up to date: None when done, else what went wrong."""
     try:
         run("git", "fetch", "-q", "origin", cwd=repo)
+        run("git", "remote", "set-head", "origin", "--auto", cwd=repo)  # follows a renamed default branch
     except (RuntimeError, OSError, subprocess.SubprocessError) as error:
         return str(error)
     return None
@@ -63,7 +64,7 @@ def reference(name: str) -> tuple[Path, dict]:
 
 def vendored(repo: Path, commit: str, name: str) -> list[str]:
     done = subprocess.run(
-        ["git", "grep", "-lE", f"^/\\* design-floor {name} [0-9]", commit, "--", "*.css"],
+        ["git", "-c", "core.quotePath=false", "grep", "-lE", f"^/\\* design-floor {name} [0-9]", commit, "--", "*.css"],
         cwd=repo, capture_output=True, text=True, timeout=60,
     )
     if done.returncode > 1:
@@ -77,11 +78,15 @@ def pull_requests(repo: Path, branch: str) -> list[str]:
     return run("gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--jq", ".[].url", cwd=repo).split()
 
 
-def update(repo: Path, commit: str, name: str, paths: list[str], old: str) -> str:
+def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_prs: bool) -> str:
     source, latest = reference(name)
     branch = f"design-floor/{name}-{latest['version']}"
+    # Read before the pull requests: the push below fails if anyone moved the branch since.
+    leftover = run("git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}", cwd=repo).split()
     if existing := pull_requests(repo, branch):
         return f"already has {existing[0]}"
+    if not open_prs:
+        return "would open a pull request"
     base = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo).strip().split("/", 1)[1]
     title = f"design: shared theme {name} {old} -> {latest['version']}"
     # The commit that was checked, not a newer origin/HEAD, so an edit made since shows up as a conflict. A branch
@@ -94,7 +99,7 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str) -> st
                 (tree / path).write_bytes(source.read_bytes())
             run("git", "add", "--", *paths, cwd=tree)
             run("git", "commit", "-m", title, cwd=tree)
-            run("git", "push", "--force", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
+            run("git", "push", f"--force-with-lease=refs/heads/{branch}:{leftover[0] if leftover else ''}", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
         finally:
             run("git", "worktree", "remove", "--force", str(tree), cwd=repo)
     body = (
@@ -142,7 +147,7 @@ def sync(root: Path, names: list[str], open_prs: bool) -> int:
                     continue
                 old = min(versions, key=drift.semver)
                 latest = reference(name)[1]["version"]
-                result = update(repo, commit, name, behind, old) if open_prs else "would open a pull request"
+                result = update(repo, commit, name, behind, old, open_prs)
                 print(f"  {repo.name}: {name} {old} -> {latest}: {result}")
         except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
             print(f"  FAIL: {repo.name}: {error}")

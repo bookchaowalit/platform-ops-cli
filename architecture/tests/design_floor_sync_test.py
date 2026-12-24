@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import design_floor_drift as drift
 import design_floor_sync as sync
 
+REAL_RUN = sync.run
 THEME = "app/design-floor/presets/saas.css"
 
 
@@ -56,7 +57,7 @@ class DesignFloorSyncTests(unittest.TestCase):
 
     def run_without_github(self, *args, cwd=None):
         if args[0] != "gh":
-            return subprocess.run(args, cwd=cwd, check=True, capture_output=True, text=True).stdout
+            return REAL_RUN(*args, cwd=cwd)
         branch = args[args.index("--head") + 1]
         if args[2] == "create":
             self.prs[f"{cwd.name}:{branch}"] = "https://example.test/pr/1"
@@ -108,6 +109,31 @@ class DesignFloorSyncTests(unittest.TestCase):
         code, out = self.sync()
         self.assertEqual((code, len(self.prs)), (0, 1), out)
         self.assertEqual(git("show", "design-floor/preset-saas-1.1.0:second.css", cwd=origin), self.new)
+
+    def test_a_branch_moved_by_someone_else_is_not_overwritten(self):
+        self.app("behind", self.old)
+        origin, branch = self.root / "origins/behind", "design-floor/preset-saas-1.1.0"
+        lookup = sync.pull_requests
+
+        def someone_pushes_meanwhile(repo, name):
+            git("branch", branch, "main", cwd=origin)
+            return lookup(repo, name)
+
+        with mock.patch.object(sync, "pull_requests", someone_pushes_meanwhile):
+            code, out = self.sync()
+        self.assertEqual((code, self.prs), (1, {}), out)
+        self.assertEqual(git("rev-parse", branch, cwd=origin), git("rev-parse", "main", cwd=origin))
+
+    def test_follows_a_renamed_default_branch_and_thai_paths(self):
+        self.app("behind", None)
+        origin = self.root / "origins/behind"
+        git("branch", "-m", "trunk", cwd=origin)
+        (origin / "แอป").mkdir()
+        (origin / "แอป/saas.css").write_text(self.old)
+        git("add", ".", cwd=origin)
+        git("commit", "-qm", "x", cwd=origin)
+        code, out = self.sync()
+        self.assertEqual((code, len(self.prs)), (0, 1), out)
 
     def test_a_missing_root_is_a_failure(self):
         with contextlib.redirect_stdout(io.StringIO()):
