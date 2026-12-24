@@ -197,7 +197,7 @@ class BusinessRulesReportTest(unittest.TestCase):
             "const x = 1; // it('gone', () => {})\nconst y = 2 // function lost() {}\n"
             "const u = 'https://a.b'; it('after url', () => {})\nconst r = /[\"'`]\\/\\//; it('after regex', () => {})\n"
             "const g = 'src/**'; it('GET //x', () => {}) /* it('boxed', f) */\nconst h = `/*`; function kept() {}\n", encoding="utf-8")
-        (repo / "run.sh").write_text("true # function gone\nx=\"# y\"; function kept() { :; }\n", encoding="utf-8")
+        (repo / "run.sh").write_text("true # function gone\nx=\"# y\"; echo \\# z; function kept() { :; }\n", encoding="utf-8")
         (repo / "a.sql").write_text("select 1; -- function gone\n", encoding="utf-8")
         self.commit(repo)
         commit = report.default_commit(repo, "HEAD")
@@ -214,7 +214,8 @@ class BusinessRulesReportTest(unittest.TestCase):
 
     def test_an_impossible_date_does_not_stop_the_index(self) -> None:
         self.repo("shop", DOC.replace("2026-01-02", "2026-02-30"))
-        self.assertEqual(len(self.collect()["systems"][0]["rules"]), 3)
+        system = self.collect()["systems"][0]
+        self.assertEqual((len(system["rules"]), len(system["problems"])), (3, 1))
 
 
 if __name__ == "__main__":

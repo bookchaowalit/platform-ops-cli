@@ -153,6 +153,18 @@ class AppCatalogTest(unittest.TestCase):
             "app/api/b/route.ts": "// export const GET = 1\n/* export function PUT() {} */\nexport { run as PATCH, DELETE as remove } // export { HEAD }\n"})
         self.assertEqual([a["name"] for a in app["api"]], ["GET /api/a", "POST /api/a", "PATCH /api/b"])
 
+    def test_nested_exports_joined_words_and_strings_in_a_route(self) -> None:
+        app = self.app({
+            "app/api/a/route.ts": "export const { handlers: { GET, POST: other }, x = f({}), PUT } = auth()\n",
+            "app/api/b/route.ts": "export { run/**/as/**/GET }\nconst s = 'export const POST = 1', t = `\nexport function PUT() {}`\n"})
+        self.assertEqual([a["name"] for a in app["api"]], ["GET /api/a", "PUT /api/a", "GET /api/b"])
+
+    def test_a_rule_the_flow_cannot_resolve_is_not_shown_as_another_packs_rule(self) -> None:
+        app = self.app({**WEB, "DOCPACK/flows.yaml": FLOWS.replace("[BR-01]", "[BR-01, BANK-BR-01]"),
+                        "DOCPACK/bank/DOCPACK/11-business-rules-data.md": RULES, "DOCPACK/bank/DOCPACK/docpack.yaml": "prefix: BANK\n"})
+        self.assertEqual(app["modules"][0]["flows"][0]["rule_ids"], ["SHOP-BR-01"])
+        self.assertEqual(app["problems"], ["FL-001: ไม่มีกฎ BANK-BR-01"])
+
     def test_malformed_files_are_problems_of_their_own_application(self) -> None:
         self.repo("flows", {**WEB, "DOCPACK/flows.yaml": FLOWS.replace("not_flows", "  - null\n  - {id: M02, name: x, flows: [null]}\nnot_flows")})
         self.repo("syntax", {**CELL, "cell.yaml": "a: [\n"})

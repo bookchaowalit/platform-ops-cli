@@ -148,15 +148,23 @@ def python_definition(text: str, parts: list[str]) -> int | None | bool:
 QUOTED = r'"(?:\\[\s\S]|[^"\\\n])*"|' + r"'(?:\\[\s\S]|[^'\\\n])*'"
 JS_REGEX = r"(?:=>|\breturn\b|[=(,:;!&|?{}\[])\s*/(?![/*])(?:\\.|\[(?:\\.|[^\]\\\n])*\]|[^/\\\[\n])+/"
 C_COMMENTS = re.compile(rf"{QUOTED}|`(?:\\[\s\S]|[^`\\])*`|(?P<comment>//[^\n]*|/\*[\s\S]*?\*/|<!--[\s\S]*?-->)|{JS_REGEX}")
-HASH_COMMENTS = re.compile(rf"(\"\"\"|''')[\s\S]*?\1|{QUOTED}|(?P<comment>(?<![\w${{])#[^\n]*)")
+HASH_COMMENTS = re.compile(rf"(\"\"\"|''')[\s\S]*?\1|{QUOTED}|(?P<comment>(?<![\w$\\{{])#[^\n]*)")
 DASH_COMMENTS = re.compile(rf"{QUOTED}|(?P<comment>--[^\n]*|/\*[\s\S]*?\*/)")
 COMMENTS = {**dict.fromkeys((".py", ".sh", ".bash", ".rb", ".yml", ".yaml", ".toml"), HASH_COMMENTS), ".sql": DASH_COMMENTS}
 
 
-def without_comments(text: str, path: str) -> str:
-    """Comments removed, whole-line or trailing; their newlines are kept so line numbers stay those of the file."""
-    pattern = COMMENTS.get(PurePosixPath(path).suffix.lower(), C_COMMENTS)
-    return pattern.sub(lambda m: m.group() if m["comment"] is None else "\n" * m.group().count("\n"), text)
+def without_comments(text: str, path: str, *, strings: bool = True) -> str:
+    """Comments removed, whole-line or trailing (and the text of strings, with strings=False); newlines are
+    kept so line numbers stay those of the file."""
+    def keep(match: re.Match[str]) -> str:
+        found = match.group()
+        if match["comment"] is None:
+            return found if strings or found[0] not in "\"'`" else '""' + "\n" * found.count("\n")
+        before = text[match.start() - 1:match.start()]
+        # a space keeps the words of `a/**/as` apart; none after a space or line start, so indentation stays
+        return "\n" * found.count("\n") or (" " if before.strip() else "")
+
+    return COMMENTS.get(PurePosixPath(path).suffix.lower(), C_COMMENTS).sub(keep, text)
 
 
 def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, cache: dict[str, str | None]) -> dict:
@@ -182,10 +190,12 @@ def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, ca
 
 def parse_document(repo: Path, commit: str, path: str, text: str) -> dict:
     match = FRONT_MATTER.match(text)
+    problems: list[str] = []
     try:
         meta = yaml.safe_load(match.group(1)) if match else {}
-    except (yaml.YAMLError, ValueError):  # ValueError: an impossible date such as 2026-02-30
+    except (yaml.YAMLError, ValueError) as error:  # ValueError: an impossible date such as 2026-02-30
         meta = {}
+        problems.append(f"อ่านข้อมูลหัวเอกสารไม่ได้ ({str(error).splitlines()[0]})")
     meta = meta if isinstance(meta, dict) else {}
     folder = PurePosixPath(path).parent
     try:
@@ -193,7 +203,6 @@ def parse_document(repo: Path, commit: str, path: str, text: str) -> dict:
     except (yaml.YAMLError, ValueError):
         pack = {}
     pack = pack if isinstance(pack, dict) else {}
-    problems: list[str] = []
     prefix = str(pack.get("prefix") or "").strip()
     if not prefix:
         problems.append("ไม่มี prefix ใน docpack.yaml จึงสร้างรหัสกลางไม่ได้")

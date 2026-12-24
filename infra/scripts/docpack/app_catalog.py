@@ -44,7 +44,7 @@ NEXT_ROUTE = re.compile(r"(?:^|/)app/(?:(.*)/)?route\.(?:ts|js)$")
 METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS")
 # one name; `export { a as GET }`; `export const { GET, post: POST } = handlers`
 NEXT_EXPORT = re.compile(r"\bexport\s+(?:async\s+)?(?:function|const|let|var)\s+(\w+)|\bexport\s*\{([^}]*)\}"
-                         r"|\bexport\s+(?:const|let|var)\s*\{([^}]*)\}")
+                         r"|\bexport\s+(?:const|let|var)\s*\{((?:[^{}]|\{[^{}]*\})*)\}")
 PY_ROUTE = re.compile(r"@([\w.]+)\.(get|post|put|patch|delete)\(\s*(?:path\s*=\s*)?f?([\"'])(.*?)\3")
 PY_PREFIX = re.compile(r"(\w+)\s*(?::\s*APIRouter\s*)?=\s*APIRouter\([^)]*?prefix\s*=\s*[\"']([^\"']+)[\"']", re.S)
 PY_IMPORT = re.compile(r"^from\s+([\w.]+)\s+import\s+(\([^)]*\)|[^\n#]+)", re.M)
@@ -91,9 +91,9 @@ def route_path(folder: str | None) -> str:
 def next_operations(tree: Tree, path: str) -> list[str]:
     match = NEXT_ROUTE.search(path)
     names: list[str] = []
-    for direct, listed, unpacked in NEXT_EXPORT.findall(rules_report.without_comments(tree.text(path), path)):
+    for direct, listed, unpacked in NEXT_EXPORT.findall(rules_report.without_comments(tree.text(path), path, strings=False)):
         names += [direct, *(re.split(r"\sas\s", item)[-1].strip() for item in listed.split(",")),
-                  *(item.split("=")[0].split(":")[-1].strip() for item in unpacked.split(","))]
+                  *re.findall(r"(\w+)\s*(?=[,}=]|$)", unpacked)]  # a name before ":" is a key, not an export
     return [f"{m} {route_path(match.group(1) if match else '')}" for m in dict.fromkeys(names) if m in METHODS]
 
 
@@ -315,7 +315,7 @@ def pack_rules(path: str, documents: list[dict]) -> dict[str, str | None]:
 
 
 def own_documents(path: str, documents: list[dict]) -> list[dict]:
-    return [d for d in documents if d["doc"].startswith(f"{PurePosixPath(path).parent}/")]
+    return [d for d in documents if PurePosixPath(d["doc"]).parent == PurePosixPath(path).parent]
 
 
 def read_modules(tree: Tree, path: str, known_rules: dict[str, str | None], problems: list[str]) -> tuple[list[dict], dict]:
@@ -358,6 +358,7 @@ def read_modules(tree: Tree, path: str, known_rules: dict[str, str | None], prob
             problems += [f"{flow['id']}: ไม่มีหน้าจอ {s}" for s in flow["screens"] if s not in tree.paths]
             problems += [f"{flow['id']}: ไม่มีกฎ {r}" for r in flow["rules"] if r not in known_rules]
             problems += [f"{flow['id']}: รหัสกฎ {r} ซ้ำกันหลายกฎ" for r in flow["rules"] if known_rules.get(r, r) is None]
+            flow["rule_ids"] = [known_rules[r] for r in flow["rules"] if known_rules.get(r)]  # only these are shown in full
             flow["rules"] = [known_rules.get(r) or r for r in flow["rules"]]
             flows.append(flow)
         modules.append({key: str(module.get(key) or "") for key in ("id", "name", "purpose")} | {"flows": flows})
