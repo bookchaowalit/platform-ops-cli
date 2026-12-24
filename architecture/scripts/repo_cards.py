@@ -1105,7 +1105,7 @@ def render_systems(hub: Hub, carded: set[str]) -> str:
     return "\n".join(out) + "\n"
 
 
-UNBUILT = re.compile(r"contract[- ]only|local scaffold|scaffold only|not (?:yet )?(?:deployed|implemented)|no production|implemented-local", re.I)
+UNBUILT = re.compile(r"contract[- ]only|gateway local pilot|no runtime|local scaffold|scaffold only|not (?:yet )?(?:deployed|implemented)|no production|implemented-local", re.I)
 
 
 def find_drift(all_facts: dict[str, Facts], hub: Hub, docs: Path) -> list[tuple[str, str, str]]:
@@ -1117,8 +1117,8 @@ def find_drift(all_facts: dict[str, Facts], hub: Hub, docs: Path) -> list[tuple[
         ident, status = row["id"], row.get("status")
         if status == "online" and name and not road:
             out.append((f"registry `{ident}`", f"no roadmap row for `{name}`", "the system is online"))
-        if status == "online" and (said := UNBUILT.search(str(road.get("purpose") or ""))):
-            out.append((f"roadmap row `{name}`", f"purpose says \"{said.group(0)}\"", f"system `{ident}` is online"))
+        if status in {"online", "archived"} and (said := UNBUILT.search(str(road.get("purpose") or ""))):
+            out.append((f"roadmap row `{name}`", f"purpose says \"{said.group(0)}\"", f"system `{ident}` is {status}"))
         if status == "archived" and road and not str(road.get("purpose") or "").startswith("Archived"):
             out.append((f"roadmap row `{name}`", "purpose does not say that it is archived", f"system `{ident}` is archived"))
         if facts and status == "online" and (said := UNBUILT.search(facts.readme[:2500])):
