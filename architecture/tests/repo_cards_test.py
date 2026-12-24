@@ -109,6 +109,10 @@ class EndToEnd(unittest.TestCase):
             "README.md": "# Shop\n\nTakes orders from the site and keeps them in one database.\n",
             "api.py": "import os\nK = os.environ['SHOP_REGION']\n@app.get('/v1/orders')\ndef f(): ...\n",
             "m/001.sql": "CREATE TABLE orders (id int PRIMARY KEY);",
+            "pyproject.toml": "[project]\nname = 'shop'\n[project.optional-dependencies]\ndev = ['pytest']\n[tool.pytest.ini_options]\n",
+            "uv.lock": "",
+            ".github/workflows/ci.yml": "jobs:\n  api:\n    with:\n      python-version: \"3.12\"\n",
+            "cell.yaml": "cell: shop\nresources:\n  order: {plural: orders, table: orders}\n",
             ".env.example": f"SHOP_REGION={SHAPED}\n",
         })
         self.repo("site", {"README.md": "# Site\n", "a.ts": "fetch('https://shop.acme-demo.net/v1/orders')\n"})
@@ -148,6 +152,72 @@ class EndToEnd(unittest.TestCase):
         for page in kb.rglob("*.md"):
             self.assertNotIn(SHAPED, page.read_text(), page.name)
 
+    def test_card_names_tests_gateway_and_open_findings(self) -> None:
+        register = self.out / "docs/kb/CONTRADICTIONS.md"
+        register.parent.mkdir(parents=True)
+        register.write_text("## Open\n\n| `shop` | x |\n\n## Corrected\n\n| `site` | y |\n")
+        self.run_cards()
+        shop, site = ((self.out / f"docs/kb/repos/{n}.md").read_text() for n in ("shop", "site"))
+        self.assertIn("`uv run --python 3.12 --extra dev pytest -q`", shop)
+        self.assertIn("gateway.bookchaowalit.com/v1/shop/v1/orders", shop)
+        self.assertIn("CONTRADICTIONS.md#open", shop)
+        self.assertNotIn("CONTRADICTIONS.md#open", site)
+
+    def test_heading_glued_to_text(self) -> None:
+        self.assertEqual(rc.first_paragraph("# Shop\nSells tea.\n\nMore."), "Sells tea.")
+        self.assertEqual(rc.first_paragraph("# Shop\n\n## Use\n\nSells tea."), "Sells tea.")
+
+    def test_mounted_router_prefix_and_commented_route(self) -> None:
+        self.repo("mix", {
+            "README.md": "# Mix\n",
+            "main.py": "from routes import orders\nfrom routes.items import router as items_router\n"
+                       "app.include_router(orders.router, prefix='/v1')\napp.include_router(items_router, prefix='/v2')\n",
+            "routes/orders.py": "@router.get('/orders')\ndef f(): ...\n",
+            "routes/items.py": "@router.get('/items')\ndef f(): ...\n",
+            "server.js": "// app.get('/old', f)\n/*\napp.get('/older', f)\n*/\napp.get('/api/*', f)\napp.get('/new', f)\n",
+        })
+        facts = rc.read_repo("acme/mix", self.hub / "r/mix")
+        self.assertEqual({p for _, p, _ in facts.routes}, {"/v1/orders", "/v2/items", "/api/*", "/new"})
+
+    def test_literals_from_code_are_not_copied(self) -> None:
+        name, value = "_".join(("SHOP", "KEY")), "x" * 40
+        self.assertEqual(rc.cell("=".join((name, value)) + " npm start"), name + "=… npm start")
+        self.assertEqual(rc.cell("node /home/someone/a.js"), "node ~/a.js")
+        self.assertNotIn(value, rc.defaults(f"NOT NULL DEFAULT '{value}'"))
+        self.assertEqual(rc.defaults("DEFAULT 'open' CHECK (a IN ('open'))"), "DEFAULT 'open' CHECK (a IN ('open'))")
+
+    def test_only_own_pages_are_removed(self) -> None:
+        self.run_cards()
+        folder = self.out / "docs/kb/repos"
+        (folder / "handwritten.md").write_text("mine")
+        (folder / "lost.md").write_text(rc.MARKER)  # its clone is missing, not its repository
+        self.run_cards()
+        self.assertTrue((folder / "handwritten.md").exists())
+        self.assertTrue((folder / "lost.md").exists())
+        (folder / "shop.md").unlink()
+        (folder / "shop.md").symlink_to(folder / "handwritten.md")
+        with self.assertRaises(SystemExit):
+            self.run_cards()
+        self.assertEqual((folder / "handwritten.md").read_text(), "mine")
+
+    def test_work_branch_is_not_read(self) -> None:
+        shop = self.hub / "r/shop"
+        subprocess.run(["git", "-C", str(shop), "remote", "add", "origin", str(self.out)], check=True)
+        self.assertEqual(rc.read_repo("acme/shop", shop).commit, "")
+
+    def test_repository_name_cannot_leave_the_folder(self) -> None:
+        for name in ("acme/../../x", "acme/a/b", "acme/.."):
+            with self.assertRaises(SystemExit):
+                rc.slug(name)
+
+    def test_archived_drift(self) -> None:
+        def drift(purpose: str) -> list:
+            row = {"id": "old", "status": "archived", "repo": {"name": "acme/old"}}
+            hub = rc.Hub(root=self.hub, systems=[row], roadmap={"acme/old": {"purpose": purpose, "lifecycle": "active"}}, shared={})
+            return rc.find_drift({}, hub, self.out)
+        self.assertEqual(drift("Archived 2026-10-13: old shop"), [])
+        self.assertEqual(len(drift("Old shop")), 1)
+
     def test_check_and_stale_pages(self) -> None:
         self.assertEqual(self.run_cards("--check")[0], 1)
         self.assertFalse((self.out / "docs/kb").exists())
@@ -161,7 +231,7 @@ class EndToEnd(unittest.TestCase):
         self.commit(shop)
         self.assertEqual(self.run_cards("--check")[0], 1)
         extra = self.out / "docs/kb/repos/removed.md"
-        extra.write_text("old")
+        extra.write_text(rc.MARKER)
         self.run_cards()
         self.assertFalse(extra.exists())
 
