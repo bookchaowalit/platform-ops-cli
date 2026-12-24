@@ -16,7 +16,7 @@ vars:
       common=$(git -C "{{.TASKFILE_DIR}}" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) \
         && main=$(dirname "$common") || main="{{.TASKFILE_DIR}}/.."
       cd "$main/../.." && pwd
-  STANDALONE_TESTS: 'arch_store_test.py architecture_root_test.py archimate_dtd_test.py delivery_document_pack_test.py delivery_refinement_flow_test.py design_floor_drift_test.py product_delivery_flow_test.py'
+  STANDALONE_TESTS: 'arch_store_test.py architecture_root_test.py archimate_dtd_test.py delivery_document_pack_test.py delivery_refinement_flow_test.py design_floor_drift_test.py design_floor_sync_test.py product_delivery_flow_test.py'
 
 tasks:
   default:
@@ -129,6 +129,12 @@ tasks:
     desc: Report which git repositories under ROOT adopted the design floor (config, vendored files, CI job release)
     cmds:
       - '{{.PY}} "{{.TASKFILE_DIR}}/scripts/design_floor_drift.py" --adoption {{if .ROOT}}{{.ROOT}}{{else}}"{{.SCAN_ROOT}}"{{end}}'
+
+  design-floor:sync:
+    dir: '{{.USER_WORKING_DIR}}'
+    desc: Show which apps are behind a shared design-floor theme; OPEN_PRS=1 opens one pull request per app
+    cmds:
+      - '{{.PY}} "{{.TASKFILE_DIR}}/scripts/design_floor_sync.py" --root "{{if .ROOT}}{{.ROOT}}{{else}}{{.SCAN_ROOT}}/..{{end}}"{{if eq (print .OPEN_PRS) "1"}} --open-prs{{end}}'
 
   docs:catalog:check:
     dir: '{{.USER_WORKING_DIR}}'

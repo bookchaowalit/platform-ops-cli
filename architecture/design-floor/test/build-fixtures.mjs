@@ -77,6 +77,7 @@ export const FIXTURES = {
   "good-dark": [{ theme: "dark" }, null],
   "good-book-brand": [{ head: '  <link rel="stylesheet" href="/presets/book-brand.css">\n' }, null],
   "good-book-brand-dark": [{ theme: "dark", head: '  <link rel="stylesheet" href="/presets/book-brand.css">\n' }, null],
+  "good-saas": [{ head: '  <link rel="stylesheet" href="/presets/saas.css">\n' }, null],
   "good-shadcn-aliases": [{ head: '  <link rel="stylesheet" href="/aliases/shadcn.css">\n', style: "    button { background: var(--primary); color: var(--primary-foreground); }\n    main p { color: var(--muted-foreground); }" }, null],
   "no-thai-font": [{ useFont: false, style: "    body { font-family: system-ui, sans-serif; }" }, "thai-font"],
   // tokens.css resets letter-spacing on :lang(th), so the defect needs a more specific selector.

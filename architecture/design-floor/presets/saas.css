@@ -1,0 +1,31 @@
+/* design-floor preset-saas 1.0.0 sha256:95f408b66c61a9df1c66c82f58592266d28c15f14285cecc2422cc0e2e95f415 */
+/*
+ * Shared theme for the SaaS apps we sell. Import after tokens.css and before
+ * the app's own app-theme.css. A new version here reaches every app that
+ * vendors this file through scripts/design_floor_sync.py (one pull request
+ * per app).
+ *
+ * Shared here: neutrals, status colours, corner radius, control size.
+ * Each app keeps its own accent, focus colour, fonts and brand colours in
+ * app-theme.css; a value set there wins over this file.
+ */
+
+:root {
+  --color-bg: #f4f6f8;
+  --color-surface: #ffffff;
+  --color-fg: #17202c;
+  --color-fg-muted: #4b5767;
+  --color-border: #c7ced8;
+  --color-danger: #a82216;
+  --color-success: #0b6335;
+
+  /* Outline of an input: at least 3:1 on --color-surface (WCAG 1.4.11). */
+  --color-control-border: #788496;
+
+  --radius-sm: 0.25rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 1rem;
+
+  --control-height: 44px;
+  --control-padding: 1.125rem;
+}
