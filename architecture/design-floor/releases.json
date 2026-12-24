@@ -8,6 +8,9 @@
   "preset-book-brand": {
     "1.0.0": "9aa7df608219514ae0c4bddccdfd0535be48e9a6ee10566afb376380caa84501"
   },
+  "preset-saas": {
+    "1.0.0": "95f408b66c61a9df1c66c82f58592266d28c15f14285cecc2422cc0e2e95f415"
+  },
   "tailwind-v4": {
     "1.0.0": "c9bc132cfa9b5b1e67592a8795777ff2fd946aad3a36ecab31764224ba6843c6"
   }

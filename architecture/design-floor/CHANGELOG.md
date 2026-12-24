@@ -3,7 +3,7 @@ title: "Design floor changelog"
 status: active
 tags: [design-system, design-tokens, changelog, design-floor]
 created: 2026-10-29
-updated: 2026-12-13
+updated: 2026-12-24
 description: "Release history of the ADR-0007 design floor files (tokens, Tailwind v4 mapping, shadcn aliases, brand preset) and the floor rules. Semver: new token or default = minor; rename or removal = major, with the old name kept as an alias for one major version."
 related: [README.md, FLOOR.md, ../docs/architecture/decisions/ADR-0007-central-design-floor-and-tokens.md]
 ---
@@ -11,6 +11,10 @@ related: [README.md, FLOOR.md, ../docs/architecture/decisions/ADR-0007-central-d
 # Design floor changelog
 
 Hashes for every released file are in [releases.json](releases.json); `scripts/design_floor_drift.py --check` keeps them in step.
+
+## preset-saas 1.0.0 — 2026-12-24
+
+- New shared theme for the SaaS apps we sell: neutrals, status colours, radius and control size. `scripts/design_floor_sync.py` opens a pull request in each app that vendors a preset when a new version is released (`good-saas`).
 
 ## check.mjs 1.2.2 — 2026-12-13
 

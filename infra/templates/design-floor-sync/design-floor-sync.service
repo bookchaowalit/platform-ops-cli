@@ -1,0 +1,19 @@
+# Opens one pull request per app when a shared design-floor theme has a new version; merging stays with
+# each app's own checks. Install on the workstation (WSL):
+#   cp infra/templates/design-floor-sync/design-floor-sync.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user enable --now design-floor-sync.timer
+[Unit]
+Description=Shared design-floor theme: pull requests for the apps that are behind
+Documentation=file://%h/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/architecture/design-floor/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/code/bookchaowalit-empire
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=GIT_TERMINAL_PROMPT=0
+ExecStart=/usr/bin/python3 %h/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/architecture/scripts/design_floor_sync.py --root %h/code/bookchaowalit-empire/repositories/github --open-prs
+TimeoutStartSec=30min
+NoNewPrivileges=true
+StandardInput=null

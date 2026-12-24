@@ -29,7 +29,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 FLOOR = REPO / "design-floor"
 RELEASES = FLOOR / "releases.json"
-REFERENCE_FILES = ["tokens.css", "tailwind/v4.css", "aliases/shadcn.css", "presets/book-brand.css"]
+REFERENCE_FILES = ["tokens.css", "tailwind/v4.css", "aliases/shadcn.css", "presets/book-brand.css", "presets/saas.css"]
 HEADER = re.compile(r"^/\* design-floor (?P<name>[a-z0-9-]+) (?P<version>\d+\.\d+\.\d+) sha256:(?P<hash>\S+) \*/$")
 FLOOR_JOB = re.compile(r"platform-ci-workflows/\.github/workflows/design-floor\.yml@\S+(?:\s*#\s*(v\d+\.\d+\.\d+))?")
 SKIP_DIRS = {"node_modules", ".git", ".next", "out", "dist", ".worktrees", ".venv"}
@@ -46,9 +46,12 @@ def body_hash(body: str) -> str:
 
 def parse(path: Path) -> dict | None:
     try:
-        text = path.read_text(encoding="utf-8")
+        return parse_text(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError):
         return None
+
+
+def parse_text(text: str) -> dict | None:
     first, body = split(text)
     m = HEADER.match(first.strip())
     if not m:

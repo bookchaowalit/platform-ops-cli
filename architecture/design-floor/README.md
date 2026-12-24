@@ -19,6 +19,7 @@ Reference files for [ADR-0007](https://github.com/bookchaowalit/architecture-doc
 | `tailwind/v3.config.snippet.js` | The same mapping for Tailwind v3 |
 | `aliases/shadcn.css` | shadcn/ui variables mapped to the base names |
 | `presets/book-brand.css` | Brand values for bookchaowalit.com and BooknBook Consulting only |
+| `presets/saas.css` | Shared theme for the SaaS apps we sell (neutrals, status colours, radius, control size); each app keeps its accent and brand colours |
 | `FLOOR.md` | The rules, their WCAG references and check methods |
 | `check.mjs` | Runs the automated and keyboard-script rules against an app |
 | `releases.json`, `CHANGELOG.md` | Released versions and their hashes |
@@ -110,6 +111,20 @@ python3 scripts/design_floor_drift.py --scan ~/bookchaowalit-empire/repositories
 ```
 
 Each vendored file is reported as `current`, `behind (latest x.y.z)`, `edited` (content no longer matches its header) or `unknown` (a version or hash not in `releases.json`). The command exits 1 if any copy is edited or unknown.
+
+## Change a shared theme in every app that uses it
+
+1. Edit `presets/saas.css`, bump its version, run `--stamp`, add a `CHANGELOG.md` entry and merge.
+2. See which apps would change, then open one pull request per app:
+
+   ```bash
+   python3 scripts/design_floor_sync.py --root ~/code/bookchaowalit-empire/repositories/github
+   python3 scripts/design_floor_sync.py --root ~/code/bookchaowalit-empire/repositories/github --open-prs
+   ```
+
+An app joins by vendoring the preset; there is no list to maintain. The sync reads each clone's `origin/HEAD` (never its working tree), skips copies that were edited in place, and opens at most one pull request per app and version, so closing one is a "no" to that version. The app's own CI and UI review decide the merge. The timer in `infra/templates/design-floor-sync/` runs it every day.
+
+To join: copy `presets/saas.css` to `app/design-floor/presets/`, import it with `layer(base)` right after `tokens.css`, and delete from `app-theme.css` every value the app should take from the theme. What stays in `app-theme.css` wins.
 
 ## See who adopted the floor
 

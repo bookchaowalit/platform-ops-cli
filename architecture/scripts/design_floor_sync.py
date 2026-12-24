@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Bring apps that vendor a shared design-floor theme up to its latest version, one pull request each.
+
+  design_floor_sync.py --root ROOT               report what would change (default)
+  design_floor_sync.py --root ROOT --open-prs    push a branch and open the pull request
+
+An app takes part by vendoring the file (see design-floor/README.md). Every clone under ROOT is read
+at origin/HEAD, and the change is made in a temporary worktree, so nobody's working tree is touched.
+A copy that was edited in place is reported, never overwritten. A version whose pull request already
+exists, open or closed, is left alone. Exits 1 when an app needs a person or a step failed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import subprocess
+import sys
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import design_floor_drift as drift
+
+DEFAULT_THEMES = ["preset-saas"]
+
+
+def run(*args: str, cwd: Path | None = None) -> str:
+    done = subprocess.run(args, cwd=cwd, capture_output=True, text=True, timeout=180)
+    if done.returncode:
+        raise RuntimeError(f"{' '.join(args[:3])}: {(done.stderr or done.stdout).strip()[:300]}")
+    return done.stdout
+
+
+def clones(root: Path) -> list[Path]:
+    """Main checkouts under root; a linked worktree has a .git file and is not one."""
+    found = []
+    for dirpath, dirnames, _ in os.walk(root):
+        if ".git" in dirnames:
+            found.append(Path(dirpath))
+            dirnames[:] = []
+        else:
+            dirnames[:] = [d for d in dirnames if d not in drift.SKIP_DIRS]
+    return sorted(found)
+
+
+def fetch(repo: Path) -> str | None:
+    """Bring origin up to date: None when done, else what went wrong."""
+    try:
+        run("git", "fetch", "-q", "origin", cwd=repo)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as error:
+        return str(error)
+    return None
+
+
+def reference(name: str) -> tuple[Path, dict]:
+    for rel in drift.REFERENCE_FILES:
+        info = drift.parse(drift.FLOOR / rel)
+        if info and info["name"] == name:
+            return drift.FLOOR / rel, info
+    raise SystemExit(f"no design-floor file is named {name}")
+
+
+def vendored(repo: Path, name: str) -> list[str]:
+    done = subprocess.run(
+        ["git", "grep", "-lE", f"^/\\* design-floor {name} [0-9]", "origin/HEAD", "--", "*.css"],
+        cwd=repo, capture_output=True, text=True, timeout=60,
+    )
+    if done.returncode > 1:
+        raise RuntimeError(done.stderr.strip()[:300])
+    paths = [line.split(":", 1)[1] for line in done.stdout.splitlines()]
+    # The floor's own source holds the reference, not a copy of it.
+    return [p for p in paths if "design-floor/fixtures/" not in p and p != f"architecture/{drift.FLOOR.name}/presets/{Path(p).name}"]
+
+
+def pull_requests(repo: Path, branch: str) -> list[str]:
+    return run("gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--jq", ".[].url", cwd=repo).split()
+
+
+def update(repo: Path, name: str, paths: list[str], old: str) -> str:
+    source, latest = reference(name)
+    branch = f"design-floor/{name}-{latest['version']}"
+    if existing := pull_requests(repo, branch):
+        return f"already has {existing[0]}"
+    base = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo).strip().split("/", 1)[1]
+    title = f"design: shared theme {name} {old} -> {latest['version']}"
+    if not run("git", "ls-remote", "--heads", "origin", branch, cwd=repo).strip():
+        with tempfile.TemporaryDirectory(prefix="design-floor-sync-") as temp:
+            tree = Path(temp) / "tree"
+            run("git", "worktree", "add", "--detach", str(tree), "origin/HEAD", cwd=repo)
+            try:
+                for path in paths:
+                    (tree / path).write_bytes(source.read_bytes())
+                run("git", "add", "--", *paths, cwd=tree)
+                run("git", "commit", "-m", title, cwd=tree)
+                run("git", "push", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
+            finally:
+                run("git", "worktree", "remove", "--force", str(tree), cwd=repo)
+    body = (
+        f"Updates the vendored shared theme `{name}` from {old} to {latest['version']}, unchanged from its reference "
+        "(`platform-ops-cli`, `architecture/design-floor`; see its CHANGELOG.md).\n\n"
+        "The look of shared parts changes on purpose: neutrals, status colours, radius or control size. "
+        "Values in `app-theme.css` still win. Close this pull request to skip this version."
+    )
+    return "opened " + run("gh", "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body, cwd=repo).strip()
+
+
+def sync(root: Path, names: list[str], open_prs: bool) -> int:
+    if drift.check():
+        return 1
+    releases = drift.load_releases()
+    problems = users = 0
+    repos = [repo for repo in clones(root) if run("git", "remote", cwd=repo).split()]
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        fetched = list(pool.map(fetch, repos))
+    for repo, failure in zip(repos, fetched, strict=True):
+        try:
+            if failure:
+                raise RuntimeError(failure)
+            for name in names:
+                paths = vendored(repo, name)
+                if not paths:
+                    continue
+                users += 1
+                behind, versions = [], set()
+                for path in paths:
+                    info = drift.parse_text(run("git", "show", f"origin/HEAD:{path}", cwd=repo))
+                    status = drift.classify(info, releases) if info else "unknown"
+                    if status in ("edited", "unknown"):
+                        print(f"  FAIL: {repo.name} {path} is {status}; fix it by hand")
+                        problems += 1
+                    elif status != "current":
+                        behind.append(path)
+                        versions.add(info["version"])
+                if not behind:
+                    print(f"  {repo.name}: {name} nothing to update")
+                    continue
+                old = min(versions, key=drift.semver)
+                latest = reference(name)[1]["version"]
+                result = update(repo, name, behind, old) if open_prs else "would open a pull request"
+                print(f"  {repo.name}: {name} {old} -> {latest}: {result}")
+        except (RuntimeError, OSError, subprocess.TimeoutExpired) as error:
+            print(f"  FAIL: {repo.name}: {error}")
+            problems += 1
+    print(f"{users} app(s) use {', '.join(names)}; {problems} problem(s)")
+    return 1 if problems else 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--root", type=Path, required=True)
+    parser.add_argument("--name", action="append", help=f"design-floor file to sync (default {DEFAULT_THEMES[0]})")
+    parser.add_argument("--open-prs", action="store_true")
+    args = parser.parse_args()
+    return sync(args.root, args.name or DEFAULT_THEMES, args.open_prs)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

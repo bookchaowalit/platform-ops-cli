@@ -1,0 +1,12 @@
+[Unit]
+Description=Check the shared design-floor themes every morning
+
+[Timer]
+OnCalendar=*-*-* 06:37:00 Asia/Bangkok
+# WSL sleeps with Windows: run at wake-up when a day was missed.
+Persistent=true
+RandomizedDelaySec=5min
+Unit=design-floor-sync.service
+
+[Install]
+WantedBy=timers.target
