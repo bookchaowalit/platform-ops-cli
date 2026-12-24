@@ -74,23 +74,27 @@ def vendored(repo: Path, commit: str, name: str) -> list[str]:
     return [p for p in paths if "design-floor/fixtures/" not in p and p != f"architecture/{drift.FLOOR.name}/presets/{Path(p).name}"]
 
 
+def slug(repo: Path) -> str:
+    """owner/name of origin, so gh never falls back to another remote."""
+    url = run("git", "remote", "get-url", "origin", cwd=repo).strip().removesuffix(".git")
+    return "/".join(url.replace(":", "/").split("/")[-2:])
+
+
 def pull_requests(repo: Path, branch: str) -> list[str]:
-    return run("gh", "pr", "list", "--head", branch, "--state", "all", "--json", "url", "--jq", ".[].url", cwd=repo).split()
+    return run("gh", "pr", "list", "-R", slug(repo), "--head", branch, "--state", "all", "--json", "url", "--jq", ".[].url", cwd=repo).split()
 
 
 def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_prs: bool) -> str:
     source, latest = reference(name)
     branch = f"design-floor/{name}-{latest['version']}"
-    # Read before the pull requests: the push below fails if anyone moved the branch since.
-    leftover = run("git", "ls-remote", "--heads", "origin", f"refs/heads/{branch}", cwd=repo).split()
     if existing := pull_requests(repo, branch):
         return f"already has {existing[0]}"
     if not open_prs:
         return "would open a pull request"
     base = run("git", "symbolic-ref", "--short", "refs/remotes/origin/HEAD", cwd=repo).strip().split("/", 1)[1]
     title = f"design: shared theme {name} {old} -> {latest['version']}"
-    # The commit that was checked, not a newer origin/HEAD, so an edit made since shows up as a conflict. A branch
-    # without a pull request is a leftover of a failed run and is rebuilt.
+    # The commit that was checked, not a newer origin/HEAD, so an edit made since shows up as a conflict. The
+    # empty lease makes the push fail when the branch exists: it may hold someone's work.
     with tempfile.TemporaryDirectory(prefix="design-floor-sync-") as temp:
         tree = Path(temp) / "tree"
         run("git", "worktree", "add", "--detach", str(tree), commit, cwd=repo)
@@ -99,7 +103,8 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_
                 (tree / path).write_bytes(source.read_bytes())
             run("git", "add", "--", *paths, cwd=tree)
             run("git", "commit", "-m", title, cwd=tree)
-            run("git", "push", f"--force-with-lease=refs/heads/{branch}:{leftover[0] if leftover else ''}", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
+            pushed = run("git", "rev-parse", "HEAD", cwd=tree).strip()
+            run("git", "push", f"--force-with-lease=refs/heads/{branch}:", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
         finally:
             run("git", "worktree", "remove", "--force", str(tree), cwd=repo)
     body = (
@@ -108,7 +113,11 @@ def update(repo: Path, commit: str, name: str, paths: list[str], old: str, open_
         "The look of shared parts changes on purpose: neutrals, status colours, radius or control size. "
         "Values in `app-theme.css` still win. Close this pull request to skip this version."
     )
-    return "opened " + run("gh", "pr", "create", "--head", branch, "--base", base, "--title", title, "--body", body, cwd=repo).strip()
+    try:
+        return "opened " + run("gh", "pr", "create", "-R", slug(repo), "--head", branch, "--base", base, "--title", title, "--body", body, cwd=repo).strip()
+    except RuntimeError:
+        run("git", "push", f"--force-with-lease=refs/heads/{branch}:{pushed}", "origin", f":refs/heads/{branch}", cwd=repo)  # the next run starts over
+        raise
 
 
 def sync(root: Path, names: list[str], open_prs: bool) -> int:

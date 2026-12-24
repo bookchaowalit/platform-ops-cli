@@ -39,6 +39,7 @@ class DesignFloorSyncTests(unittest.TestCase):
         hashes = {v: drift.body_hash(t.split("\n", 1)[1]) for v, t in (("1.0.0", self.old), ("1.1.0", self.new))}
         (floor / "releases.json").write_text(json.dumps({"preset-saas": hashes}))
         self.prs: dict[str, str] = {}
+        self.gh_fails = False
         for patch in (
             mock.patch.object(drift, "FLOOR", floor),
             mock.patch.object(drift, "RELEASES", floor / "releases.json"),
@@ -59,7 +60,10 @@ class DesignFloorSyncTests(unittest.TestCase):
         if args[0] != "gh":
             return REAL_RUN(*args, cwd=cwd)
         branch = args[args.index("--head") + 1]
+        self.assertEqual(args[args.index("-R") + 1], f"origins/{cwd.name}")
         if args[2] == "create":
+            if self.gh_fails:
+                raise RuntimeError("gh is down")
             self.prs[f"{cwd.name}:{branch}"] = "https://example.test/pr/1"
         return self.prs.get(f"{cwd.name}:{branch}", "")
 
@@ -97,33 +101,6 @@ class DesignFloorSyncTests(unittest.TestCase):
         self.assertIn("2 app(s) use preset-saas", out)
         self.assertIn("already has https://example.test/pr/1", self.sync()[1])
 
-    def test_a_branch_left_without_a_pull_request_gets_one(self):
-        """The branch is rebuilt, so a copy added since the failed run is in it too."""
-        self.app("behind", self.old)
-        self.sync()
-        self.prs.clear()
-        origin = self.root / "origins/behind"
-        (origin / "second.css").write_text(self.old)
-        git("add", ".", cwd=origin)
-        git("commit", "-qm", "second", cwd=origin)
-        code, out = self.sync()
-        self.assertEqual((code, len(self.prs)), (0, 1), out)
-        self.assertEqual(git("show", "design-floor/preset-saas-1.1.0:second.css", cwd=origin), self.new)
-
-    def test_a_branch_moved_by_someone_else_is_not_overwritten(self):
-        self.app("behind", self.old)
-        origin, branch = self.root / "origins/behind", "design-floor/preset-saas-1.1.0"
-        lookup = sync.pull_requests
-
-        def someone_pushes_meanwhile(repo, name):
-            git("branch", branch, "main", cwd=origin)
-            return lookup(repo, name)
-
-        with mock.patch.object(sync, "pull_requests", someone_pushes_meanwhile):
-            code, out = self.sync()
-        self.assertEqual((code, self.prs), (1, {}), out)
-        self.assertEqual(git("rev-parse", branch, cwd=origin), git("rev-parse", "main", cwd=origin))
-
     def test_follows_a_renamed_default_branch_and_thai_paths(self):
         self.app("behind", None)
         origin = self.root / "origins/behind"
@@ -134,6 +111,24 @@ class DesignFloorSyncTests(unittest.TestCase):
         git("commit", "-qm", "x", cwd=origin)
         code, out = self.sync()
         self.assertEqual((code, len(self.prs)), (0, 1), out)
+
+    def test_a_failed_pull_request_leaves_no_branch_and_the_next_run_opens_it(self):
+        self.app("behind", self.old)
+        origin = self.root / "origins/behind"
+        self.gh_fails = True
+        code, out = self.sync()
+        self.assertEqual((code, git("branch", "--list", "design-floor/*", cwd=origin)), (1, ""), out)
+        self.gh_fails = False
+        code, out = self.sync()
+        self.assertEqual((code, len(self.prs)), (0, 1), out)
+
+    def test_a_branch_someone_made_is_not_overwritten(self):
+        self.app("behind", self.old)
+        origin, branch = self.root / "origins/behind", "design-floor/preset-saas-1.1.0"
+        git("branch", branch, "main", cwd=origin)
+        code, out = self.sync()
+        self.assertEqual((code, self.prs), (1, {}), out)
+        self.assertEqual(git("rev-parse", branch, cwd=origin), git("rev-parse", "main", cwd=origin))
 
     def test_a_missing_root_is_a_failure(self):
         with contextlib.redirect_stdout(io.StringIO()):
