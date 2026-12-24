@@ -139,5 +139,6 @@ targets:
     setup: uv sync --frozen
     env:
       PYTHONUTF8: "1"
+      PYTHON_DOTENV_DISABLED: "1"  # the checkout's .env must not arm the switches either
     timeout_sec: 300
     required: true

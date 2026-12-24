@@ -103,7 +103,11 @@ def package_python(cwd: Path) -> str | None:
 def has_pytest(python: str | None) -> bool:
     if python is None:
         return False
-    return subprocess.run([python, "-c", "import pytest"], capture_output=True, check=False).returncode == 0
+    try:
+        probe = subprocess.run([python, "-c", "import pytest"], capture_output=True, check=False, timeout=30)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
 
 
 def run_command(

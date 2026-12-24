@@ -45,11 +45,16 @@ class FlagshipTestGateTests(unittest.TestCase):
     def job_target(self) -> dict:
         return next(t for t in self.mod.load_targets(TARGETS)["targets"] if t["id"] == "book-job-scraping")
 
-    def run_job_target(self, env: dict[str, str]):
+    def run_job_target(self, env: dict[str, str], broken_python: bool = False):
         with tempfile.TemporaryDirectory() as tmp:
             target = self.job_target()
-            (Path(tmp) / target["path"] / "tests").mkdir(parents=True)
-            with patch.object(self.mod, "REPO_ROOT", Path(tmp)), patch.dict(os.environ, env), \
+            clone = Path(tmp) / target["path"]
+            (clone / "tests").mkdir(parents=True)
+            if broken_python:
+                (clone / ".venv" / "bin").mkdir(parents=True)
+                (clone / ".venv" / "bin" / "python").write_text("not executable")
+            clean = {k: v for k, v in os.environ.items() if k not in target["refuse_env"]}
+            with patch.object(self.mod, "REPO_ROOT", Path(tmp)), patch.dict(os.environ, clean | env, clear=True), \
                     patch.object(self.mod, "run_command") as run:
                 result = self.mod.execute_target(target, ".")
             run.assert_not_called()
@@ -61,9 +66,13 @@ class FlagshipTestGateTests(unittest.TestCase):
             self.assertEqual((result.status, result.reason), ("fail", f"must be unset: {name}"))
 
     def test_missing_test_environment_names_the_setup_command(self) -> None:
-        result = self.run_job_target({})
-        self.assertEqual(result.status, "fail")
-        self.assertIn("uv sync --frozen", result.reason)
+        for broken in (False, True):
+            result = self.run_job_target({}, broken_python=broken)
+            self.assertEqual(result.status, "fail")
+            self.assertIn("uv sync --frozen", result.reason)
+
+    def test_job_scraper_env_file_is_not_loaded(self) -> None:
+        self.assertEqual(self.job_target()["env"]["PYTHON_DOTENV_DISABLED"], "1")
 
     def test_list_mode_exits_zero(self) -> None:
         code = self.mod.main(["--list"])
