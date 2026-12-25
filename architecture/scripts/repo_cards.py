@@ -1444,6 +1444,8 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
     if facts.commands:
         out += ["", "| command | what it runs |", "|---|---|"] + [f"| `{code(c, 90)}` | {cell(d, 120)} |" for c, d in facts.commands[:24]]
         if len(facts.commands) > 24:
+            out += ["", f"{len(facts.commands) - 24} more commands are in the repository's own files."]
+        if len(facts.commands) > 24:
             out.append(f"\n{len(facts.commands) - 24} more commands are in the repository.")
     if facts.deploys:
         out += ["", "Build and deploy files: " + ", ".join(dict.fromkeys(facts.deploys)) + "."]
@@ -1479,9 +1481,12 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
                    + ", ".join(f"`{t}`" for t in listed[:60]) + (" …" if len(listed) > 60 else "") + ".")
     else:
         out.append("No table definition found in this repository.")
-    rules = cell_rules(facts.cell_spec) or table_rules(facts.tables)
+    rules, checks = cell_rules(facts.cell_spec), table_rules(facts.tables)
+    if rules and checks:  # the database may check more than cell.yaml says
+        rules += ["", "Checked by the database as well:", "", *checks]
+    rules = rules or checks
     out += ["", "## Business rules the code enforces", ""]
-    out += rules[:60] or ["None found in declarations; read the services and tests."]
+    out += rules or ["None found in declarations; read the services and tests."]
     if len(rules) > 60:
         out.append(f"\n{len(rules) - 60} more rules are in " + (f"the [data dictionary](../data/{name}.md)." if facts.tables else "the repository's `cell.yaml`."))
     out += ["", "## Integrations", ""]

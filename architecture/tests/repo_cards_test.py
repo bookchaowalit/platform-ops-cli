@@ -667,6 +667,12 @@ app.include_router(second, prefix="/v2")
         spec = {"resources": {"goal": {"fields": {"title": {"type": "text", "required": True, "max_length": 500}, "day": {"type": "date", "required": True}, "note": {"type": "text"}}}}}
         self.assertEqual(rc.cell_rules(spec), ["- `goal.title` (required): at most 500 characters", "- `goal.day` (required)"])
 
+    def test_no_rule_is_left_out(self) -> None:
+        table = rc.Table("t", "1.sql", columns=[("id", "int", "")], constraints=[f"CHECK (n{i} > 0)" for i in range(90)])
+        spec = {"resources": {"t": {"fields": {"title": {"type": "text", "required": True}}}}}
+        page = rc.render_card(rc.Facts("o/x", tables={"t": table}, cell_spec=spec), rc.Hub(Path("."), [], {}, {}), [])
+        self.assertEqual((page.count("CHECK (n"), page.count("`t.title` (required)")), (90, 1))
+
     def test_every_path_under_a_prefix(self) -> None:
         self.assertEqual([r[:2] for r in rc.script_routes("if (url.pathname.startsWith('/heartbeat/')) return handleHeartbeat(request);\nif (url.pathname.startsWith('/x/')) skip();\n", "a.ts")],
                          [("ANY", "/heartbeat/…")])
