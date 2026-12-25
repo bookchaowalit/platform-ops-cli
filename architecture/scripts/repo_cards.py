@@ -62,14 +62,15 @@ HOST_NOISE = re.compile(
 SECRETISH = re.compile(r"(eyJ[A-Za-z0-9_-]{8,}\.|-----BEGIN|gh[pousr]_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9]{16,}|://[^/\s:@]+:[^@\s]+@)")
 
 
-ASSIGNED = re.compile(r"\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|DSN|CREDENTIALS?)[A-Z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
+ASSIGNED = re.compile(r"\b((?:[A-Z][A-Z0-9_]*)?(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|DSN|CREDENTIALS?)[A-Z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
+FLAGGED = re.compile(r"((?<![\w-])--?(?:[a-z0-9]+-)*(?:password|passwd|token|secret|api-?key)[= ])(\"[^\"]*\"|'[^']*'|(?!-)[^\s;&|]+)", re.I)
 HOME_PATH = re.compile(r"/(?:home|Users)/[\w.-]+")
 SQL_STRING = re.compile(r"'(?:[^']|'')*'")
 
 
 def plain(text: str) -> str:
     """Text copied from code, without assigned secrets and machine paths."""
-    return HOME_PATH.sub("~", ASSIGNED.sub(r"\1=…", text))
+    return HOME_PATH.sub("~", FLAGGED.sub(r"\1…", ASSIGNED.sub(r"\1=…", text)))
 
 
 def defaults(rule: str) -> str:
@@ -105,7 +106,7 @@ def note(text: str, limit: int = 1200) -> str:
     if len(text) <= limit:
         return cell(text, limit)
     ends = [m.end() for m in re.finditer(r"[.;)](?= )", text[:limit])]
-    return cell(text[: ends[-1] if ends else limit], limit) + " (Longer: the rest is in the hub's `registries/online-systems.yaml`.)"
+    return cell(text[: ends[-1] if ends else limit], limit) + " (Longer: the rest is in the hub's `repository-catalog/registries/online-systems.yaml`.)"
 
 
 def code(text: Any, limit: int = 160) -> str:
@@ -307,6 +308,11 @@ def other_table(one: Table, two: Table) -> bool:
         set(one.primary) != set(two.primary) or len(names[0] & names[1]) * 2 < min(map(len, names)))
 
 
+def other_schema(known: Table, table: Table) -> bool:
+    """``audit.a`` after a plain ``a`` with other columns; ``public`` is where a plain name usually goes."""
+    return table.schema not in {"", "public", known.schema} and {c[0] for c in known.columns} != {c[0] for c in table.columns}
+
+
 def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
     """Apply CREATE, ALTER and DROP TABLE in the order they appear."""
     text = re.sub(r"'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*", lambda m: m.group(0) if m.group(0)[0] == "'" else " ", text, flags=re.S)
@@ -370,9 +376,12 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                     continue
                 add_part(table, part)
             if known and known.columns:
-                if not table.columns or not other_table(known, table):
+                if table.columns and other_schema(known, table):
+                    table.name = name = f"{schema}.{name}"
+                elif table.columns and other_table(known, table):
+                    table.name = name = f"{service_of(source)}.{name}"
+                else:
                     continue  # IF NOT EXISTS repeated by a later migration
-                table.name = name = f"{service_of(source)}.{name}"
             if table.columns or table.partial:
                 tables[name] = table
         elif name in tables:
@@ -586,8 +595,10 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
 
     tree = Helpers(tree).visit(copy.deepcopy(tree))
 
-    def own(table: str) -> str:
-        """The key of a table this service names, when another service has one of the same name."""
+    def own(table: str, schema: str = "") -> str:
+        """The key of a table this service or schema names, when another one has the same name."""
+        if f"{schema}.{table}" in tables:
+            return f"{schema}.{table}"
         return f"{service_of(source)}.{table}" if f"{service_of(source)}.{table}" in tables else table
 
     def words(node: ast.AST | None) -> list[str]:
@@ -633,10 +644,13 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
             if sql := next((v for n in ast.walk(args[0]) if (v := constants.get(n.id) if isinstance(n, ast.Name) else literal(n))), None):
                 read_sql(sql, source, tables)
             continue
-        name = own((words(args[0]) or [""])[0]) if verb not in {"create_table", "create_foreign_key", "create_index", "create_unique_constraint"} else (words(args[0]) or [""])[0]
         options = {k.arg: k.value for k in node.keywords if k.arg}
+        schema = (words(options.get("schema") or options.get("source_schema")) or [""])[0]
+        name = (words(args[0]) or [""])[0]
+        if verb not in {"create_table", "create_foreign_key", "create_index", "create_unique_constraint"}:
+            name = own(name, schema)
         if verb == "create_table" and name:
-            table = Table(name, source)
+            table = Table(name, source, schema=schema)
             for arg in args[1:]:
                 if not (isinstance(arg, ast.Call) and isinstance(arg.func, ast.Attribute)):
                     continue
@@ -648,24 +662,26 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                         inside = arg.args[0] if arg.func.attr == "ForeignKeyConstraint" else None
                         table.named[title[0]] = ", ".join(words(inside) if inside is not None else [w for a in arg.args for w in words(a)])
                     if arg.func.attr == "ForeignKeyConstraint" and len(arg.args) > 1 and words(arg.args[1]):
-                        table.refs.append((", ".join(words(arg.args[0])), words(arg.args[1])[0].split(".")[-2]))
+                        table.refs.append((", ".join(words(arg.args[0])), words(arg.args[1])[0].rpartition(".")[0]))
                     elif arg.func.attr == "PrimaryKeyConstraint":
                         table.primary = [w for a in arg.args for w in words(a)]
                     elif arg.func.attr == "UniqueConstraint":
                         table.unique.append(frozenset(w for a in arg.args for w in words(a)))
-            if table.columns and name in tables and other_table(tables[name], table):
+            if table.columns and name in tables and other_schema(tables[name], table):
+                table.name = name = f"{schema}.{name}"
+            elif table.columns and name in tables and other_table(tables[name], table):
                 table.name = name = f"{service_of(source)}.{name}"
             if table.columns and name not in tables:
                 tables[name] = table
         elif verb == "create_foreign_key" and len(args) > 3:
-            child, parent = [own(w) for w in words(args[1])], [own(w) for w in words(args[2])]
+            child, parent = [own(w, schema) for w in words(args[1])], [own(w, (words(options.get("referent_schema")) or [""])[0]) for w in words(args[2])]
             if child and parent and child[0] in tables:
                 tables[child[0]].refs.append((", ".join(words(args[3])), parent[0]))
                 tables[child[0]].named[name] = ", ".join(words(args[3]))
         elif verb in {"create_index", "create_unique_constraint"} and len(args) > 2:
             unique = verb == "create_unique_constraint" or ast.unparse(options.get("unique", ast.Constant(False))) == "True"
             whole = not any(k.endswith("_where") for k in options)  # a partial index allows repeats outside it
-            if unique and whole and (owner := [own(w) for w in words(args[1])]) and owner[0] in tables and words(args[2]):
+            if unique and whole and (owner := [own(w, schema) for w in words(args[1])]) and owner[0] in tables and words(args[2]):
                 tables[owner[0]].unique.append(frozenset(words(args[2])))
                 tables[owner[0]].named[name] = ", ".join(words(args[2]))
         elif verb == "drop_index":
@@ -841,6 +857,10 @@ def compared_paths(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
     def visit(node: ast.AST, verb: str) -> None:
         if isinstance(node, ast.FunctionDef) and node.name.startswith("do_"):
             verb = node.name[3:]
+        if isinstance(node, ast.If) and not isinstance(node.body[0], ast.If) and re.search(r"\b404\b|NOT_FOUND|not_found", ast.unparse(node.body[0])):
+            for child in node.body + node.orelse:
+                visit(child, verb)
+            return
         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
             for part in node.values:
                 if isinstance(part, ast.Compare) and re.search(r"(method|command)$", ast.unparse(part.left)):
@@ -1314,7 +1334,7 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
     out += ["", "## Business rules the code enforces", ""]
     out += rules[:60] or ["None found in declarations; read the services and tests."]
     if len(rules) > 60:
-        out.append(f"\n{len(rules) - 60} more rules are in the [data dictionary](../data/{name}.md).")
+        out.append(f"\n{len(rules) - 60} more rules are in " + (f"the [data dictionary](../data/{name}.md)." if facts.tables else "the repository's `cell.yaml`."))
     out += ["", "## Integrations", ""]
     calls = [e for e in edges if e[0] == facts.full_name]
     called = [e for e in edges if e[1] == facts.full_name]

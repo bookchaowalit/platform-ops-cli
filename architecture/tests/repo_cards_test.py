@@ -381,6 +381,34 @@ def upgrade():
         self.assertTrue(rc.same("branch `main`, read at `aaaaaaaaaa`", "branch `main`, read at `bbbbbbbbbb`"))
         self.assertFalse(rc.same("check out at `aaaaaaaaaa`", "check out at `bbbbbbbbbb`"))
 
+    def test_assigned_secrets_are_dropped(self) -> None:
+        for text in ("PASSWORD=hunter-two npm start", "DB_PASSWORD='hunter-two' run", "tool --token hunter-two", "tool --api-key=hunter-two"):
+            self.assertNotIn("hunter-two", rc.code(text), text)
+        self.assertEqual(rc.code("behind a device-token API"), "behind a device-token API")
+        self.assertEqual(rc.code("npm run build --secret-scan --verbose"), "npm run build --secret-scan --verbose")
+
+    def test_same_table_name_in_a_second_schema(self) -> None:
+        tables: dict = {}
+        rc.read_sql("CREATE TABLE a (id int); CREATE TABLE audit.a (id int, who text); ALTER TABLE audit.a ADD COLUMN x int;", "1.sql", tables)
+        self.assertEqual({k: len(t.columns) for k, t in tables.items()}, {"a": 1, "audit.a": 3})
+        tables = {}
+        rc.alembic(rc.ast.parse("""
+def upgrade():
+    op.create_table("a", sa.Column("id", sa.Integer()))
+    op.create_table("a", sa.Column("id", sa.Integer()), sa.Column("who", sa.Text()), schema="audit")
+    op.add_column("a", sa.Column("x", sa.Text()), schema="audit")
+"""), "1.py", tables)
+        self.assertEqual({k: len(t.columns) for k, t in tables.items()}, {"a": 1, "audit.a": 3})
+
+    def test_a_path_that_is_refused_is_no_route(self) -> None:
+        source = """def do_GET(self):
+    if not path.startswith("/api/") or path == "/api/":
+        return self.send(404)
+    if path == "/healthz":
+        return self.send(200)
+"""
+        self.assertEqual([r[:2] for r in rc.python_routes(rc.ast.parse(source), "server.py")], [("GET", "/healthz")])
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
