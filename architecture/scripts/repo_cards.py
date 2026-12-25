@@ -1145,6 +1145,8 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
                 "under `/v1/<plural>`; permissions are `<cell>.<resource>:read|write|delete`.", "",
                 "| resource | plural | table | filters |", "|---|---|---|---|"]
         out += [f"| {n} | `{p}` | `{t}` | {', '.join(raw.get('filters') or []) or '—'} |" for n, p, t, raw in resources]
+        ready = facts.cell_spec.get("database_readiness") is True
+        out.append(f"\n`GET /readyz` (tests the database): {'on' if ready else 'off'} in `cell.yaml` (`database_readiness`).")
         live = next((row["id"] for row in rows if row.get("status") == "online"), None)
         if live:
             out.append(f"\nThrough the gateway: `https://gateway.bookchaowalit.com/v1/{live}/v1/{resources[0][1]}`.")
