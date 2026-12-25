@@ -119,6 +119,7 @@ class Table:
     constraints: list[str] = field(default_factory=list)
     refs: list[tuple[str, str]] = field(default_factory=list)  # column(s), target table
     primary: list[str] = field(default_factory=list)
+    named: dict[str, str] = field(default_factory=dict)  # Alembic constraint name -> its columns
     unique: list[frozenset[str]] = field(default_factory=list)  # unique indexes
     schema: str = ""  # only when the migration names one
     partial: bool = False  # code computes some of the columns
@@ -225,7 +226,7 @@ def balanced(text: str, start: int) -> int:
 
 NAME = r'(?:[\w{}"`]+\.)?["`]?[\w{}]+["`]?'
 CREATE = re.compile(rf"CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({NAME})\s*\(", re.I)
-ALTER = re.compile(rf"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?({NAME})\s+([^;]+);", re.I)
+ALTER = re.compile(rf"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?({NAME})\s+((?:'(?:[^']|'')*'|[^;'])+)(?:;|\Z)", re.I)
 DROP = re.compile(rf"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?({NAME})", re.I)
 UNIQUE_INDEX = re.compile(rf"CREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:{NAME}\s+)?ON\s+(?:ONLY\s+)?({NAME})\s*(?:USING\s+\w+\s*)?\(([\w\s,\"]+)\)\s*;", re.I)
 # A migration that looks up and drops every one-column CHECK of a column (the cells' own pattern).
@@ -322,7 +323,12 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                     table.partial = True
                     continue
                 if (like := re.match(rf"LIKE\s+({NAME})", part, re.I)) and clean(like.group(1)) in tables:
-                    table.columns += tables[clean(like.group(1))].columns
+                    keys = re.search(r"INCLUDING\s+(?:ALL|INDEXES)", part, re.I)  # without it PostgreSQL copies NOT NULL but no key; never a foreign key
+                    for column, kind, rules in tables[clean(like.group(1))].columns:
+                        rules = re.sub(rf"\bREFERENCES\s+{NAME}\s*(?:\([^)]*\))?", "", rules, flags=re.I)
+                        if not keys:
+                            rules = re.sub(r"\bUNIQUE\b", "", re.sub(r"\bPRIMARY\s+KEY\b", "NOT NULL", rules, flags=re.I), flags=re.I)
+                        table.columns.append((column, kind, re.sub(r"\s+", " ", rules).strip()))
                     continue
                 add_part(table, part)
             if table.columns or table.partial:
@@ -385,23 +391,35 @@ def alter_column(table: Table, name: str, change: str) -> None:
 
 
 def rename(tables: dict[str, Table], table: Table, new: str) -> None:
-    old = table.name
+    old = next((key for key, known in tables.items() if known is table), table.name)
+    if new in tables and table.schema and tables[new].schema != table.schema:
+        new = f"{table.schema}.{new}"  # another schema already has a table of that name
     tables[new] = tables.pop(old, table)
     table.name = new
     for other in tables.values():
         other.refs = [(columns, new if target == old else target) for columns, target in other.refs]
 
 
+def drop_column(table: Table, gone: str) -> None:
+    """PostgreSQL drops every key and rule that names the column with it."""
+    table.columns = [c for c in table.columns if c[0] != gone]
+    table.refs = [r for r in table.refs if gone not in r[0].split(", ")]
+    table.unique = [key for key in table.unique if gone not in key]
+    table.constraints = [c for c in table.constraints if not re.search(rf"\b{re.escape(gone)}\b", SQL_STRING.sub("", re.sub(r"\bREFERENCES\b.*", "", c, flags=re.I)))]
+    if gone in table.primary:
+        table.primary = []
+
+
 def alter(tables: dict[str, Table], table: Table, body: str) -> None:
     for action in split_top(body):
         if m := re.match(r"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?(.+)$", action, re.I):
-            add_column(table, m.group(1))
+            added = re.match(r'["`]?(\w+)["`]?\s', m.group(1))  # "IF NOT EXISTS {name}" is filled in at run time; one that is there stays as it is
+            if added and added.group(1).upper() != "IF" and clean(added.group(1)) not in {c[0] for c in table.columns}:
+                add_column(table, m.group(1))
         elif m := re.match(r'ALTER\s+(?:COLUMN\s+)?("?\w+"?)\s+(.+)$', action, re.I | re.S):
             alter_column(table, clean(m.group(1)), m.group(2))
         elif m := re.match(r'DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?("?\w+"?)', action, re.I):
-            gone = clean(m.group(1))
-            table.columns = [c for c in table.columns if c[0] != gone]
-            table.refs = [r for r in table.refs if r[0] != gone]
+            drop_column(table, clean(m.group(1)))
         elif m := re.match(r'RENAME\s+(?:COLUMN\s+)?("?\w+"?)\s+TO\s+("?\w+"?)', action, re.I):
             old, new = clean(m.group(1)), clean(m.group(2))
             if old == "to":
@@ -490,6 +508,9 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
             owner, verb = ast.unparse(n.func.value), n.func.attr
             if owner == "op":
                 calls[id(n)] = (n, verb, n.args)
+                if verb == "drop_constraint":  # (name, table): put the table first, as every other verb has it
+                    owned = n.args[1] if len(n.args) > 1 else next((k.value for k in n.keywords if k.arg == "table_name"), n.args[0])
+                    calls[id(n)] = (n, verb, [owned, n.args[0]])
             elif id(n) in batches and batches[id(n)][0] == owner:  # with op.batch_alter_table("t") as owner: the table is implied
                 batch = batches[id(n)][1].args[0]
                 named = verb.startswith("create_")
@@ -506,6 +527,9 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                     add_column(table, arg)
                 elif arg.func.attr.endswith("Constraint"):
                     table.constraints.append(re.sub(r"\bsa\.", "", ast.unparse(arg)))
+                    if title := next((words(k.value) for k in arg.keywords if k.arg == "name"), []):
+                        inside = arg.args[0] if arg.func.attr == "ForeignKeyConstraint" else None
+                        table.named[title[0]] = ", ".join(words(inside) if inside is not None else [w for a in arg.args for w in words(a)])
                     if arg.func.attr == "ForeignKeyConstraint" and len(arg.args) > 1 and words(arg.args[1]):
                         table.refs.append((", ".join(words(arg.args[0])), words(arg.args[1])[0].split(".")[-2]))
                     elif arg.func.attr == "PrimaryKeyConstraint":
@@ -518,25 +542,38 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
             child, parent = words(args[1]), words(args[2])
             if child and parent and child[0] in tables:
                 tables[child[0]].refs.append((", ".join(words(args[3])), parent[0]))
+                tables[child[0]].named[name] = ", ".join(words(args[3]))
         elif verb in {"create_index", "create_unique_constraint"} and len(args) > 2:
             unique = verb == "create_unique_constraint" or ast.unparse(options.get("unique", ast.Constant(False))) == "True"
             whole = not any(k.endswith("_where") for k in options)  # a partial index allows repeats outside it
             if unique and whole and (owner := words(args[1])) and owner[0] in tables and words(args[2]):
                 tables[owner[0]].unique.append(frozenset(words(args[2])))
+                tables[owner[0]].named[name] = ", ".join(words(args[2]))
         elif name not in tables:
             continue
         elif verb == "add_column" and len(args) > 1 and isinstance(args[1], ast.Call) and args[1].args and isinstance(args[1].args[0], ast.Constant):
             add_column(tables[name], args[1])
         elif verb == "drop_table":
             del tables[name]
+        elif verb == "drop_constraint" and len(args) > 1 and words(args[1]):
+            table, title = tables[name], words(args[1])[0]
+            kind = (words(options.get("type_")) or words(node.args[2] if len(node.args) > 2 else None) or [""])[0]
+            usual = re.match(rf"{re.escape(name)}_(\w+)_(?:fkey|key)$", title)
+            columns = table.named.pop(title, usual.group(1) if usual else "")
+            table.constraints = [c for c in table.constraints if f"name='{title}'" not in c]
+            if kind == "primary" or title == f"{name}_pkey":
+                table.primary = []
+            if columns and kind != "unique" and not title.endswith("_key"):
+                table.refs = [r for r in table.refs if r[0] != columns]
+            if columns and kind != "foreignkey" and not title.endswith("_fkey"):
+                table.unique = [key for key in table.unique if key != frozenset(columns.split(", "))]
         elif verb == "rename_table" and len(args) > 1:
             if new_name := words(args[1]):
                 rename(tables, tables[name], new_name[0])
         elif verb in {"drop_column", "alter_column"} and len(args) > 1 and words(args[1]):
             table, column = tables[name], words(args[1])[0]
             if verb == "drop_column":
-                table.columns = [c for c in table.columns if c[0] != column]
-                table.refs = [r for r in table.refs if column not in r[0].split(", ")]
+                drop_column(table, column)
                 continue
             for i, (known, kind, rules) in enumerate(table.columns):
                 if known != column:
@@ -727,7 +764,11 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
             if path := groups.get(m.group(1) or "", "") + m.group(3):
                 out.append((verb if verb.lower() in HTTP else "ANY", path, f"{source}:{line(m.start())}"))
     elif not source.endswith((".tsx", ".jsx")):
-        out += [("ANY", m.group(1), f"{source}:{line(m.start())}") for m in JS_PATH.finditer(text)]
+        found = list(JS_PATH.finditer(text))
+        for m, after in zip(found, [n.start() for n in found[1:]] + [len(text)]):  # the method is tested beside the path or first in its block
+            near = text[text.rfind("\n", 0, m.start()) + 1: min(after, m.end() + 200)]
+            verbs = set(re.findall(r"\bmethod\s*[!=]==?\s*[\"'](GET|POST|PUT|PATCH|DELETE)[\"']", near))
+            out.append((verbs.pop() if len(verbs) == 1 else "ANY", m.group(1), f"{source}:{line(m.start())}"))
     return out
 
 
@@ -893,7 +934,8 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                 except SyntaxError:
                     continue
                 facts.routes += python_routes(tree, path)
-                mounted |= mounts(tree)
+                for module, places in mounts(tree).items():
+                    mounted[module] = list(dict.fromkeys(mounted.get(module, []) + places))
                 if "op." in text:
                     revisions.append((tree, path))
                 found = [(node.lineno, value) for node in ast.walk(tree)
@@ -1406,9 +1448,10 @@ def apply(pages: dict[str, str], out: Path, check: bool, keep: frozenset[str] = 
         for rel in gone:
             (out / rel).unlink()
         for page in sorted((out / "repos").glob("*.md")) if gone else []:  # a card kept for a missing clone may still link to one
-            if str(page.relative_to(out)) not in pages and MARKER in (text := page.read_text()):
+            if str(page.relative_to(out)) not in pages and not page.is_symlink() and MARKER in (text := page.read_text()):
                 for rel in gone:
-                    text = re.sub(rf"\[([^\]]*)\]\((?:\.\./)?(?:repos/|data/)?{re.escape(Path(rel).name)}\)", r"\1", text)
+                    link = os.path.relpath(out / rel, page.parent)
+                    text = re.sub(rf"\[([^\]]*)\]\({re.escape(link)}\)", r"\1", text)
                 page.write_text(text)
     return changed, gone
 

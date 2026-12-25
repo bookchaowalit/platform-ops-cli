@@ -248,6 +248,43 @@ def admin():
         self.assertEqual([c[0] for c in tables["audit.events"].columns], ["id", "seen"])
         self.assertEqual((tables["orders"].primary, tables["orders"].columns[0][2]), ([], ""))
 
+    def test_method_beside_a_compared_path(self) -> None:
+        source = """if (pathname === '/healthz' && request.method === 'GET') return ok();
+  if (pathname === '/stripe') {
+    if (request.method !== 'POST') return reject(405);
+  }
+  if (pathname === '/any') return x();
+"""
+        self.assertEqual([r[:2] for r in rc.script_routes(source, "src/worker.ts")], [("GET", "/healthz"), ("POST", "/stripe"), ("ANY", "/any")])
+
+    def test_dropped_keys_columns_and_copied_tables(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE sales.orders (id int PRIMARY KEY, code text UNIQUE); CREATE TABLE audit.events (id int);
+            ALTER TABLE audit.events RENAME TO orders;
+            CREATE TABLE twin (LIKE orders INCLUDING DEFAULTS);
+            CREATE TABLE pair (a int, b int, PRIMARY KEY (a, b), CHECK (b > 0)); ALTER TABLE pair ADD COLUMN c text DEFAULT 'x;y', DROP COLUMN b""", "1.sql", tables)
+        self.assertEqual(([c[0] for c in tables["orders"].columns], [c[0] for c in tables["audit.orders"].columns]), (["id", "code"], ["id"]))
+        self.assertEqual([c[2] for c in tables["twin"].columns], ["NOT NULL", ""])
+        self.assertEqual(([c[0] for c in tables["pair"].columns], tables["pair"].primary, tables["pair"].constraints), (["a", "c"], [], []))
+
+    def test_alembic_drops_constraints(self) -> None:
+        tables: dict = {}
+        rc.alembic(rc.ast.parse("""
+def upgrade():
+    op.create_table("a", sa.Column("id", sa.Integer(), primary_key=True))
+    op.create_table("b", sa.Column("a_id", sa.Integer()), sa.Column("k", sa.Integer()), sa.UniqueConstraint("k", name="uq_k"))
+    op.create_foreign_key("fk_ab", "b", "a", ["a_id"], ["id"])
+    op.drop_constraint("fk_ab", "b", type_="foreignkey")
+    with op.batch_alter_table("b") as batch:
+        batch.drop_constraint("uq_k", type_="unique")
+"""), "1.py", tables)
+        self.assertEqual((tables["b"].refs, tables["b"].unique, tables["b"].constraints), ([], [], []))
+
+    def test_adding_a_known_column_changes_nothing(self) -> None:
+        tables: dict = {}
+        rc.read_sql("CREATE TABLE j (m text NOT NULL); ALTER TABLE j ADD COLUMN IF NOT EXISTS m text; ALTER TABLE j ADD COLUMN IF NOT EXISTS {…} text", "a", tables)
+        self.assertEqual(tables["j"].columns, [("m", "text", "NOT NULL")])
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
