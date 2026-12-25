@@ -119,6 +119,7 @@ def tables(text: str) -> list[tuple[str, list[str], list[list[str]]]]:
 
 COMMENT = re.compile(r"\s*(?:#|//|/\*|\*|<!--)")
 TEST_CALL = re.compile(r"\b(?:it|test|describe|context|specify)(?:\.\w+)*")
+EACH_ROWS = re.compile(r"\s*(?:<[^()`;]*>\s*)?(?=[(`])")  # after .each: perhaps a TypeScript type, then the rows
 
 
 def definition(symbol: str) -> re.Pattern[str]:
@@ -194,8 +195,10 @@ def test_call(body: str, quoted: list[tuple[int, int]], title: str) -> int | Non
             continue
         at = call.end()
         if call.group().endswith(".each"):
-            at += len(body[at:]) - len(body[at:].lstrip())
-            depth = 0
+            rows = EACH_ROWS.match(body, at)
+            if rows is None:
+                continue
+            at, depth = rows.end(), 0
             while at < len(body):  # over the rows: one template, or everything up to the bracket that closes them
                 depth += {"(": 1, ")": -1}.get(body[at], 0)
                 at = ends.get(at, at + 1)

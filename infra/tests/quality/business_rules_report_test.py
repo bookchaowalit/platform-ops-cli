@@ -197,7 +197,8 @@ class BusinessRulesReportTest(unittest.TestCase):
             "it.each(pages)('app/%s is guarded', () => {})\nit.each([\n  [1, f(2)],\n])('adds %i', () => {})\n"
             "describe.skip.each`\na | b\n`('table $a', () => {})\nit.each(rows)('other', () => {})\nrun('not a test')\n"
             "// it.each(x)('old', () => {})\nconst s = \"it.each(x)('quoted', f)\"\nit.each(z)('last', () => { g()('inner') })\n"
-            "it.each([['test.example.com )']])('accepts %s', () => {})\n", encoding="utf-8")
+            "it.each([['test.example.com )']])('accepts %s', () => {})\n"
+            "it.each<[string, Array<number>]>(rows)('typed %s', () => {})\nconst p = it.each;\n('no call').trim()\n", encoding="utf-8")
         self.commit(repo)
         commit = report.default_commit(repo, "HEAD")
         assert commit is not None
@@ -205,8 +206,8 @@ class BusinessRulesReportTest(unittest.TestCase):
         def line(symbol: str) -> int | None:
             return report.reference(repo, commit, "tests/e.test.ts", symbol, test=True, cache={})["line"]
 
-        self.assertEqual([line(s) for s in ("app/%s is guarded", "adds %i", "table $a", "other", "last", "accepts %s")], [1, 2, 5, 8, 12, 13])
-        self.assertEqual([line(s) for s in ("is guarded", "not a test", "old", "quoted", "inner")], [None] * 5)
+        self.assertEqual([line(s) for s in ("app/%s is guarded", "adds %i", "table $a", "other", "last", "accepts %s", "typed %s")], [1, 2, 5, 8, 12, 13, 14])
+        self.assertEqual([line(s) for s in ("is guarded", "not a test", "old", "quoted", "inner", "no call")], [None] * 6)
 
     def test_trailing_comments_do_not_count_and_strings_are_not_comments(self) -> None:
         repo = self.repo("shop")
