@@ -75,11 +75,12 @@ $('app').innerHTML=`<button class="back" type="button" id="back">กลับไ
 ${a.problems.length?`<div class="problems">${ul(a.problems)}</div>`:''}${known&&left.length?`<div class="note"><b>ยังไม่มี flow รองรับ ${n(left.length)} จุด</b>${ul(left)}</div>`:''}
 ${a.modules.map(m=>`<section class="mod"><h3>${e(m.name)} <span class="muted">${m.flows.length} flow</span></h3><p>${e(m.purpose)}</p><div class="box">${m.flows.map(f=>flow(a,f)).join('')}</div></section>`).join('')}
 <section class="mod"><h3>ข้อมูลดิบจากโค้ด</h3><p></p><div class="box">${group(a,'กฎธุรกิจทั้งหมด',a.rules,r=>`<span class="mono">${e(r.id)}</span> ${e(r.condition)} → ${e(r.outcome.map(o=>o.text).join(' · '))}`)}${group(a,'หน้าจอ',a.screens,s=>src(s,s.name))}${group(a,'API',a.api,s=>src(s,s.name))}${group(a,'งานตั้งเวลา',a.jobs,s=>src(s,s.name)+` ${e(s.schedule)}${s.what?`: ${e(s.what)}`:''}`)}${group(a,'ตารางข้อมูล',a.tables,s=>src(s,s.name))}${group(a,'จุดในแผนภาพกระบวนการหลัก',a.diagram,e)}${group(a,'คำถามที่โค้ดตอบไม่ได้',a.open_questions,e)}</div></section>`;
-$('back').onclick=()=>{location.hash=''}}
+$('back').onclick=()=>{location.hash=''};filter()}
 function route(){let h='';try{h=decodeURIComponent(location.hash.slice(1))}catch{}
 const a=D.apps.find(x=>slug(x)===h||flows(x).some(f=>f.id===h))||null;if(a!==now||!a)show(a);
-const d=a&&document.getElementById(h);if(d){d.open=true;d.scrollIntoView()}else if(a&&matchMedia('(max-width:860px)').matches)scrollTo(0,0)}
-$('q').oninput=$('level').onchange=()=>{list();const w=words();if(now&&w.length)document.querySelectorAll('#app .mod .box>details[id]').forEach(d=>d.hidden=!hit(d.textContent.toLowerCase(),w)&&hit(text.get(now),w)&&[...document.querySelectorAll('#app details[id]')].some(x=>hit(x.textContent.toLowerCase(),w)));else document.querySelectorAll('#app details[id]').forEach(d=>d.hidden=false)};
+const d=a&&document.getElementById(h);if(d){d.hidden=false;d.open=true;d.scrollIntoView()}else if(a&&matchMedia('(max-width:860px)').matches)scrollTo(0,0)}
+$('q').oninput=$('level').onchange=()=>{list();filter()};
+function filter(){const w=words();if(now&&w.length)document.querySelectorAll('#app .mod .box>details[id]').forEach(d=>d.hidden=!hit(d.textContent.toLowerCase(),w)&&hit(text.get(now),w)&&[...document.querySelectorAll('#app details[id]')].some(x=>hit(x.textContent.toLowerCase(),w)));else document.querySelectorAll('#app details[id]').forEach(d=>d.hidden=false)}
 $('app').addEventListener('click',v=>{const s=v.target.closest('details[id]>summary');if(s)history.replaceState(null,'','#'+encodeURIComponent(s.parentNode.id))});
 addEventListener('hashchange',route);route();if(!now&&matchMedia('(min-width:861px)').matches&&D.apps[0])show(D.apps[0]);
 }</script></body></html>

@@ -163,6 +163,10 @@ class AppCatalogTest(unittest.TestCase):
         app = self.app({**WEB, "app/board/page.tsx": "1\n", "app/board/@stats/page.tsx": "1\n"})
         self.assertEqual(sorted(app["unclaimed"]["screens"]), ["app/board/@stats/page.tsx", "app/board/page.tsx"])
 
+    def test_the_same_operation_of_two_apps_counts_twice(self) -> None:
+        app = self.app({f"apps/{name}/app/api/health/route.ts": "export function GET() {}\n" for name in ("shop", "admin")})
+        self.assertEqual([a["path"] for a in app["api"]], ["apps/admin/app/api/health/route.ts", "apps/shop/app/api/health/route.ts"])
+
     def test_a_clone_that_cannot_be_read_is_named(self) -> None:
         self.repo("shop", {"main.lua": "x\n"})
         subprocess.run(["git", "-C", str(self.root / "acme/shop"), "update-ref", "-d", "refs/remotes/origin/main"], check=True,

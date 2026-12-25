@@ -177,13 +177,13 @@ def scan(tree: Tree) -> dict:
         for name in TABLE.findall(tree.text(path)):
             tables.setdefault(name.replace('"', ""), path)
     # by file, not by address: parallel routes (`@slot/page.tsx`) and two apps of one repository share addresses
-    return {"screens": unique(screens, "path"), "api": unique(api), "jobs": unique(jobs, "schedule"),
+    return {"screens": unique(screens, "path"), "api": unique(api, "path"), "jobs": unique(jobs, "schedule"),
             "tables": [{"name": n, "path": p} for n, p in sorted(tables.items())]}
 
 
 def unique(items: list[dict], *more: str) -> list[dict]:
     found = {tuple(i[k] for k in ("name", *more)): i for i in reversed(items)}
-    return sorted(found.values(), key=lambda i: (re.sub(r"^[A-Z]+ ", "", i["name"]), i["name"]))
+    return sorted(found.values(), key=lambda i: (re.sub(r"^[A-Z]+ ", "", i["name"]), i["name"], i["path"]))
 
 
 def plain(text: str) -> str:
@@ -432,7 +432,7 @@ def application(tree: Tree, name: str, ref: str, documents: list[dict], systems:
             level, left = "read", unclaimed(tree, found, modules, document)
             seen = {normal(a["name"]) for a in found["api"]}  # a hand-written router is not seen by the scan
             found["api"] = unique(found["api"] + [{"name": a, "path": ""} for m in modules for f in m["flows"] for a in f["api"]
-                                                  if normal(a) not in seen])
+                                                  if normal(a) not in seen], "path")
     elif cell_file:
         pin = re.search(r"platform-cellkit/releases/download/v([\d.]+)", tree.text("pyproject.toml"))
         try:
@@ -444,7 +444,9 @@ def application(tree: Tree, name: str, ref: str, documents: list[dict], systems:
             problems.append(f"{cell_file}: อ่านไฟล์ไม่ได้ ({rules_report.first_line(error)})")
         if level == "cell":
             left["api"] = [a["name"] for a in found["api"]]  # custom routes, beside the ones the kit makes
-            found["api"] = unique(found["api"] + [{"name": a, "path": cell_file} for m in modules for f in m["flows"] for a in f["api"]])
+            custom = set(left["api"])
+            found["api"] = unique(found["api"] + [{"name": a, "path": cell_file} for m in modules for f in m["flows"] for a in f["api"]
+                                                  if a not in custom], "path")
     packs = own_documents(flow_docs[0], documents) if document else documents
     pack = next((d for d in packs if d["prefix"]), None)
     prefix = pack["prefix"] if pack else str(document.get("prefix") or "") or name.split("/")[1]
