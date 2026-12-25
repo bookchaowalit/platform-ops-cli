@@ -99,6 +99,12 @@ class Money(unittest.TestCase):
         got = cs.build_report(register(SHOP), rows, [], NOW)["metrics"]
         self.assertEqual((got["income"], got["mrr"], got["buyers"]), (-15, 0, 0))
 
+    def test_a_loss_elsewhere_never_lifts_a_share_over_the_whole(self):
+        rows = [row(1, "2030-03-01", 100, client_id=101), row(2, "2030-02-01", 100, description="buyer learner"),
+                row(3, "2030-02-05", -115, entry_type="dispute", adjusts_revenue_id=2)]
+        got = cs.build_report(register(SHOP, LEARNER), rows, [], NOW)["metrics"]
+        self.assertEqual((got["income"], got["recurring_share"], got["top_share"]), (85, 1, 1))
+
     def test_an_old_top_up_belongs_to_its_payment(self):
         rows = [row(1, "2030-03-01", 1000, client_id=101), row(2, "2030-03-02", 200, client_id=101, idempotency_key="fastwork-mail-v1:fix:1")]
         report = cs.build_report(register(SHOP), rows, [], NOW)
@@ -157,7 +163,8 @@ class Tickets(unittest.TestCase):
         self.assertFalse(cs.parse_ticket(t, NOW)["first_ok"])
 
     def test_dry_runs_spam_and_cancelled_do_not_count(self):
-        for extra in ({"tags": ["dry-run"]}, {"tags": ["spam"]}, {"tags": [], "status": "cancelled"}):
+        for extra in ({"tags": ["dry-run"]}, {"tags": ["spam"]}, {"tags": [], "status": "cancelled"},
+                      {"archived_at": "2030-03-05T00:00:00Z"}):
             self.assertIsNone(cs.parse_ticket(task(1, [], "2030-03-04T03:00:00Z") | extra, NOW))
 
     def test_feedback_needs_a_decision_after_two_customers_or_a_complaint(self):

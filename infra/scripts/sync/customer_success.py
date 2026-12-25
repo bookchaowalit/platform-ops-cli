@@ -258,7 +258,8 @@ def _logged(notes: str, word: str) -> dt.datetime | None:
 def parse_ticket(task: dict[str, Any], now: dt.datetime, holidays: set[dt.date] = frozenset()) -> dict[str, Any] | None:
     """One support ticket with its SLA result, or None for a dry run, spam or a cancelled ticket."""
     tags = [str(t) for t in task.get("tags") or []]
-    if "dry-run" in tags or "spam" in tags or task.get("status") == "cancelled":
+    if "dry-run" in tags or "spam" in tags or task.get("status") == "cancelled" \
+            or (task.get("archived_at") and task.get("status") != "done"):  # put away unfinished: a duplicate or a mistake
         return None
     notes = task.get("notes") or ""
     priority = min(4, max(1, int(task.get("priority") or 4)))
@@ -424,9 +425,9 @@ def build_report(register: dict[str, Any], rows: list[dict[str, Any]], tasks: li
                       if c["status"] == "active" and c["cycle_months"] and fees and fees[-1]["currency"] == "THB" else 0.0,
                       "pending": [p for p in mine if not p["received"] and (today - p["date"]).days > PENDING_DAYS]})
     buyers = [x for x in lines if x["payments"]]
-    total = sum(income.values())
+    total, earned = sum(income.values()), sum(v for v in income.values() if v > 0)  # shares: of what came in, not of the net
     top = max(income.items(), key=lambda kv: kv[1], default=(None, 0.0))
-    recurring = sum(income[x["customer"]["id"]] for x in lines if x["customer"]["cycle_months"])
+    recurring = sum(max(0.0, income[x["customer"]["id"]]) for x in lines if x["customer"]["cycle_months"])
     before = {x["customer"]["id"] for x in buyers
               if any(90 < (today - p["date"]).days <= 180 for p in x["payments"])}
     kept = {x["customer"]["id"] for x in buyers if x["customer"]["id"] in before
@@ -438,8 +439,8 @@ def build_report(register: dict[str, Any], rows: list[dict[str, Any]], tasks: li
         "feedback": feedback_groups(tickets, today, customers),
         "metrics": {
             "mrr": sum(x["mrr"] for x in lines), "income": total, "foreign": dict(foreign),
-            "recurring_share": recurring / total if total else None,
-            "top": top[0], "top_share": top[1] / total if total else None,
+            "recurring_share": recurring / earned if earned else None,
+            "top": top[0], "top_share": top[1] / earned if earned else None,
             "buyers": len(buyers), "repeat": sum(1 for x in buyers if len(x["payments"]) >= 2),
             "kept": len(kept), "before": len(before),
             "stars": (sum(s for _d, s in stars) / len(stars), len(stars)) if stars else None,
@@ -549,6 +550,15 @@ def render(report: dict[str, Any]) -> str:
     return "\n".join(out) + "\n"
 
 
+@contextlib.contextmanager
+def one_at_a_time(lock: Path) -> Iterator[None]:
+    """One run at a time on this machine. The task token lives only on the workstation, so that is enough."""
+    lock.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with lock.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
 # ---------------------------------------------------------------------------------------------
 # Alert to the owner
 # ---------------------------------------------------------------------------------------------
@@ -578,6 +588,12 @@ def alert_items(report: dict[str, Any]) -> dict[str, str]:
 def send_alert(report: dict[str, Any], *, state_file: Path | None = None,
                queue: Callable[[dict[str, Any]], tuple[str, Any]] | None = None) -> str:
     state_file = state_file or STATE_FILE
+    with one_at_a_time(state_file.parent / "alert.lock"):
+        return _send_alert(report, state_file, queue)
+
+
+def _send_alert(report: dict[str, Any], state_file: Path,
+                queue: Callable[[dict[str, Any]], tuple[str, Any]] | None) -> str:
     today = report["today"].isoformat()
     try:
         state = json.loads(state_file.read_text(encoding="utf-8"))
@@ -638,17 +654,6 @@ def ticket_fields(args: argparse.Namespace, customers: list[dict[str, Any]], num
         received = received if received.tzinfo else received.replace(tzinfo=BANGKOK)
         fields["notes"] = f"{received.isoformat(timespec='minutes')} received via {args.channel}"
     return fields
-
-
-@contextlib.contextmanager
-def record_lock(path: Path | None = None) -> Iterator[None]:
-    """One writer at a time: the ticket number is read, then used. The task token lives on one machine only
-    (the workstation), so a lock on that machine is enough."""
-    path = path or STATE_FILE.parent / "record.lock"
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with path.open("w") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX)
-        yield
 
 
 def next_ticket_id(tasks: list[dict[str, Any]], today: dt.date) -> str:
@@ -719,7 +724,7 @@ def main(argv: list[str] | None = None, *, store: Any = None, ledger: Any = None
     if args.command == "record":
         today = now.astimezone(BANGKOK).date()
         try:
-            with record_lock() if args.yes else contextlib.nullcontext():
+            with one_at_a_time(STATE_FILE.parent / "record.lock") if args.yes else contextlib.nullcontext():
                 number = next_ticket_id(tasks.list(project="support", include_archived=True) if args.yes else tickets, today)
                 fields = ticket_fields(args, register["customers"], number)
                 print(json.dumps({"ticket": number, **fields}, ensure_ascii=False, indent=2))
