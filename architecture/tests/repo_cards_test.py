@@ -58,7 +58,7 @@ class Sql(unittest.TestCase):
               ALTER COLUMN amount SET NOT NULL;""", "1.sql", tables)
         self.assertEqual(tables["plans"].columns[1:3], [("scope", "text", "NOT NULL DEFAULT ''"), ("amount", "numeric(19,4)", "NOT NULL")])
         self.assertEqual(tables["plans"].constraints, ["CHECK (length(scope) > 0)"])
-        self.assertIn('plans |o--o{ plans : "parent"', rc.render_data(rc.Facts("a/b", tables=tables)))
+        self.assertIn('plans |o..o{ plans : "parent"', rc.render_data(rc.Facts("a/b", tables=tables)))
 
     def test_quoted_names_and_relations(self) -> None:
         tables: dict = {}
@@ -68,7 +68,7 @@ class Sql(unittest.TestCase):
             CREATE UNIQUE INDEX one ON "Card" ("userId"); CREATE UNIQUE INDEX some ON "Card" (other) WHERE id > 1;""", "1.sql", tables)
         self.assertEqual(sorted(tables), ["Card", "User"])
         page = rc.render_data(rc.Facts("a/b", tables=tables))
-        for line in ('User ||--o| Card : "userId"', 'User |o--o| Card : "owner"', 'User |o--o{ Card : "other"'):
+        for line in ('User ||..o| Card : "userId"', 'User |o..o| Card : "owner"', 'User |o..o{ Card : "other"'):
             self.assertIn(line, page)
 
     def test_embedded_sql_waits_for_its_table(self) -> None:
@@ -114,7 +114,7 @@ def upgrade():
             rc.alembic(rc.ast.parse(text), "v.py", tables)
         self.assertEqual(tables["projects"].columns, [("id", "Uuid()", "nullable=False"), ("quality", "Text()", "nullable=False")])
         self.assertEqual([c[0] for c in tables["assets"].columns], ["id", "project_id"])
-        self.assertIn('projects ||--o| assets : "project_id"', rc.render_data(rc.Facts("a/b", tables=tables)))
+        self.assertIn('projects ||..o| assets : "project_id"', rc.render_data(rc.Facts("a/b", tables=tables)))
 
     def test_empty_path_and_go_groups(self) -> None:
         tree = rc.ast.parse('router = APIRouter(prefix="/competitors")\n@router.get("")\ndef a(): ...')
@@ -554,6 +554,22 @@ app.include_router(second, prefix="/v2")
         self.assertEqual(rc.script_routes("const user = upstreamApi.get('/api/users', o)", "a.ts"), [])
         named = rc.mounts(rc.ast.parse("from one.api.router import router as a\napp.include_router(a, prefix='/one')"))
         self.assertEqual(rc.places("src.two.api.router", {n: [("main", p) for p in ps] for n, ps in named.items()}), [""])
+
+    def test_public_table_after_one_of_another_schema(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE audit.events (at date); CREATE TABLE public.events (id int, CHECK (id > 0));
+            ALTER TABLE events ADD COLUMN who text; CREATE TABLE copy (LIKE events INCLUDING ALL);""", "1.sql", tables)
+        self.assertEqual({n: [c[0] for c in t.columns] for n, t in tables.items()},
+                         {"audit.events": ["at"], "events": ["id", "who"], "copy": ["id", "who"]})
+        self.assertIn("CHECK (id > 0)", tables["copy"].constraints)
+
+    def test_imported_module_named_router(self) -> None:
+        self.assertEqual(rc.mounts(rc.ast.parse("from api.v2 import router\napp.include_router(router.router, prefix='/v2')")), {"api.v2.router": ["/v2"]})
+
+    def test_part_of_the_key_is_an_identifying_relation(self) -> None:
+        tables: dict = {}
+        rc.read_sql("CREATE TABLE a (id int PRIMARY KEY); CREATE TABLE b (a_id int REFERENCES a (id), n int, PRIMARY KEY (a_id, n));", "1.sql", tables)
+        self.assertIn('a ||--o{ b : "a_id"', rc.render_data(rc.Facts("a/b", tables=tables)))
 
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")

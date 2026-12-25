@@ -337,6 +337,12 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
         name, schema = clean(match.group(1)), schema_of(match.group(1))
         if not name or "{" in name:
             continue
+        if kind == "create" and schema in {"", "public"} and name in tables and tables[name].schema not in {"", "public"}:
+            known = tables.pop(name)  # audit.events came first: it keeps its schema in the name, the public one gets the plain name
+            known.name = f"{known.schema}.{name}"
+            tables[known.name] = known
+            for other in tables.values():
+                other.refs = [(c, known.name if target == name else target) for c, target in other.refs]
         if schema and (f"{schema}.{name}" in tables or name in tables and tables[name].schema not in {"", schema}):
             name = f"{schema}.{name}"  # the same table name in a second schema
         if f"{service_of(source)}.{name}" in tables:
@@ -390,6 +396,8 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                         if not keys:
                             rules = re.sub(r"\bUNIQUE\b", "", re.sub(r"\bPRIMARY\s+KEY\b", "NOT NULL", rules, flags=re.I), flags=re.I)
                         table.columns.append((column, kind, re.sub(r"\s+", " ", rules).strip()))
+                    if asked & {"ALL", "CONSTRAINTS"}:
+                        table.constraints += [c for c in model.constraints if re.search(r"\bCHECK\s*\(", c, re.I)]
                     if keys:
                         table.primary, table.unique = list(model.primary), list(model.unique)
                         table.constraints += [c for c in model.constraints if re.search(r"\bUNIQUE\s*\(", c, re.I)]
@@ -397,13 +405,7 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                 add_part(table, part)
             if known and known.columns:
                 if table.columns and other_schema(known, table):
-                    if schema:
-                        table.name = name = f"{schema}.{name}"
-                    else:  # audit.events came first: it keeps its schema in the name, the plain one gets the plain name
-                        known.name = f"{known.schema}.{name}"
-                        tables[known.name] = tables.pop(name)
-                        for other in tables.values():
-                            other.refs = [(c, known.name if target == name else target) for c, target in other.refs]
+                    table.name = name = f"{schema}.{name}"
                 elif table.columns and other_table(known, table):
                     table.name = name = f"{service_of(source)}.{name}"
                 else:
@@ -734,6 +736,8 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
         elif verb == "drop_index":
             title = (words(args[-1] if id(node) in batched else args[0]) or [""])[0]
             for table in tables.values():
+                if schema and (table.schema or "public") != schema:
+                    continue
                 if columns := table.named.pop(title, ""):
                     drop_unique(table, columns)
         elif name not in tables:
@@ -885,9 +889,11 @@ def python_routes(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
 def mounts(tree: ast.AST) -> dict[str, list[str]]:
     """Module name -> prefixes, from ``app.include_router(orders.router, prefix="/v1")``."""
     origin = {}
+    whole = {}  # router.router: the imported name is itself a module
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
+                whole[alias.asname or alias.name] = ".".join([*(node.module or "").split("."), alias.name]).strip(".")
                 own = ".".join([*(node.module or "").split("."), *([] if "router" in alias.name.lower() and node.module else [alias.name])]).strip(".")
                 origin[alias.asname or alias.name] = own
     def prefix_of(call: ast.Call) -> str:
@@ -907,7 +913,7 @@ def mounts(tree: ast.AST) -> dict[str, list[str]]:
     for node in calls:
         if ast.unparse(node.args[0]) not in routers:
             first = ast.unparse(node.args[0]).split(".")
-            module = origin.get(first[0], first[0]) if len(first) <= 2 else first[-2]
+            module = (whole if len(first) == 2 else origin).get(first[0], first[0]) if len(first) <= 2 else first[-2]
             out.setdefault(module, []).extend(up + prefix_of(node) for up in above(ast.unparse(node.func.value)))
     return out
 
@@ -1492,12 +1498,14 @@ def render_data(facts: Facts) -> str:
     out += [f"# {name}: data dictionary", "", f"Read from the migrations and the table definitions in code of `{facts.full_name}` (the source file is named at each table); [its card](../repos/{name}.md) names the revision. This generator reads no live database; checks made by hand against production are under \"How the check was done\" in [CONTRADICTIONS.md](../CONTRADICTIONS.md).", ""]
     required = {(t.name, c) for t in facts.tables.values() for c, _, r in t.columns if c in t.primary or re.search(r"NOT\s+NULL|nullable=False", r, re.I)}
     links = sorted({(t.name, target, "||" if all((t.name, c.strip()) in required for c in column.split(",")) else "|o",
-                     "o|" if t.one_at_most(column) else "o{", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
+                     "o|" if t.one_at_most(column) else "o{",
+                     "--" if t.primary and {c.strip() for c in column.split(",")} <= set(t.primary) else "..", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
     if links:
         out += ["## Entity relationships", "", "```mermaid", "erDiagram"]
         label = re.compile(r"[^\w ,]")  # outside the f-string: Python 3.11 takes no backslash in one
         links = [tuple(f'"{x}"' if "." in x else x for x in link[:2]) + link[2:] for link in links]
-        out += [f'    {b} {one}--{many} {a} : "{label.sub("", c)}"' for a, b, one, many, c in links] + ["```", ""]
+        out += [f'    {b} {one}{line}{many} {a} : "{label.sub("", c)}"' for a, b, one, many, line, c in links] + ["```", "",
+                "A solid line: the reference is part of the table's primary key. A dashed line: it is not.", ""]
     else:
         out += ["No foreign key is declared between these tables.", ""]
     if resources := cell_resources(facts.cell_spec):
