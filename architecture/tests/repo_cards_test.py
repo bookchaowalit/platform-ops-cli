@@ -671,7 +671,12 @@ app.include_router(second, prefix="/v2")
         table = rc.Table("t", "1.sql", columns=[("id", "int", "")], constraints=[f"CHECK (n{i} > 0)" for i in range(90)])
         spec = {"resources": {"t": {"fields": {"title": {"type": "text", "required": True}}}}}
         page = rc.render_card(rc.Facts("o/x", tables={"t": table}, cell_spec=spec), rc.Hub(Path("."), [], {}, {}), [])
-        self.assertEqual((page.count("CHECK (n"), page.count("`t.title` (required)")), (90, 1))
+        self.assertEqual((page.count("CHECK (n"), page.count("`t.title` (required)"), page.count("more rules")), (90, 1, 0))
+        month = rc.Table("m", "1.sql", columns=[("at", "text", "CHECK (at ~ '(0[1-9]|1[0-2])')")])
+        self.assertIn("`at ~ '(0[1-9]|1[0-2])'`", rc.table_rules({"m": month})[0])
+        for check, loose in (("w IN ('A', NULL)", True), ("w IN ('A', 'NULL')", False), ("w IS NULL OR w IN ('A')", False)):
+            table = rc.Table("m", "1.sql", columns=[("w", "text", f"CHECK ({check})")])
+            self.assertEqual("does not limit" in rc.table_rules({"m": table})[0], loose, check)
 
     def test_every_path_under_a_prefix(self) -> None:
         self.assertEqual([r[:2] for r in rc.script_routes("if (url.pathname.startsWith('/heartbeat/')) return handleHeartbeat(request);\nif (url.pathname.startsWith('/x/')) skip();\n", "a.ts")],
