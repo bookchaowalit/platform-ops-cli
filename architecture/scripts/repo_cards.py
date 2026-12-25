@@ -357,6 +357,8 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                     tables[name].named[clean(title.group(1))] = names_in(match.group(2))
         elif kind == "unindex":
             for table in tables.values():
+                if schema and (table.schema or "public") != schema:  # audit.same is not public.same
+                    continue
                 if columns := table.named.pop(clean(match.group(1)), ""):
                     drop_unique(table, columns)
         elif kind == "uncheck":
@@ -886,7 +888,7 @@ def mounts(tree: ast.AST) -> dict[str, list[str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                own = ".".join([*(node.module or "").split("."), *([] if "router" in alias.name.lower() and node.module else [alias.name])][-2:]).strip(".")
+                own = ".".join([*(node.module or "").split("."), *([] if "router" in alias.name.lower() and node.module else [alias.name])]).strip(".")
                 origin[alias.asname or alias.name] = own
     def prefix_of(call: ast.Call) -> str:
         prefix = next((k.value for k in call.keywords if k.arg == "prefix"), None)
@@ -995,7 +997,7 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
                       if (name := part.split(" as ")[-1].strip()) in {"HEAD", "OPTIONS"} or name.lower() in HTTP and name.isupper()]
         return [(verb, path, f"{source}:{line(at)}") for verb, at in found]
     out = [(m.group(2).upper(), m.group(3), f"{source}:{line(m.start())}") for m in JS_ROUTE.finditer(text)
-           if not re.search(r"\b(?:await|return)\s*\Z", text[max(0, m.start() - 20): m.start()])]  # a request going out
+           if not re.search(r"(?:\b(?:await|return)|[^=!<>]=)\s*\Z", text[max(0, m.start() - 20): m.start()])]  # a request going out
     if source.endswith(".go"):
         out, groups = [], {}
         for m in sorted([*GO_GROUP.finditer(text), *GO_ROUTE.finditer(text)], key=lambda m: m.start()):
@@ -1607,7 +1609,7 @@ def render_edges(edges: list[tuple[str, str, str]], hub: Hub) -> str:
     for a, b, why in edges:
         if not why.startswith(OLD):
             inbound[b].add(a)
-    out += ["## Most depended on", "", "| repository | callers |", "|---|---|"]
+    out += ["## Most depended on", "", "| repository | repositories that name it, use it or pin its package |", "|---|---|"]
     out += [f"| [{slug(n)}](repos/{slug(n)}.md) | {len(c)} |" for n, c in sorted(inbound.items(), key=lambda i: (-len(i[1]), i[0]))[:15]]
     out += ["", "## Every edge", "", "| caller | uses | evidence |", "|---|---|---|"]
     out += [f"| [{slug(a)}](repos/{slug(a)}.md) | [{slug(b)}](repos/{slug(b)}.md) | {cell(w, 200)} |" for a, b, w in edges]

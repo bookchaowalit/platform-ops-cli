@@ -546,6 +546,15 @@ app.include_router(second, prefix="/v2")
         self.assertEqual(rc.places(rc.module_of("api/v1/router.py"), included), ["/v1"])
         self.assertEqual(rc.places(rc.module_of("api/v2/__init__.py"), included), ["/v2"])
 
+    def test_same_index_name_in_two_schemas_and_an_assigned_request(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE a (x int); CREATE TABLE audit.b (y int); CREATE UNIQUE INDEX same ON a (x);
+            CREATE UNIQUE INDEX same ON audit.b (y); DROP INDEX audit.same;""", "1.sql", tables)
+        self.assertTrue(tables["a"].one_at_most("x"))
+        self.assertEqual(rc.script_routes("const user = upstreamApi.get('/api/users', o)", "a.ts"), [])
+        named = rc.mounts(rc.ast.parse("from one.api.router import router as a\napp.include_router(a, prefix='/one')"))
+        self.assertEqual(rc.places("src.two.api.router", {n: [("main", p) for p in ps] for n, ps in named.items()}), [""])
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
