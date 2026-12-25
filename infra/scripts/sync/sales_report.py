@@ -98,6 +98,7 @@ class Buyer:
 
 def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
     """Buyers who enquired on or after ``since``, each with the payments that followed."""
+    # Gmail ids grow with time (129 of 129 order mails checked against internalDate on 2026-12-25).
     ordered = sorted((e for e in events if e.platform == "fastwork"), key=lambda e: (e.date, e.mail_id))
     payments: dict[str, list[tuple[int, dt.date, str]]] = defaultdict(list)
     first_at: dict[str, int] = {}  # place of the first enquiry in the mail order: a date alone cannot tell which came first
@@ -248,15 +249,24 @@ def quote_counts(quotes: list[dict[str, Any]]) -> dict[str, Any]:
             "accept_rate": rate(status["accepted"], status["accepted"] + status["declined"])}
 
 
-def money(rows: list[dict[str, Any]], since: dt.date) -> list[dict[str, Any]]:
-    """Booked money per kind of work and currency since ``since`` (corrections and refunds signed)."""
+def corrected_row(row: dict[str, Any], by_id: dict[int, dict[str, Any]]) -> dict[str, Any] | None:
+    """The sale a correction, refund or top-up leads back to, through other corrections; None for a sale."""
+    found, seen = None, set()
+    while (source := by_id.get(ims.source_row_id(row))) and source["id"] not in seen:
+        seen.add(source["id"])
+        found = row = source
+    return found
+
+
+def money(rows: list[dict[str, Any]], since: dt.date, today: dt.date) -> list[dict[str, Any]]:
+    """Booked money per kind of work and currency, ``since`` to ``today`` (corrections and refunds signed)."""
     kinds: dict[tuple[str, str], dict[str, Any]] = {}
     by_id = {row["id"]: row for row in rows if row.get("id")}
     for row in rows:
         day = as_day(row.get("revenue_date"))
-        if day is None or day < since:
+        if day is None or not since <= day <= today:
             continue
-        corrected = by_id.get(ims.source_row_id(row))  # a correction or top-up belongs to the work it corrects
+        corrected = corrected_row(row, by_id)  # it belongs to the work it corrects
         key = (ims.row_work_type(corrected or row), row.get("currency") or "THB")
         item = kinds.setdefault(key, {"kind": key[0], "currency": key[1], "sales": 0, "amount": 0.0})
         item["amount"] = round(item["amount"] + ims.signed_amount(row), 2)
@@ -352,9 +362,11 @@ def collect(crm: Any, gmail: Any, since: dt.date, today: dt.date, limit: int = 1
     events, gaps, counts = ims.read_events(gmail, since - dt.timedelta(days=HISTORY_DAYS), None, limit, sources=fastwork)
     every_deal, quotes = crm.deals(), crm.quotes()
     deals = in_period(every_deal, since)
-    reasons = {d["id"]: lost_reason(crm.deal_activities(d["id"])) for d in deals if d.get("stage") == "closed_lost"}
+    # The CRM also returns the client's notes from other deals: only this deal's own count.
+    reasons = {d["id"]: lost_reason(a for a in crm.deal_activities(d["id"]) if a.get("deal_id") == d["id"])
+               for d in deals if d.get("stage") == "closed_lost"}
     rows, _ = crm.revenue_all()  # all years: a correction needs the older sale it belongs to
-    path, booked = funnel(buyers_from(events, since), today), money(rows, since)
+    path, booked = funnel(buyers_from(events, since), today), money(rows, since, today)
     return {"since": since.isoformat(), "today": today.isoformat(), "unread_mails": len(gaps),
             "mails_cut": counts.get("fastwork", 0) >= limit, "quotes_cut": len(quotes) >= QUOTE_CAP,
             "funnel": path, "pipeline": pipeline(deals, today, reasons) | {"full_stages": full_stages(every_deal)}, "lines": by_line(

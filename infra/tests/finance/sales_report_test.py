@@ -167,14 +167,34 @@ class MoneyAndPageTest(unittest.TestCase):
                 {"source_name": "SEO Monthly Service", "amount": -100, "revenue_date": "2030-01-02", "currency": "THB",
                  "entry_type": "adjustment"},
                 {"source_name": "SEO Monthly Service", "amount": 5, "revenue_date": "2029-12-31", "currency": "THB"}]
-        self.assertEqual(sr.money(rows, SINCE), [{"kind": "SEO รายเดือน", "currency": "THB", "sales": 1,
+        self.assertEqual(sr.money(rows, SINCE, TODAY), [{"kind": "SEO รายเดือน", "currency": "THB", "sales": 1,
                                                   "amount": 900.0, "average": 900.0}])
 
     def test_a_correction_belongs_to_the_work_it_corrects(self) -> None:
         rows = [{"id": 1, "source_name": "SEO Monthly Service", "amount": 1000, "revenue_date": "2030-01-02", "currency": "THB"},
                 {"id": 2, "source_name": "Refund", "amount": -400, "revenue_date": "2030-01-03", "currency": "THB",
                  "entry_type": "adjustment", "adjusts_revenue_id": 1}]
-        self.assertEqual([(k["kind"], k["sales"], k["amount"]) for k in sr.money(rows, SINCE)], [("SEO รายเดือน", 1, 600.0)])
+        self.assertEqual([(k["kind"], k["sales"], k["amount"]) for k in sr.money(rows, SINCE, TODAY)], [("SEO รายเดือน", 1, 600.0)])
+
+    def test_a_correction_of_a_correction_and_a_future_row(self) -> None:
+        rows = [{"id": 1, "source_name": "SEO Monthly Service", "amount": 1000, "revenue_date": "2029-12-01"},
+                {"id": 2, "source_name": "x", "amount": 50, "revenue_date": "2029-12-02",
+                 "entry_type": "adjustment", "adjusts_revenue_id": 1},
+                {"id": 3, "source_name": "y", "amount": -20, "revenue_date": "2030-01-03",
+                 "entry_type": "adjustment", "adjusts_revenue_id": 2},
+                {"id": 4, "source_name": "SEO Monthly Service", "amount": 7000, "revenue_date": "2030-04-02"}]
+        self.assertEqual([(m["kind"], m["sales"], m["amount"]) for m in sr.money(rows, SINCE, TODAY)],
+                         [("SEO รายเดือน", 0, -20.0)])
+
+    def test_a_note_of_the_client_is_not_the_reason_of_the_deal(self) -> None:
+        crm = mock.Mock()
+        crm.deals.return_value = [deal(1, "closed_lost", actual_close_date="2030-02-01")]
+        crm.quotes.return_value, crm.revenue_all.return_value = [], ([], {})
+        crm.deal_activities.return_value = [
+            {"id": 2, "deal_id": None, "activity_date": "2030-02-02", "outcome": "lost:duplicate"},
+            {"id": 1, "deal_id": 1, "activity_date": "2030-02-01", "outcome": "lost:price"}]
+        with mock.patch.object(sr.ims, "read_events", return_value=([], [], {})):
+            self.assertEqual(sr.collect(crm, None, SINCE, TODAY)["pipeline"]["lost_reasons"], {"price": 1})
 
     def test_the_page_names_no_buyer_and_no_company(self) -> None:
         crm = mock.Mock()
