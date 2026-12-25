@@ -428,6 +428,38 @@ def upgrade():
         rc.read_sql("CREATE TABLE public.e (id int); CREATE TABLE audit.e (id int);", "1.sql", tables)
         self.assertEqual(sorted(tables), ["audit.e", "e"])
 
+    def test_addresses_behind_the_gateway(self) -> None:
+        facts = rc.Facts("o/x")
+        rc.read_addresses('A = "https://gateway.example-empire.com/v1/health"\nB = "https://gateway.example-empire.com/v1/life-time"', "wrangler.toml", facts)
+        self.assertEqual(facts.through, {"health": "wrangler.toml", "life-time": "wrangler.toml"})
+        self.assertIn("gateway.example-empire.com", facts.hosts)
+
+    def test_nested_routers_in_one_file_and_requests_going_out(self) -> None:
+        source = """outer = APIRouter(prefix="/outer")
+child_router = APIRouter(prefix="/child")
+@child_router.get("/item")
+def item():
+    return upstream_api.get("/search")
+outer.include_router(child_router)
+app.include_router(outer, prefix="/api")
+"""
+        self.assertEqual([r[:2] for r in rc.python_routes(rc.ast.parse(source), "main.py")], [("GET", "/api/outer/child/item")])
+
+    def test_index_dropped_after_its_column_was_renamed(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE a (x int); CREATE UNIQUE INDEX u ON a (x); ALTER TABLE a RENAME COLUMN x TO y; DROP INDEX u;
+            CREATE TABLE audit.a (x int);""", "1.sql", tables)
+        self.assertEqual((tables["a"].unique, sorted(tables)), ([], ["a", "audit.a"]))
+
+    def test_alembic_rename_keeps_the_key_unique(self) -> None:
+        tables: dict = {}
+        rc.alembic(rc.ast.parse("""
+def upgrade():
+    op.create_table("a", sa.Column("x", sa.Integer()), sa.UniqueConstraint("x"))
+    op.alter_column("a", "x", new_column_name="y")
+"""), "1.py", tables)
+        self.assertTrue(tables["a"].one_at_most("y"))
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 

@@ -161,6 +161,7 @@ class Facts:
     tables: dict[str, Table] = field(default_factory=dict)
     env: dict[str, str] = field(default_factory=dict)
     hosts: dict[str, str] = field(default_factory=dict)
+    through: dict[str, str] = field(default_factory=dict)  # system id called at <gateway>/v1/<id> -> file
     schedules: list[tuple[str, str]] = field(default_factory=list)
     packages: set[str] = field(default_factory=set)
     deploys: list[str] = field(default_factory=list)
@@ -321,10 +322,10 @@ def drop_unique(table: Table, columns: str) -> None:
 
 
 def other_schema(known: Table, table: Table) -> bool:
-    """``audit.a`` beside ``public.a``, or after a plain ``a`` with other columns; ``public`` is where a plain name usually goes."""
+    """``audit.a`` beside ``public.a``, or after a plain ``a``; ``public`` is where a plain name usually goes."""
     if known.schema and table.schema:
         return known.schema != table.schema
-    return table.schema not in {"", "public"} and {c[0] for c in known.columns} != {c[0] for c in table.columns}
+    return table.schema not in {"", "public"}
 
 
 def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
@@ -502,6 +503,7 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
             table.primary = [new if c == old else c for c in table.primary]
             table.refs = [(re.sub(rf"\b{old}\b", new, columns), target) for columns, target in table.refs]
             table.unique = [frozenset(new if c == old else c for c in key) for key in table.unique]
+            table.named = {title: re.sub(rf"\b{old}\b", new, columns) for title, columns in table.named.items()}
         elif m := re.match(r'RENAME\s+TO\s+("?\w+"?)', action, re.I):
             rename(tables, table, clean(m.group(1)))
         elif m := re.match(r"DROP\s+CONSTRAINT\s+(?:IF\s+EXISTS\s+)?\"?(\w+)", action, re.I):
@@ -748,6 +750,8 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                 if new:
                     table.primary = [new[0] if c == column else c for c in table.primary]
                     table.refs = [(", ".join(new[0] if c == column else c for c in r[0].split(", ")), r[1]) for r in table.refs]
+                    table.unique = [frozenset(new[0] if c == column else c for c in key) for key in table.unique]
+                    table.named = {title: ", ".join(new[0] if c == column else c for c in columns.split(", ")) for title, columns in table.named.items()}
 
 
 # --------------------------------------------------------------------------- routes
@@ -812,19 +816,29 @@ def python_routes(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
             if isinstance(node.value, ast.Call) and ast.unparse(node.value.func).endswith("APIRouter"):
                 prefix = next((literal(k.value) for k in node.value.keywords if k.arg == "prefix"), "")
                 prefixes[node.targets[0].id] = prefix or ""
-    here: dict[str, list[str]] = {}
+    here: dict[str, list[tuple[str, str]]] = {}
     for node in ast.walk(tree):  # app.include_router(router, prefix="/api") beside the router itself
         if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "include_router" and node.args
                 and isinstance(node.args[0], ast.Name) and node.args[0].id in prefixes):
             given = next((k.value for k in node.keywords if k.arg == "prefix"), None)
-            here.setdefault(node.args[0].id, []).append("" if given is None else literal(given) if literal(given) is not None else "/{…}")
+            here.setdefault(node.args[0].id, []).append((ast.unparse(node.func.value), "" if given is None else str(literal(given)) if literal(given) is not None else "/{…}"))
+
+    def under(router: str, seen: tuple[str, ...] = ()) -> list[str]:
+        """What stands before a router's own prefix: the routers it is mounted in, up to the app."""
+        if router in seen or router not in here:
+            return [""]
+        return [above + prefixes.get(parent, "") + given for parent, given in here[router] for above in under(parent, (*seen, router))]
+
+    # only a decorator or a call on its result declares a route: upstream_api.get("/x") is a request going out
+    declares = {id(d) for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) for d in n.decorator_list}
+    declares |= {id(n.func) for n in ast.walk(tree) if isinstance(n, ast.Call)}
     out += compared_paths(tree, source)
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args):
             continue
         verb = node.func.attr
         owner = ast.unparse(node.func.value)
-        if verb not in HTTP and verb not in {"add_api_route", "api_route"}:
+        if verb not in HTTP and verb not in {"add_api_route", "api_route"} or verb in HTTP and id(node) not in declares:
             continue
         if not re.search(r"(app|router|api|routes?)$", owner, re.I):
             continue
@@ -837,7 +851,7 @@ def python_routes(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
             listed = next((k.value for k in node.keywords if k.arg == "methods"), None)
             methods = [str(literal(e)) for e in listed.elts] if isinstance(listed, (ast.List, ast.Tuple)) else ["GET"]
         for method in methods:
-            out += [(method, place + prefixes.get(owner, "") + path, f"{source}:{node.lineno}") for place in here.get(owner, [""])]
+            out += [(method, place + prefixes.get(owner, "") + path, f"{source}:{node.lineno}") for place in under(owner)]
     return out
 
 
@@ -1041,6 +1055,14 @@ def read_commands(root: Path, facts: Facts) -> None:
         facts.runtimes.append("go")
 
 
+def read_addresses(text: str, path: str, facts: Facts) -> None:
+    for host in URL.findall(text):
+        if not HOST_NOISE.search(host.lower()):
+            facts.hosts.setdefault(host.lower(), path)
+    for system in re.findall(r"https://gateway\.[\w.-]+/v1/([a-z][a-z0-9-]*)", text):
+        facts.through.setdefault(system, path)
+
+
 def read_deploy(root: Path, facts: Facts) -> None:
     for path in facts.files:
         name = path.rsplit("/", 1)[-1]
@@ -1058,6 +1080,8 @@ def read_deploy(root: Path, facts: Facts) -> None:
             if usable(path):
                 facts.deploys.append(f"`{path}`")
                 text = (root / path).read_text(errors="replace")
+                if name.startswith("wrangler."):
+                    read_addresses(re.sub(r"(?m)(^|\s)(#|//).*$", "", text), path, facts)  # the Worker's settings, without comments
                 for cron in re.findall(r"[\"']((?:[\d*/,-]+\s+){4}[\d*/,A-Z-]+)[\"']", text):
                     facts.schedules.append((cron, path))
 
@@ -1115,9 +1139,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                 key = next(g for g in match.groups() if g)
                 if key not in ENV_NOISE:
                     facts.env.setdefault(key, path)
-            for host in URL.findall(text):
-                if not HOST_NOISE.search(host.lower()):
-                    facts.hosts.setdefault(host.lower(), path)
+            read_addresses(text, path, facts)
             if suffix == ".py":
                 try:
                     tree = ast.parse(text)
@@ -1177,6 +1199,8 @@ class Hub:
     shared: dict[str, dict[str, Any]]
 
     def clone(self, full_name: str, rel: str = "") -> Path | None:
+        if full_name.endswith("/bookchaowalit-empire"):  # the hub is not cloned inside itself
+            return self.root if (self.root / ".git").exists() else None
         rel = rel or str((self.roadmap.get(full_name) or {}).get("local_path") or "")
         path = self.root / rel if rel else None
         return path if path and (path / ".git").exists() else None
@@ -1466,8 +1490,16 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
         for host, source in sorted(facts.hosts.items()):
             if host in hosts and hosts[host] != full_name:
                 edges.setdefault((full_name, hosts[host]), f"host `{host}` in `{source}`")
+        for system, source in sorted(facts.through.items()):
+            if system in systems and systems[system] != full_name:
+                edges.setdefault((full_name, systems[system]), f"through the gateway, in `{source}`")
+        for system in (s for s, repo in systems.items() if repo == full_name):
+            for other in (hub.shared.get(system) or {}).get("depends_on") or []:
+                if other in systems and systems[other] != full_name:
+                    edges.setdefault((full_name, systems[other]), f"registry: `{system}` depends on `{other}`")
+        mine = slug(full_name).upper().replace("-", "_") + "_"  # FINANCE_API_CREDITS_URL in finance-api
         for key, source in sorted(facts.env.items()):
-            target = settings.get(key) or named_system(key, systems)
+            target = settings.get(key) or named_system(key, systems) or named_system(key.removeprefix(mine), systems)
             if target and target != full_name:
                 edges.setdefault((full_name, target), f"setting `{key}` in `{source}`")
         for name, _, _, raw in cell_resources(facts.cell_spec):
@@ -1487,7 +1519,7 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
 def render_edges(edges: list[tuple[str, str, str]], hub: Hub) -> str:
     out = head("Dependency map", "Which owned repository calls or pins which, with the evidence for each edge.", ["kb", "dependencies", "generated"],
                ["README.md", "SYSTEMS.md"])
-    out += ["# Dependency map", "", "An edge means the caller's code names the other system's address or setting, or pins its package. Two kinds follow from a `cell.yaml` instead: every cell uses `platform-empire`, and a field with `references` is checked against the other cell. An edge does not prove "
+    out += ["# Dependency map", "", "An edge means the caller's code names the other system's address or setting, or pins its package. Two kinds follow from a `cell.yaml` instead: every cell uses `platform-empire`, and a field with `references` is checked against the other cell. A few come from `depends_on` in the registry, where the code builds the address. An edge does not prove "
             "traffic. A call whose address exists only in the host's settings under another name is missing.", ""]
     inbound: dict[str, set[str]] = defaultdict(set)
     for a, b, _ in edges:
@@ -1682,7 +1714,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--registry", type=Path, help="repository-catalog folder (default: the hub's; point it at the hub's main copy)")
     parser.add_argument("--out", type=Path, required=True, help="architecture-docs working copy")
     parser.add_argument("--fetch", action="store_true", help="git fetch every clone first")
-    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when a card is stale")
+    parser.add_argument("--check", action="store_true", help="write no page; exit 1 when a card is stale (--fetch still updates the clones)")
     args = parser.parse_args(argv)
     caches = [Path.home() / ".cache" / "solo-empire"] + [Path(p).expanduser() for p in [os.environ.get("SOLO_ARCHITECTURE_SNAPSHOT", "").strip()] if p]
     if any(c.resolve() in (args.out.resolve(), *args.out.resolve().parents) for c in caches):
