@@ -1626,13 +1626,14 @@ class Gmail:
         raise AssertionError("unreachable")
 
 
-def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int
+def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int, *,
+                sources: Iterable[dict[str, Any]] | None = None
                 ) -> tuple[list[Event], list[dict[str, Any]], dict[str, int]]:
     events: list[Event] = []
     gaps: list[dict[str, Any]] = []
     counts: dict[str, int] = {}
     start = since - dt.timedelta(days=CONTEXT_DAYS)
-    for source in SOURCES:
+    for source in SOURCES if sources is None else sources:
         # Gmail cuts after:/before: on Pacific dates; ask one day wider and cut on the Bangkok date below.
         query = f"{source['query']} after:{start - dt.timedelta(days=1):%Y/%m/%d}"
         if until:

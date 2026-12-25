@@ -1,0 +1,12 @@
+[Unit]
+Description=Write the sales report every Monday morning
+
+[Timer]
+OnCalendar=Mon *-*-* 08:55:00 Asia/Bangkok
+# WSL sleeps with Windows: run at wake-up when a week was missed.
+Persistent=true
+RandomizedDelaySec=5min
+Unit=sales-report.service
+
+[Install]
+WantedBy=timers.target
