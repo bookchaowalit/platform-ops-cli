@@ -288,6 +288,20 @@ def add_part(table: Table, part: str) -> None:
         table.refs.append((names_in(foreign.group(1)), qualified(target.group(1))))
 
 
+def service_of(source: str) -> str:
+    """The service of a repository that holds several: ``services/production-hub/...``."""
+    parts = source.split("/")
+    return parts[1] if len(parts) > 2 and parts[0] in {"services", "apps", "packages", "workers"} else ""
+
+
+def other_table(one: Table, two: Table) -> bool:
+    """Two services may each have a "projects": another key, or mostly other columns."""
+    services = {service_of(one.source), service_of(two.source)}
+    names = [{c[0] for c in t.columns} for t in (one, two)]
+    return len(services) == 2 and "" not in services and (
+        set(one.primary) != set(two.primary) or len(names[0] & names[1]) * 2 < min(map(len, names)))
+
+
 def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
     """Apply CREATE, ALTER and DROP TABLE in the order they appear."""
     text = re.sub(r"'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*", lambda m: m.group(0) if m.group(0)[0] == "'" else " ", text, flags=re.S)
@@ -301,6 +315,8 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
             continue
         if schema and (f"{schema}.{name}" in tables or name in tables and tables[name].schema not in {"", schema}):
             name = f"{schema}.{name}"  # the same table name in a second schema
+        if f"{service_of(source)}.{name}" in tables:
+            name = f"{service_of(source)}.{name}"
         if kind == "drop":
             tables.pop(name, None)
             if re.match(r"[^;]*\bCASCADE\b", text[match.end():], re.I):
@@ -325,8 +341,7 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
             if end < 0:
                 continue
             parts = split_top(text[match.end(): end - 1])
-            if name in tables and tables[name].columns:
-                continue  # IF NOT EXISTS repeated by a later migration
+            known = tables.get(name)
             table = Table(name, source, schema=schema)
             for part in parts:
                 if part.strip().startswith("{"):
@@ -346,12 +361,18 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                         table.columns.append((column, kind, re.sub(r"\s+", " ", rules).strip()))
                     continue
                 add_part(table, part)
+            if known and known.columns:
+                if not table.columns or not other_table(known, table):
+                    continue  # IF NOT EXISTS repeated by a later migration
+                table.name = name = f"{service_of(source)}.{name}"
             if table.columns or table.partial:
                 tables[name] = table
         elif name in tables:
             alter(tables, tables[name], match.group(2))
         for table in tables.values():  # "audit.events" stays only where that is how the table is listed
-            table.refs = [(c, target if target in tables else target.split(".")[-1]) for c, target in table.refs]
+            own = service_of(table.source)
+            table.refs = [(c, f"{own}.{target}" if f"{own}.{target}" in tables else target if target in tables else target.split(".")[-1])
+                          for c, target in table.refs]
 
 
 def read_embedded(blocks: list[tuple[str, str]], tables: dict[str, Table]) -> None:
@@ -489,10 +510,73 @@ def revision_order(found: list[tuple[ast.Module, str]]) -> list[tuple[ast.Module
     return out
 
 
+class Inline(ast.NodeTransformer):
+    """A helper's body with its parameters replaced by what one call gives."""
+
+    def __init__(self, given: dict[str, ast.AST | list[ast.expr]]) -> None:
+        self.given = given
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        value = self.given.get(node.id)
+        return copy.deepcopy(value) if isinstance(value, ast.AST) else node
+
+    def visit_FormattedValue(self, node: ast.FormattedValue) -> ast.AST:
+        value = self.visit(node.value)
+        return value if isinstance(value, ast.Constant) else node
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        args: list[ast.expr] = []
+        for arg in node.args:
+            value = self.given.get(arg.value.id) if isinstance(arg, ast.Starred) and isinstance(arg.value, ast.Name) else None
+            args += value if isinstance(value, list) else value.elts if isinstance(value, (ast.Tuple, ast.List)) else [arg]
+        node.args = args
+        return self.generic_visit(node)
+
+
+class Helpers(ast.NodeTransformer):
+    """Every call of a module's own column or table helper written out in place."""
+
+    def __init__(self, tree: ast.AST) -> None:
+        self.known = {n.name: n for n in getattr(tree, "body", []) if isinstance(n, ast.FunctionDef) and n.name not in {"upgrade", "downgrade"}}
+        self.depth = 0
+
+    def written_out(self, call: ast.Call) -> list[ast.stmt] | None:
+        helper = self.known.get(call.func.id) if isinstance(call.func, ast.Name) else None
+        if helper is None or self.depth > 5 or any(isinstance(a, ast.Starred) for a in call.args):
+            return None
+        names = [a.arg for a in helper.args.args]
+        given: dict[str, ast.AST | list[ast.expr]] = dict(zip(names[len(names) - len(helper.args.defaults):], helper.args.defaults))
+        given |= {a.arg: d for a, d in zip(helper.args.kwonlyargs, helper.args.kw_defaults) if d is not None}
+        given |= dict(zip(names, call.args)) | {k.arg: k.value for k in call.keywords if k.arg}
+        if helper.args.vararg:
+            given[helper.args.vararg.arg] = call.args[len(names):]
+        body = [Inline(given).visit(copy.deepcopy(part)) for part in helper.body]
+        for i, part in enumerate(body):  # the calls run where the helper is called
+            for n in ast.walk(part):
+                if hasattr(n, "lineno"):
+                    n.lineno, n.col_offset = call.lineno, call.col_offset + i
+        self.depth += 1
+        body = [self.visit(part) for part in body]
+        self.depth -= 1
+        return body
+
+    def visit_Expr(self, node: ast.Expr) -> ast.AST | list[ast.stmt]:
+        body = self.written_out(node.value) if isinstance(node.value, ast.Call) else None
+        return body if body else self.generic_visit(node)
+
+    def visit_Call(self, node: ast.Call) -> ast.AST:
+        body = self.written_out(node)
+        if body and len(body) == 1 and isinstance(body[0], ast.Return) and body[0].value is not None:
+            return body[0].value
+        return self.generic_visit(node)
+
+
 def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
     """op.create_table("name", sa.Column("x", sa.Text(), nullable=False), ...) and the later changes, in upgrade() only."""
     constants = {n.targets[0].id: value for n in getattr(tree, "body", []) if isinstance(n, ast.Assign) and len(n.targets) == 1
                  and isinstance(n.targets[0], ast.Name) and (value := literal(n.value))}
+
+    tree = Helpers(tree).visit(copy.deepcopy(tree))
 
     def words(node: ast.AST | None) -> list[str]:
         items = node.elts if isinstance(node, (ast.List, ast.Tuple)) else [node]
@@ -555,6 +639,8 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                         table.primary = [w for a in arg.args for w in words(a)]
                     elif arg.func.attr == "UniqueConstraint":
                         table.unique.append(frozenset(w for a in arg.args for w in words(a)))
+            if table.columns and name in tables and other_table(tables[name], table):
+                table.name = name = f"{service_of(source)}.{name}"
             if table.columns and name not in tables:
                 tables[name] = table
         elif verb == "create_foreign_key" and len(args) > 3:
@@ -1237,6 +1323,7 @@ def render_data(facts: Facts) -> str:
     if links:
         out += ["## Entity relationships", "", "```mermaid", "erDiagram"]
         label = re.compile(r"[^\w ,]")  # outside the f-string: Python 3.11 takes no backslash in one
+        links = [tuple(f'"{x}"' if "." in x else x for x in link[:2]) + link[2:] for link in links]
         out += [f'    {b} {one}--{many} {a} : "{label.sub("", c)}"' for a, b, one, many, c in links] + ["```", ""]
     else:
         out += ["No foreign key is declared between these tables.", ""]

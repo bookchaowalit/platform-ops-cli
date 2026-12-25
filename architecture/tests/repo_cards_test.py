@@ -323,6 +323,32 @@ def upgrade():
         self.assertEqual([c[2] for c in tables["c"].columns], ["", ""])
         self.assertIn("UNIQUE INDEX (n)", rc.render_data(rc.Facts("o/x", tables=tables)))
 
+    def test_helpers_of_a_revision_are_written_out(self) -> None:
+        tables: dict = {}
+        rc.alembic(rc.ast.parse("""
+def _pk():
+    return sa.Column("id", sa.UUID(), primary_key=True)
+def _ts(name="created_at"):
+    return sa.Column(name, sa.DateTime())
+def _child(table, *cols, checks):
+    op.create_table(table, _pk(), *cols, _ts(), sa.ForeignKeyConstraint(["p"], ["projects.id"], name=f"fk_{table}"), *checks)
+def upgrade():
+    op.create_table("projects", _pk(), _ts(), _ts("updated_at"))
+    _child("costs", sa.Column("p", sa.UUID()), checks=(sa.CheckConstraint("p > 0"),))
+"""), "1.py", tables)
+        self.assertEqual([c[0] for c in tables["projects"].columns], ["id", "created_at", "updated_at"])
+        self.assertEqual(([c[0] for c in tables["costs"].columns], tables["costs"].refs), (["id", "p", "created_at"], [("p", "projects")]))
+        self.assertEqual(len(tables["costs"].constraints), 2)
+
+    def test_two_services_with_a_table_of_one_name(self) -> None:
+        tables: dict = {}
+        rc.read_sql("CREATE TABLE projects (id int PRIMARY KEY, name text);", "services/video/a.sql", tables)
+        rc.read_sql("CREATE TABLE projects (project_id int PRIMARY KEY, name text); CREATE TABLE files (p int REFERENCES projects(project_id));",
+                    "services/hub/b.sql", tables)
+        rc.read_sql("CREATE TABLE projects (id int PRIMARY KEY, name text, extra int);", "services/copy/c.sql", tables)
+        self.assertEqual(sorted(tables), ["files", "hub.projects", "projects"])
+        self.assertEqual(tables["files"].refs, [("p", "hub.projects")])
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
