@@ -94,6 +94,11 @@ def cell(text: Any, limit: int = 160) -> str:
     return "".join(p if p.startswith("`") else p.replace("<", "&lt;") for p in spans) or "—"
 
 
+def rule_cell(rule: str) -> str:
+    """A column rule as code, so a regular expression in it shows as written."""
+    return f"`{code(defaults(rule), 2000)}`" if rule else "—"
+
+
 def note(text: str, limit: int = 1200) -> str:
     """A registry note, cut only after a whole sentence, and saying so."""
     text = re.sub(r"\s+", " ", str(text)).strip()
@@ -359,6 +364,9 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                         if not keys:
                             rules = re.sub(r"\bUNIQUE\b", "", re.sub(r"\bPRIMARY\s+KEY\b", "NOT NULL", rules, flags=re.I), flags=re.I)
                         table.columns.append((column, kind, re.sub(r"\s+", " ", rules).strip()))
+                    if keys:
+                        table.primary, table.unique = list(tables[clean(like.group(1))].primary), list(tables[clean(like.group(1))].unique)
+                        table.constraints += [c for c in tables[clean(like.group(1))].constraints if re.search(r"\bUNIQUE\s*\(", c, re.I)]
                     continue
                 add_part(table, part)
             if known and known.columns:
@@ -448,7 +456,7 @@ def drop_column(table: Table, gone: str) -> None:
 
 def alter(tables: dict[str, Table], table: Table, body: str) -> None:
     for action in split_top(body):
-        if m := re.match(r"ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?(.+)$", action, re.I):
+        if m := re.match(r"ADD\s+(?:COLUMN\s+|(?!CONSTRAINT\b|PRIMARY\b|FOREIGN\b|UNIQUE\b|CHECK\b|EXCLUDE\b))(?:IF\s+NOT\s+EXISTS\s+)?(.+)$", action, re.I):
             added = re.match(r'["`]?(\w+)["`]?\s', m.group(1))  # "IF NOT EXISTS {name}" is filled in at run time; one that is there stays as it is
             if added and added.group(1).upper() != "IF" and clean(added.group(1)) not in {c[0] for c in table.columns}:
                 add_column(table, m.group(1))
@@ -578,6 +586,10 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
 
     tree = Helpers(tree).visit(copy.deepcopy(tree))
 
+    def own(table: str) -> str:
+        """The key of a table this service names, when another service has one of the same name."""
+        return f"{service_of(source)}.{table}" if f"{service_of(source)}.{table}" in tables else table
+
     def words(node: ast.AST | None) -> list[str]:
         items = node.elts if isinstance(node, (ast.List, ast.Tuple)) else [node]
         return [value for i in items if (value := constants.get(i.id) if isinstance(i, ast.Name) else literal(i)) and "{" not in value]
@@ -597,6 +609,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
 
     upgrades = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "upgrade"]
     calls: dict[int, tuple[ast.Call, str, list[ast.expr]]] = {}
+    batched: set[int] = set()
     for scope in upgrades or [tree]:
         batches = {id(n): (item.optional_vars.id, item.context_expr) for w in ast.walk(scope) if isinstance(w, ast.With) for item in w.items
                    if isinstance(item.optional_vars, ast.Name) and isinstance(item.context_expr, ast.Call) and item.context_expr.args
@@ -612,6 +625,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                     calls[id(n)] = (n, verb, [owned, n.args[0]])
             elif id(n) in batches and batches[id(n)][0] == owner:  # with op.batch_alter_table("t") as owner: the table is implied
                 batch = batches[id(n)][1].args[0]
+                batched.add(id(n))
                 named = verb.startswith("create_")
                 calls[id(n)] = (n, verb, [n.args[0], batch, *n.args[1:]] if named else [batch, *n.args])
     for node, verb, args in sorted(calls.values(), key=lambda c: (c[0].lineno, c[0].col_offset)):
@@ -619,7 +633,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
             if sql := next((v for n in ast.walk(args[0]) if (v := constants.get(n.id) if isinstance(n, ast.Name) else literal(n))), None):
                 read_sql(sql, source, tables)
             continue
-        name = (words(args[0]) or [""])[0]
+        name = own((words(args[0]) or [""])[0]) if verb not in {"create_table", "create_foreign_key", "create_index", "create_unique_constraint"} else (words(args[0]) or [""])[0]
         options = {k.arg: k.value for k in node.keywords if k.arg}
         if verb == "create_table" and name:
             table = Table(name, source)
@@ -644,16 +658,21 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
             if table.columns and name not in tables:
                 tables[name] = table
         elif verb == "create_foreign_key" and len(args) > 3:
-            child, parent = words(args[1]), words(args[2])
+            child, parent = [own(w) for w in words(args[1])], [own(w) for w in words(args[2])]
             if child and parent and child[0] in tables:
                 tables[child[0]].refs.append((", ".join(words(args[3])), parent[0]))
                 tables[child[0]].named[name] = ", ".join(words(args[3]))
         elif verb in {"create_index", "create_unique_constraint"} and len(args) > 2:
             unique = verb == "create_unique_constraint" or ast.unparse(options.get("unique", ast.Constant(False))) == "True"
             whole = not any(k.endswith("_where") for k in options)  # a partial index allows repeats outside it
-            if unique and whole and (owner := words(args[1])) and owner[0] in tables and words(args[2]):
+            if unique and whole and (owner := [own(w) for w in words(args[1])]) and owner[0] in tables and words(args[2]):
                 tables[owner[0]].unique.append(frozenset(words(args[2])))
                 tables[owner[0]].named[name] = ", ".join(words(args[2]))
+        elif verb == "drop_index":
+            title = (words(args[-1] if id(node) in batched else args[0]) or [""])[0]
+            for table in tables.values():
+                if columns := table.named.pop(title, ""):
+                    table.unique = [key for key in table.unique if key != frozenset(columns.split(", "))]
         elif name not in tables:
             continue
         elif verb == "add_column" and len(args) > 1 and isinstance(args[1], ast.Call) and args[1].args and isinstance(args[1].args[0], ast.Constant):
@@ -1010,7 +1029,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
         read_deploy(root, facts)
         if (root / "cell.yaml").is_file():
             facts.cell_spec = yaml.safe_load((root / "cell.yaml").read_text()) or {}
-        mounted: dict[str, list[str]] = {}
+        mounted: dict[tuple[str, str], list[str]] = {}
         embedded: list[tuple[str, str]] = []
         revisions: list[tuple[ast.Module, str]] = []
         postgres = any(f.endswith(".sql") and "postgres" in f and usable(f) for f in facts.files)
@@ -1051,7 +1070,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                     continue
                 facts.routes += python_routes(tree, path)
                 for module, places in mounts(tree).items():
-                    mounted[module] = list(dict.fromkeys(mounted.get(module, []) + places))
+                    mounted[service_of(path), module] = list(dict.fromkeys(mounted.get((service_of(path), module), []) + places))
                 if "op." in text:
                     revisions.append((tree, path))
                 undo = {id(n) for d in ast.walk(tree) if isinstance(d, ast.FunctionDef) and d.name == "downgrade" for n in ast.walk(d)}
@@ -1061,6 +1080,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                     undo |= {id(n) for n in ran}
                     undo |= {id(n) for a in ast.walk(tree) if isinstance(a, ast.Assign) and isinstance(a.targets[0], ast.Name) and a.targets[0].id in named
                              for n in ast.walk(a)}
+                # A lone DROP TABLE is not read here: files have no order, and one in a clean-up helper would hide a live table.
                 found = [(node.lineno, value) for node in ast.walk(tree)
                          if id(node) not in undo and (value := literal(node)) and re.search(r"\b(CREATE|ALTER)\s+TABLE\b", value, re.I)]
                 embedded += [(value.replace("{…}.", ""), path) for _, value in sorted(found)]
@@ -1079,7 +1099,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
     for method, path, source in routes:  # grows while it is read: a router mounted twice serves each route twice
         file = Path(source.rsplit(":", 1)[0])
         if file.suffix == ".py" and not (method, path, source) in placed:
-            where = mounted.get(file.parent.name if file.stem == "__init__" else file.stem) or [""]
+            where = mounted.get((service_of(str(file)), file.parent.name if file.stem == "__init__" else file.stem)) or [""]
             routes += [(method, prefix + path, source) for prefix in where[1:]]
             placed.update((method, prefix + path, source) for prefix in where[1:])
             path = where[0] + path
@@ -1335,7 +1355,7 @@ def render_data(facts: Facts) -> str:
     for table in sorted(facts.tables.values(), key=lambda t: t.name):
         out += [f"## {table.name}", "", f"Source `{table.source}`" + (f"; key ({', '.join(dict.fromkeys(table.primary))})" if table.primary else "") + ".", "",
                 "| column | type | rules |", "|---|---|---|"]
-        out += [f"| `{c}` | {cell(k, 80)} | {cell(defaults(r), 2000)} |" for c, k, r in table.columns]
+        out += [f"| `{c}` | {cell(k, 80)} | {rule_cell(r)} |" for c, k, r in table.columns]
         extra = [c for c in table.constraints if not re.match(r"PRIMARY\s+KEY", c, re.I)]
         said = {frozenset(c.strip() for c in names_in(m.group(1)).split(",")) for c in extra if (m := re.search(r"\bUNIQUE\w*\s*\(([^)]*)\)", c, re.I))}
         inline = {frozenset([c]) for c, _, r in table.columns if re.search(r"\bUNIQUE\b|unique=True", r, re.I)}
@@ -1344,7 +1364,7 @@ def render_data(facts: Facts) -> str:
         if table.partial:
             out += ["", "**Incomplete:** the code computes some of these columns (key columns included); read the source."]
         if extra:
-            out += [""] + [f"- `{code(c, 2000)}`" for c in extra]
+            out += [""] + ["- `" + code(c, 2000).replace("\\|", "|") + "`" for c in extra]  # only a table cell needs its pipes escaped
         out.append("")
     return "\n".join(out).rstrip() + "\n"
 
@@ -1554,7 +1574,7 @@ def build(hub: Hub, docs: Path, update: bool = False) -> tuple[dict[str, str], l
     return pages, missing
 
 
-COMMIT_LINE = re.compile(r"(read|at) (at )?`[0-9a-f]{10}`")
+COMMIT_LINE = re.compile(r"(, read|named at each table\)) at `[0-9a-f]{10}`")  # the page's own line; a commit inside a command is a fact
 
 
 def same(old: str, new: str) -> bool:
@@ -1602,7 +1622,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fetch", action="store_true", help="git fetch every clone first")
     parser.add_argument("--check", action="store_true", help="write nothing; exit 1 when a card is stale")
     args = parser.parse_args(argv)
-    if (Path.home() / ".cache" / "solo-empire").resolve() in args.out.resolve().parents:
+    caches = [Path.home() / ".cache" / "solo-empire"] + [Path(p).expanduser() for p in [os.environ.get("SOLO_ARCHITECTURE_SNAPSHOT", "").strip()] if p]
+    if any(c.resolve() in (args.out.resolve(), *args.out.resolve().parents) for c in caches):
         print(f"repo_cards: {args.out} is a read-only snapshot; make a copy with `task arch:pull`", file=sys.stderr)
         return 2
     warnings.simplefilter("ignore", SyntaxWarning)  # from the repositories' own code

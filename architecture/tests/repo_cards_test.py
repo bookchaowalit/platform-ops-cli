@@ -349,6 +349,38 @@ def upgrade():
         self.assertEqual(sorted(tables), ["files", "hub.projects", "projects"])
         self.assertEqual(tables["files"].refs, [("p", "hub.projects")])
 
+    def test_second_service_changes_its_own_table(self) -> None:
+        tables: dict = {}
+        rc.read_sql("CREATE TABLE projects (id int PRIMARY KEY, name text);", "services/video/a.sql", tables)
+        rc.alembic(rc.ast.parse("""
+def upgrade():
+    op.create_table("projects", sa.Column("project_id", sa.Integer(), primary_key=True))
+    op.add_column("projects", sa.Column("extra", sa.Text()))
+    op.create_index("one", "projects", ["extra"], unique=True)
+    op.drop_index("one", table_name="projects")
+"""), "services/hub/versions/1.py", tables)
+        self.assertEqual([c[0] for c in tables["hub.projects"].columns], ["project_id", "extra"])
+        self.assertEqual((len(tables["projects"].columns), tables["hub.projects"].unique), (2, []))
+
+    def test_add_without_column_and_copied_keys(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE a (x int, y int, PRIMARY KEY (x), UNIQUE (y)); CREATE TABLE b (LIKE a INCLUDING ALL);
+            ALTER TABLE a ADD z date; ALTER TABLE a ADD CHECK (x > 0);""", "1.sql", tables)
+        self.assertEqual([c[0] for c in tables["a"].columns], ["x", "y", "z"])
+        self.assertEqual((tables["b"].primary, tables["b"].one_at_most("y")), (["x"], True))
+
+    def test_rules_show_as_written(self) -> None:
+        tables: dict = {}
+        rc.read_sql(r"CREATE TABLE a (k text CHECK (k ~ '^a\.(b|c)$'), n text, CHECK (n ~ 'x|y'));", "1.sql", tables)
+        page = rc.render_data(rc.Facts("o/x", tables=tables))
+        self.assertIn(r"| `k` | text | `CHECK (k ~ '^a\.(b\|c)$')` |", page)
+        self.assertIn("| `n` | text | — |", page)
+        self.assertIn("- `CHECK (n ~ 'x|y')`", page)
+
+    def test_only_the_pages_own_commit_is_ignored(self) -> None:
+        self.assertTrue(rc.same("branch `main`, read at `aaaaaaaaaa`", "branch `main`, read at `bbbbbbbbbb`"))
+        self.assertFalse(rc.same("check out at `aaaaaaaaaa`", "check out at `bbbbbbbbbb`"))
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
