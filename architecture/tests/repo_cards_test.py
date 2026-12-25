@@ -571,6 +571,20 @@ app.include_router(second, prefix="/v2")
         rc.read_sql("CREATE TABLE a (id int PRIMARY KEY); CREATE TABLE b (a_id int REFERENCES a (id), n int, PRIMARY KEY (a_id, n));", "1.sql", tables)
         self.assertIn('a ||--o{ b : "a_id"', rc.render_data(rc.Facts("a/b", tables=tables)))
 
+    def test_the_test_command_takes_a_python_the_package_accepts(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / "tests").mkdir()
+            (root / "tests/test_x.py").write_text("")
+            (root / "uv.lock").write_text("")
+            (root / "pyproject.toml").write_text('[project]\nname = "x"\nrequires-python = ">=3.12"\n')
+            (root / ".github/workflows/ci.yml").write_text('python-version: "3.11"\npython-version: "3.12"\n')
+            facts = rc.Facts("o/x")
+            rc.read_commands(root, facts)
+        self.assertIn("--python 3.12", str(facts.commands))
+        self.assertNotIn("3.11", str(facts.commands))
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 

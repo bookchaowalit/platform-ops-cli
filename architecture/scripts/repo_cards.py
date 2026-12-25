@@ -1094,8 +1094,9 @@ def read_commands(root: Path, facts: Facts) -> None:
             prefix = "" if len(rel.parts) == 1 else f"cd {rel.parent} && "
             # The version CI tests with: a test dependency may have no build for a newer one.
             checks = "\n".join(p.read_text(errors="replace") for p in sorted((root / ".github/workflows").glob("*.y*ml")))
-            tested = re.search(r"python-version:\s*[\"']?(3\.\d+)", checks)
-            extra = (f"--python {tested.group(1)} " if tested else "") + extra
+            least = re.search(r">=\s*3\.(\d+)", str(meta.get("requires-python") or ""))
+            tested = [v for v in re.findall(r"python-version:\s*[\"']?3\.(\d+)", checks) if not least or int(v) >= int(least.group(1))]
+            extra = (f"--python 3.{tested[0]} " if tested else "") + extra
             runner = f"uv run {extra}pytest -q" if (root / rel.parent / "uv.lock").is_file() else "pytest -q"
             facts.commands.insert(0, (prefix + runner, "tests; the repository's own manual wins where it differs"))
         for key, target in (meta.get("scripts") or {}).items():
