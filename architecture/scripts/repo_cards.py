@@ -783,6 +783,12 @@ def read_deploy(root: Path, facts: Facts) -> None:
                     facts.schedules.append((cron, path))
 
 
+def retired_schema(root: Path) -> str:
+    """The folder of the single repository's SQLite schema (retired 2026-10-11), kept by some repositories for test doubles."""
+    dump = root / "infra/database/schema.sql"
+    return "infra/database/" if dump.is_file() and dump.read_text(errors="replace").startswith("-- Solo Empire Database Schema") else ""
+
+
 def read_repo(full_name: str, repo: Path) -> Facts:
     facts = Facts(full_name)
     with tempfile.TemporaryDirectory(prefix="repo-card-") as tmp:
@@ -803,7 +809,10 @@ def read_repo(full_name: str, repo: Path) -> Facts:
         embedded: list[tuple[str, str]] = []
         revisions: list[tuple[ast.Module, str]] = []
         postgres = any(f.endswith(".sql") and "postgres" in f and usable(f) for f in facts.files)
+        retired = retired_schema(root)
         for path in facts.files:
+            if retired and path.startswith(retired):
+                continue
             if postgres and "sqlite" in path:
                 continue  # the schema of the retired SQLite copy, kept for imports
             if path.endswith(".sql") and usable(path) and "rollback" not in path and "down" not in Path(path).stem.split("."):

@@ -195,6 +195,15 @@ def upgrade():
         tree = rc.ast.parse('app = FastAPI()\nif request.url.path.startswith("/v1/service/"): pass')
         self.assertEqual(rc.compared_paths(tree, "a.py"), [])
 
+    def test_retired_sqlite_schema_is_left_out(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            dump = Path(tmp) / "infra/database/schema.sql"
+            dump.parent.mkdir(parents=True)
+            dump.write_text("-- Solo Empire Database Schema\n")
+            self.assertEqual(rc.retired_schema(Path(tmp)), "infra/database/")
+            dump.write_text("-- mine\n")
+            self.assertEqual(rc.retired_schema(Path(tmp)), "")
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
