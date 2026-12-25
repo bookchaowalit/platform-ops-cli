@@ -89,6 +89,16 @@ class FunnelTest(unittest.TestCase):
                             paid("2030-03-21", "buyer-one", work="SEO Monthly Service"))
         self.assertEqual([w["ref"] for w in older["waiting"]], ["BBBBB222"])
 
+    def test_which_later_mail_settles_an_enquiry(self) -> None:
+        enquiry = ordered("2030-03-20", "BBBBB222", "buyer-one", work="Chatbot build")
+        approved = ims.Event("fastwork", "approved", dt.date(2030, 3, 22), None, "THB", ref="BBBBB222", mail_id="3")
+        other = ims.Event("fastwork", "approved", dt.date(2030, 3, 22), None, "THB", ref="AAAAA111", mail_id="3")
+        for later, waits in ((paid("2030-03-21", "buyer-one", work="n8n audit"), ["BBBBB222"]), (other, ["BBBBB222"]),
+                             (paid("2030-03-21", "buyer-one", work="chatbot  build"), []), (approved, []),
+                             (ims.Event("fastwork", "paid", dt.date(2030, 3, 21), 1.0, "THB", buyer="buyer-one", mail_id="2"), [])):
+            with self.subTest(later.stage, work=later.work):
+                self.assertEqual([w["ref"] for w in self.report(enquiry, later)["waiting"]], waits)
+
     def test_two_unknown_kinds_of_work_are_not_the_same_work(self) -> None:
         f = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one", work="made-up review"),
                         paid("2030-01-06", "buyer-one", work="made-up drawing"))
@@ -201,6 +211,9 @@ class MoneyAndPageTest(unittest.TestCase):
         rows = [{"id": n, "source_name": name, "amount": 1000, "revenue_date": "2030-01-02"}
                 for n, name in enumerate(("SEO-MONTHLY", "SEO Monthly Service"), 1)]
         self.assertEqual([(m["kind"], m["sales"]) for m in sr.money(rows, SINCE, TODAY)], [("SEO รายเดือน", 2)])
+        bots = [{"id": n, "source_name": "BOT-1", "description": text, "amount": 1000, "revenue_date": "2030-01-02"}
+                for n, text in enumerate(("", "Business AI Chatbot"), 1)]
+        self.assertEqual([m["sales"] for m in sr.money(bots, SINCE, TODAY)], [2])
 
     def test_a_sale_booked_under_its_offer_code_reaches_its_line(self) -> None:
         rows = sr.money([{"id": 1, "source_name": "aisec", "description": "review of n8n workflows",

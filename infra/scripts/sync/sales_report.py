@@ -86,7 +86,7 @@ class Buyer:
     refs: list[tuple[dt.date, str, str]] = field(default_factory=list)  # (date, order code, kind of work)
     paid: list[tuple[dt.date, str]] = field(default_factory=list)
     returning: bool = False
-    unanswered: bool = True  # the work last asked for was not paid after that enquiry
+    unanswered: bool = True  # no payment or approval of the newest enquiry
 
     @property
     def kind(self) -> str:
@@ -103,13 +103,23 @@ def buyer_key(name: str) -> str:
     return " ".join(name.split()).casefold()
 
 
+def answers(later: ims.Event, enquiry: ims.Event) -> bool:
+    """Whether a later mail settles this very enquiry: its order was approved, or its buyer paid for that work
+    (an approval names the order; a payment names the work, or nothing at all)."""
+    if later.stage == "approved" and enquiry.ref:
+        return later.ref == enquiry.ref
+    return (later.stage == "paid" and bool(later.buyer and enquiry.buyer)
+            and buyer_key(later.buyer or "") == buyer_key(enquiry.buyer or "")
+            and (not later.work or not enquiry.work or buyer_key(later.work) == buyer_key(enquiry.work)))
+
+
 def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
     """Buyers who enquired on or after ``since``, each with the payments that followed."""
     # Gmail ids grow with time (129 of 129 order mails checked against internalDate on 2026-12-25).
     ordered = sorted((e for e in events if e.platform == "fastwork"), key=lambda e: (e.date, e.mail_id))
     payments: dict[str, list[tuple[int, dt.date, str]]] = defaultdict(list)
     first_at: dict[str, int] = {}  # place of the first enquiry in the mail order: a date alone cannot tell which came first
-    last_at: dict[str, int] = {}
+    newest: dict[str, tuple[int, ims.Event]] = {}
     for at, event in enumerate(ordered):
         if event.stage == "paid" and event.buyer:
             payments[buyer_key(event.buyer)].append((at, event.date, ims.work_type("fastwork", event.work)[0]))
@@ -121,12 +131,12 @@ def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
         key = buyer_key(event.buyer) if event.buyer else f"ref:{event.ref}"
         buyer = found.setdefault(key, Buyer(key, event.date))
         first_at.setdefault(key, at)
-        last_at[key] = at
+        newest[key] = (at, event)
         buyer.refs.append((event.date, event.ref or "?", ims.work_type("fastwork", event.work)[0]))
     for buyer in found.values():
         history = payments.get(buyer.key, [])
         buyer.returning = any(at < first_at[buyer.key] for at, _, _ in history)
-        buyer.unanswered = not any(at > last_at[buyer.key] and kind == buyer.refs[-1][2] for at, _, kind in history)
+        buyer.unanswered = not any(answers(event, newest[buyer.key][1]) for event in ordered[newest[buyer.key][0] + 1:])
         buyer.paid = [(day, kind) for at, day, kind in history if at > first_at[buyer.key]]
     return sorted(found.values(), key=lambda b: b.first)
 
@@ -229,6 +239,12 @@ def line_of_code(code: Any) -> str:
     return next((name for name, codes, _ in LINES if head in codes), OTHER_LINE)
 
 
+def kind_of_code(code: str) -> str:
+    """The income watcher's name for the work of an offer code; the line's name when it has none."""
+    line = line_of_code(code)
+    return next((kinds[0] for name, _, kinds in LINES if name == line and kinds), line)
+
+
 def line_of_kind(kind: str) -> str:
     return next((name for name, _, kinds in LINES if kind in kinds or kind == name), OTHER_LINE)
 
@@ -279,9 +295,8 @@ def money(rows: list[dict[str, Any]], since: dt.date, today: dt.date) -> list[di
             continue
         corrected = corrected_row(row, by_id)  # it belongs to the work it corrects
         code = next(iter(str((corrected or row).get("source_name") or "").upper().split()), "")
-        kind = ims.row_work_type(corrected or row)
-        if code in OFFERS and line_of_kind(kind) != line_of_code(code):
-            kind = line_of_code(code)  # the offer code says what was sold, whatever the other words suggest
+        # An offer code says what was sold, whatever the other words suggest.
+        kind = kind_of_code(code) if code in OFFERS else ims.row_work_type(corrected or row)
         key = (kind, row.get("currency") or "THB")
         item = kinds.setdefault(key, {"kind": key[0], "currency": key[1], "sales": 0, "amount": 0.0})
         item["amount"] = round(item["amount"] + ims.signed_amount(row), 2)
