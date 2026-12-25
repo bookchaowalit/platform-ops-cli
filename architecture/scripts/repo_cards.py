@@ -886,7 +886,7 @@ def mounts(tree: ast.AST) -> dict[str, list[str]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
-                own = alias.name if "router" not in alias.name.lower() else (node.module or "").split(".")[-1]
+                own = ".".join([*(node.module or "").split("."), *([] if "router" in alias.name.lower() and node.module else [alias.name])][-2:]).strip(".")
                 origin[alias.asname or alias.name] = own
     def prefix_of(call: ast.Call) -> str:
         prefix = next((k.value for k in call.keywords if k.arg == "prefix"), None)
@@ -911,15 +911,22 @@ def mounts(tree: ast.AST) -> dict[str, list[str]]:
 
 
 def module_of(path: str) -> str:
+    """Its dotted path: v1/router.py and v2/router.py are two modules."""
     file = Path(path)
-    return file.parent.name if file.stem == "__init__" else file.stem
+    return ".".join((file.parent if file.stem == "__init__" else file.with_suffix("")).parts)
+
+
+def mentions(module: str, name: str) -> bool:
+    """An import names a module by the end of its dotted path."""
+    return f".{module}".endswith(f".{name}")
 
 
 def places(module: str, included: dict[str, list[tuple[str, str]]], seen: tuple[str, ...] = ()) -> list[str]:
     """Every prefix a module's routes are served under: a router may be mounted inside a mounted router."""
-    if module in seen or module not in included:
+    named = max((name for name in included if mentions(module, name)), key=len, default="")
+    if module in seen or not named:
         return [""]
-    return list(dict.fromkeys(above + prefix for parent, prefix in included[module] for above in places(parent, included, (*seen, module))))
+    return list(dict.fromkeys(above + prefix for parent, prefix in included[named] for above in places(parent, included, (*seen, module))))
 
 
 SERVED = re.compile(r"^/(api|v\d+|health|healthz|ready|readyz|livez|metrics|mcp|webhooks?|hooks?|internal|events|jobs|store)(/|$)")
@@ -1187,7 +1194,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                     continue
                 facts.routes += python_routes(tree, path)
                 for module, prefixes in mounts(tree).items():
-                    if module != module_of(path):  # python_routes reads a mount in the router's own file
+                    if not mentions(module_of(path), module):  # python_routes reads a mount in the router's own file
                         included.setdefault(service_of(path), {}).setdefault(module, []).extend((module_of(path), prefix) for prefix in prefixes)
                 if "op." in text or re.search(r"^down_revision\b", text, re.M):  # a merge revision has no op. but keeps the order
                     revisions.append((tree, path))
@@ -1480,7 +1487,7 @@ def render_data(facts: Facts) -> str:
     name = slug(facts.full_name)
     out = head(f"{name} data dictionary", f"Tables, columns, constraints and relationships of {facts.full_name}, read from its migrations.",
                ["kb", "data-dictionary", "erd", "generated"], [f"../repos/{name}.md"])
-    out += [f"# {name}: data dictionary", "", f"Read from the migrations and the table definitions in code of `{facts.full_name}` (the source file is named at each table) at `{facts.commit[:10]}`; the live database was not queried.", ""]
+    out += [f"# {name}: data dictionary", "", f"Read from the migrations and the table definitions in code of `{facts.full_name}` (the source file is named at each table); [its card](../repos/{name}.md) names the revision. The live database was not queried.", ""]
     required = {(t.name, c) for t in facts.tables.values() for c, _, r in t.columns if c in t.primary or re.search(r"NOT\s+NULL|nullable=False", r, re.I)}
     links = sorted({(t.name, target, "||" if all((t.name, c.strip()) in required for c in column.split(",")) else "|o",
                      "o|" if t.one_at_most(column) else "o{", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
@@ -1557,6 +1564,7 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
             settings["EMPIRE_PLATFORM_URL"] = settings["EMPIRE_TASKS_API"] = platform = repo["name"]
     names = {slug(n): n for n in all_facts}
     edges: dict[tuple[str, str], str] = {}
+    pinned: list[tuple[str, str, str]] = []  # beside a call to the same repository, not in its place
     for full_name, facts in all_facts.items():
         for host, source in sorted(facts.hosts.items()):
             if host in hosts and hosts[host] != full_name:
@@ -1584,10 +1592,10 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
         for package in sorted(facts.packages):
             owned = package if package in all_facts else names.get(package.split("/")[-1]) if package.startswith("@bookchaowalit") else None
             if owned and owned != full_name:
-                edges.setdefault((full_name, owned), "pinned package")
+                pinned.append((full_name, owned, "pinned package"))
     off = switched_off(hub)
-    return sorted((a, b, OLD + why if b in off and why != "pinned package" and not why.startswith(OLD) else why)
-                  for (a, b), why in edges.items() if b in all_facts)  # only a carded repository can be linked
+    return sorted({(a, b, OLD + why if b in off and why != "pinned package" and not why.startswith(OLD) else why)
+                   for a, b, why in [*((a, b, why) for (a, b), why in edges.items()), *pinned] if b in all_facts})  # only a carded repository can be linked
 
 
 def render_edges(edges: list[tuple[str, str, str]], hub: Hub) -> str:

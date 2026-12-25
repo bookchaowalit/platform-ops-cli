@@ -411,7 +411,7 @@ def upgrade():
 
     def test_router_mounted_inside_a_mounted_router(self) -> None:
         shop = rc.mounts(rc.ast.parse('from app import orders\nrouter = APIRouter(prefix="/shop")\nrouter.include_router(orders.router)\n'))
-        self.assertEqual(shop, {"orders": ["/shop"]})
+        self.assertEqual(shop, {"app.orders": ["/shop"]})
         included = {"orders": [("shop", "/shop")], "shop": [("main", "/v1"), ("main", "/v2")], "loop": [("loop", "/x")]}
         self.assertEqual(rc.places("orders", included), ["/v1/shop", "/v2/shop"])
         self.assertEqual(rc.places("loop", included), ["/x"])
@@ -535,6 +535,16 @@ if (request.method === 'POST' && url.pathname === '/send') return send();
             n int CONSTRAINT positive CHECK (n > 0) DEFAULT 1);
             ALTER TABLE b DROP CONSTRAINT mine; ALTER TABLE b DROP CONSTRAINT positive;""", "1.sql", tables)
         self.assertEqual(([c[2] for c in tables["b"].columns], tables["b"].refs), (["NOT NULL", "DEFAULT 1"], []))
+
+    def test_two_routers_with_the_same_file_name(self) -> None:
+        source = """from api.v1.router import router as first
+from api.v2 import router as second
+app.include_router(first, prefix="/v1")
+app.include_router(second, prefix="/v2")
+"""
+        included = {name: [("api.main", p) for p in prefixes] for name, prefixes in rc.mounts(rc.ast.parse(source)).items()}
+        self.assertEqual(rc.places(rc.module_of("api/v1/router.py"), included), ["/v1"])
+        self.assertEqual(rc.places(rc.module_of("api/v2/__init__.py"), included), ["/v2"])
 
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
