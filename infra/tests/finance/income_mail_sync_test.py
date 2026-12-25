@@ -372,7 +372,7 @@ class ReviewRoundTwoTest(unittest.TestCase):
         ]})
         events, _gaps, _counts = ims.read_events(gmail, dt.date(2030, 3, 1), dt.date(2030, 3, 20), 100)
         self.assertEqual([e.buyer for e in events], ["buyer-alpha"])  # 18:30 UTC is already 21 March in Bangkok
-        query = next(q for q in gmail.queries if q.startswith("from:(hello@fastwork.co OR fastwork.com)"))
+        query = next(q for q in gmail.queries if q.startswith("from:hello@fastwork.co"))
         self.assertIn("after:2030/01/14", query)
         self.assertIn("before:2030/03/22", query)
 
@@ -744,8 +744,9 @@ class FakeGmail:
 
     def search(self, query, limit):
         self.queries.append(query)
-        platform = next(s["platform"] for s in ims.SOURCES if query.startswith(s["query"]))
-        return [f"{platform}:{i}" for i in range(len(self.mails.get(platform, [])))]
+        new = query.startswith("from:fastwork.com ")  # finds the mails given with a sender of their own
+        platform = "fastwork" if new else next(s["platform"] for s in ims.SOURCES if query.startswith(s["query"]))
+        return [f"{platform}:{i}" for i, m in enumerate(self.mails.get(platform, [])) if (len(m) > 3) == new][:limit]
 
     gone: set = set()
 
@@ -1837,8 +1838,13 @@ class NewSenderTest(unittest.TestCase):
         for sender in ("a@fastwork.com.example.org", "a@notfastwork.com", "news@fastwork.co", "",
                        '"noreply@fastwork.com" <a@example.org>', "fastwork.com@example.org"):
             events, gaps, counts = self.read((self.PAID, self.BODY, self.DAY, sender))
-            self.assertEqual((events, gaps), ([], []), sender)
-            self.assertEqual(counts["fastwork"], 1)  # what the search returned, so a full page still shows
+            self.assertEqual((events, gaps, counts["fastwork"]), ([], [], 0), sender)
+
+    def test_new_domain_never_uses_up_the_room_of_booked_mail(self):
+        news = [("News", "x", self.DAY, "news@fastwork.com")] * 5
+        gmail = FakeGmail({"fastwork": [*news, (self.PAID, self.BODY, self.DAY)]})
+        events, _gaps, _counts = ims.read_events(gmail, dt.date(2030, 3, 1), None, 2)
+        self.assertEqual(len(events), 1)
 
 
 if __name__ == "__main__":

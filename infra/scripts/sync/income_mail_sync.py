@@ -124,8 +124,7 @@ SOURCES: list[dict[str, Any]] = [
         # fastwork.co is closing and sellers move to fastwork.com, whose sender address is not known yet:
         # the whole new domain is searched, but its mail is only listed as unread for now. Both domains may
         # tell the same payment, so book from the new one only after its real mails were looked at.
-        "query": "from:(hello@fastwork.co OR fastwork.com)",
-        "senders": ("hello@fastwork.co",), "report_only": ("fastwork.com",),
+        "query": "from:hello@fastwork.co", "report_query": "from:fastwork.com", "report_only": ("fastwork.com",),
         "rules": [
             {"stage": "ignore", "subject": r"ฟรีแลนซ์\s.*ได้ส่งงานให้คุณ",
              "why": "the owner hired a freelancer here (an expense, not income)"},
@@ -1651,12 +1650,14 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
     start = since - dt.timedelta(days=CONTEXT_DAYS)
     for source in SOURCES if sources is None else sources:
         # Gmail cuts after:/before: on Pacific dates; ask one day wider and cut on the Bangkok date below.
-        query = f"{source['query']} after:{start - dt.timedelta(days=1):%Y/%m/%d}"
+        window = f" after:{start - dt.timedelta(days=1):%Y/%m/%d}"
         if until:
-            query += f" before:{until + dt.timedelta(days=2):%Y/%m/%d}"
-        ids = gmail.search(query, limit)
+            window += f" before:{until + dt.timedelta(days=2):%Y/%m/%d}"
+        ids = gmail.search(source["query"] + window, limit)
         counts[source["platform"]] = len(ids)
-        for message_id in ids:
+        # A search of its own, so its mails never use up the room of the ones that are booked.
+        listed = gmail.search(source["report_query"] + window, limit) if "report_query" in source else []
+        for message_id, report_only in [(i, False) for i in ids] + [(i, True) for i in listed]:
             try:
                 message = gmail.message(message_id)
             except urllib.error.HTTPError as exc:
@@ -1666,8 +1667,7 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
                 counts["skipped_gone"] = counts.get("skipped_gone", 0) + 1  # deleted after the search
                 continue
             mail = mail_from_api(message, source["platform"])
-            report_only = sent_by(mail, source.get("report_only", ()))
-            if source.get("senders") and not report_only and not sent_by(mail, source["senders"]):
+            if report_only and not sent_by(mail, source["report_only"]):
                 continue
             if mail.date < start or (until and mail.date > until):
                 continue
