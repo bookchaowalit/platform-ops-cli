@@ -247,12 +247,15 @@ def _payout_fee(rules: Mapping[str, Any], total: Decimal, date: dt.date) -> Deci
     return min(dec(total * Decimal(str(rules["rate"]))), dec(rules["cap"]))
 
 
-def _payout_shares(group: list[Mapping[str, Any]], amount: Decimal) -> dict[str, Decimal]:
-    """What a payout paid for each order whose own credit no mail names: the rest of it, by price."""
+def _payout_shares(group: list[Mapping[str, Any]], amount: Decimal, sold: Mapping[int, Mapping[str, Any]]
+                   ) -> dict[str, Decimal]:
+    """What a payout paid for each order whose own credit no mail names: the rest of it, by the price the
+    ledger has, else the one in the mail."""
     named = sum((dec(o["net"]) for o in group if o.get("net") is not None), ZERO)
     open_orders = [o for o in group if o.get("net") is None]
     rest = amount - named
-    prices = [dec(o.get("gross")) for o in open_orders]
+    prices = [sold[int(o["ledger_row"])]["gross"] if o.get("ledger_row") and int(o["ledger_row"]) in sold
+              else dec(o.get("gross")) for o in open_orders]
     if not open_orders or rest <= 0 or (len(open_orders) > 1 and not all(prices)):
         return {}
     out, left = {}, rest
@@ -366,7 +369,7 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
         if order.get("payout_id"):
             by_payout[order["payout_id"]].append(order)
     share = {uid: value for mail_id, group in by_payout.items() if mail_id in payouts
-             for uid, value in _payout_shares(group, dec(payouts[mail_id]["amount"])).items()}
+             for uid, value in _payout_shares(group, dec(payouts[mail_id]["amount"]), row_info).items()}
     openings = {str(o["order"]): o for o in config.get("opening_orders") or []}
     credited: dict[str, tuple[Decimal, str, str, str]] = {}  # uid -> amount, business, centre, clearing
     for order in sorted(orders, key=lambda o: str(o["uid"])):
@@ -444,7 +447,8 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
             business = business_of(str(order.get("work") or ""), config)
             centre = centre_for(business, config)
             opening = openings.get(str(order.get("ref"))) or openings.get(str(order["uid"]))
-            if opening or order.get("ledger_row") or settled_on < first:
+            # A ledger row of last year on an order first seen this year is another sale of the same name: no opening.
+            if opening or settled_on < first:
                 books.post(f"opening:{order['uid']}", first, currency, "earned in an earlier year, still with the platform",
                            str((opening or {}).get("source") or source),
                            [Line(clearing, debit=net, business=business, cost_centre=centre),
@@ -471,7 +475,11 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
         if payout["platform"] in WALLETS:
             books.flag("wallet_mail", source, "money moved in a payment wallet, not posted", amount, currency)
             continue
-        target = "1290" if exchange else "1100"
+        in_wallet = bool(payout.get("to_wallet"))
+        if in_wallet:
+            books.flag("wallet_mail", source, "paid out to a payment wallet, not to the bank", amount, currency)
+            books.in_transit.append({"uid": source, "amount": amount, "currency": currency})
+        target = OTHER_CLEARING if in_wallet else "1290" if exchange else "1100"
         lines = [Line(target, debit=amount)]
         fee, clean = ZERO, False
         if covered:
@@ -494,13 +502,13 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
             books.flag("unmatched_payout", f"mail:{payout['mail_id']}", "a payout no order explains", amount, currency)
             lines.append(Line("2900", credit=amount))
         books.post(f"payout:{payout['mail_id']}", date, currency, "platform payout", source, lines)
-        if exchange:
+        if exchange and not in_wallet:
             got = dec(exchange["to_amount"])
             books.post(f"exchange:{payout['mail_id']}", date, str(exchange["to_currency"]), "received after conversion",
                        source, [Line("1100", debit=got), Line("1290", credit=got)])
         books.payouts.append({"mail_id": payout["mail_id"], "platform": payout["platform"], "date": date, "amount": amount,
                               "currency": currency, "orders": [o["uid"] for o in by_payout.get(payout["mail_id"], [])],
-                              "credited": total, "fee": fee, "bank_amount": dec(exchange["to_amount"]) if exchange else amount,
+                              "credited": total, "fee": fee, "bank_amount": ZERO if in_wallet else dec(exchange["to_amount"]) if exchange else amount,
                               "bank_currency": str(exchange["to_currency"]) if exchange else currency,
                               "matched": clean})
     sent = {p["mail_id"] for p in books.payouts}

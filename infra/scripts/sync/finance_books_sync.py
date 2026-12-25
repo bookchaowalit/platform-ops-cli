@@ -49,7 +49,7 @@ REFUND = re.compile(r"\brefund(?:ed)?\s+(?:total|amount|receipt)|\btotal refund|
 AMOUNT_PATTERNS = (
     r"Amount paid\s*:?\s*(?P<minus>[-−]\s?)?(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
     r"Invoice amount\s*:?\s*" + NUMBER + r"\s*(?P<code>[A-Z]{3})",
-    r"\bTotal\s*:?\s*(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
+    r"(?<!Sub )(?<!Tax )(?<!VAT )(?<!GST )(?<!Discount )(?<!Shipping )\bTotal\s*:?\s*(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
     r"\bTOTAL\s*(?P<code>THB|USD)\s*" + NUMBER,
     r"ยอดรวม\s*:?\s*(?P<symbol>฿)\s?" + NUMBER,
     r"\bAmount\s*:\s*(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
@@ -117,7 +117,7 @@ def read_receipts(gmail: Any, vendors: list[Mapping[str, Any]], since: dt.date, 
                 continue
             if not since <= mail.date <= until or not re.search(str(vendor.get("subject") or ""), mail.subject, re.IGNORECASE):
                 continue
-            amount = receipt_amount(mail.text)
+            amount = None if re.search(r"\brefund", mail.subject, re.IGNORECASE) else receipt_amount(mail.text)
             out[message_id] = {"mail_id": message_id, "date": mail.date.isoformat(), "vendor": str(vendor["id"]),
                                "amount": amount[0] if amount else None, "currency": amount[1] if amount else None}
     return sorted(out.values(), key=lambda r: (r["date"], r["mail_id"]))
@@ -144,7 +144,9 @@ def near(events: list[income.Event], start: dt.date, until: dt.date) -> list[inc
     orders makes a payout fit more than one choice."""
     keep: set[str] = set()
     for order in income.build_orders(copy.deepcopy(events), until)[0]:
-        done = [order.stages[s] for s in ("approved", "payout") if s in order.stages]
+        # Upwork names no credit: its money can wait there for months, so only a payout closes the order.
+        closing = ("payout",) if order.net is None else ("approved", "payout")
+        done = [order.stages[s] for s in closing if s in order.stages]
         if order.has_money and (not done or min(done) >= start):
             keep |= {e.mail_id for e in order.events}
     return [e for e in events if e.date >= start or e.mail_id in keep]
@@ -178,20 +180,23 @@ def collect(gmail: Any, ledger: Any, config: Mapping[str, Any], year: int, today
     orders = distinct(income.build_orders(events, until)[0])
     rows, _ = ledger.revenue_all()
     matched = income.match_ledger(orders, rows)
-    payouts, exchanges = [], []
+    payouts, exchanges, to_wallet = [], [], set()
     for event in events:
         if event.stage != "payout" or event.amount is None or not since <= event.date <= until:
             continue
         payouts.append(event)
         if event.currency != "THB" and event.platform not in fb.WALLETS:
             try:
-                found = exchange_of(income.message_text(gmail.message(event.mail_id)))
+                text = income.message_text(gmail.message(event.mail_id))
             except urllib.error.HTTPError as exc:
                 if exc.code != 404:
                     raise
                 exc.close()
                 payouts.pop()  # deleted since the search: the same as a mail that was never there
                 continue
+            found = exchange_of(text)
+            if not found and re.search(r"payoneer", text, re.IGNORECASE):
+                to_wallet.add(event.mail_id)
             if found:
                 exchanges.append({"mail_id": event.mail_id, "to_amount": found[0], "to_currency": found[1]})
     keep = ("id", "source_name", "description", "notes", "client_id", "amount", "currency", "revenue_date", "received",
@@ -200,7 +205,7 @@ def collect(gmail: Any, ledger: Any, config: Mapping[str, Any], year: int, today
             "mails": counts,
             "parser_gaps": gaps, "ledger": [{k: r.get(k) for k in keep} for r in rows], "orders": order_rows(orders, matched),
             "payouts": [{"mail_id": e.mail_id, "platform": e.platform, "date": e.date.isoformat(), "amount": e.amount,
-                         "currency": e.currency} for e in payouts],
+                         "currency": e.currency, "to_wallet": e.mail_id in to_wallet} for e in payouts],
             "exchanges": exchanges, "receipts": read_receipts(gmail, list(config.get("vendors") or []), since, until, limit)}
 
 

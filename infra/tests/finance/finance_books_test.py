@@ -183,6 +183,12 @@ class YearEnd(unittest.TestCase):
         for books in (old, new):
             self.assertTrue(all(c["difference"] == 0 for c in fb.reconcile(books)), fb.reconcile(books))
 
+    def test_a_repeated_sale_matched_to_last_years_row_is_reported(self) -> None:
+        books = self.new_year(payouts=[{**self.PAYOUT, "platform": "upwork"}],
+                              orders=[order("U2", None, "p1", 1, "", platform="upwork", stages={"approved": "2031-01-08"})])
+        self.assertEqual(kinds(books), ["unbooked_income"])
+        self.assertNotIn("3900", fb.balances(books, "THB"))
+
     def test_correction_of_a_sale_credited_last_year(self) -> None:
         ledger = [*self.LEDGER, row(2, -100, "2031-01-08", adjusts_revenue_id=1)]
         books = self.new_year(ledger=ledger, payouts=[{**self.PAYOUT, "amount": 891}],
@@ -251,6 +257,14 @@ class NeverGuess(unittest.TestCase):
         self.assertEqual(kinds(books), ["wallet_mail", "wallet_mail"])
         self.assertEqual(fb.balances(books, "USD"), before)
 
+    def test_payout_to_a_wallet_is_not_bank_money(self) -> None:
+        data = evidence(exchanges=[])
+        data["payouts"][2]["to_wallet"] = True
+        books = fb.build(data, CONFIG)
+        self.assertEqual(kinds(books), ["wallet_mail"])
+        self.assertEqual((fb.balances(books, "USD").get("1100", D(0)), fb.balances(books, "USD")["1240"]), (D(0), D("90")))
+        self.assert_reconciles(books)
+
     def test_a_payout_of_two_orders_is_split_by_price(self) -> None:
         data = evidence()
         data["ledger"].append(row(6, 200, "2030-03-02", "alpha work", currency="USD"))
@@ -259,6 +273,9 @@ class NeverGuess(unittest.TestCase):
         data["payouts"][2]["amount"] = 270
         books = fb.build(data, CONFIG)
         self.assertEqual(kinds(books), [])
+        self.assertEqual({s["row"]: s["net"] for s in books.settled if s["currency"] == "USD"}, {5: D("90"), 6: D("180")})
+        data["orders"][3]["gross"], data["orders"][3]["gross_guessed"] = 150, True  # an offer; the ledger has the price
+        books = fb.build(data, CONFIG)
         self.assertEqual({s["row"]: s["net"] for s in books.settled if s["currency"] == "USD"}, {5: D("90"), 6: D("180")})
         self.assertEqual(fb.balances(books, "USD")["1220"], D("0"))
         self.assert_reconciles(books)
@@ -414,12 +431,15 @@ class Documents(unittest.TestCase):
                 ("Total $25.00 Amount paid -$25.00 Amount due $0.00", ("25.00", "USD")),
                 ("Refund Total: $25.00 Amount paid: -$25.00", None), ("Refund Total $25.00", None),
                 ("Amount paid €1\u202f234,56", ("1234.56", "EUR")), ("Amount paid €1 234,56", None),
+                ("Subtotal: $100.00 Tax Total: $7.00 Invoice Total: $107.00", ("107.00", "USD")),
                 ("Amount paid $20.00 123 Main Street", ("20.00", "USD"))):
             self.assertEqual(sync.receipt_amount(text), expected, text)
         self.assertEqual(sync.exchange_of("Amount you should receive: 2,790.00 THB"), ("2790.00", "THB"))
 
     def test_receipts_are_read_once_and_only_inside_the_year(self) -> None:
         class Gmail:
+            subject = "Your receipt"
+
             def search(self, query, limit):
                 return ["m1", "m2"]
 
@@ -429,10 +449,13 @@ class Documents(unittest.TestCase):
                 import base64
                 body = base64.urlsafe_b64encode(b"Amount paid $5.00").decode()
                 return {"id": message_id, "internalDate": str(stamp), "payload": {
-                    "mimeType": "text/plain", "headers": [{"name": "Subject", "value": "Your receipt"}], "body": {"data": body}}}
+                    "mimeType": "text/plain", "headers": [{"name": "Subject", "value": self.subject}], "body": {"data": body}}}
 
         rows = sync.read_receipts(Gmail(), CONFIG["vendors"], dt.date(2030, 1, 1), dt.date(2030, 12, 31), 10)
         self.assertEqual(rows, [{"mail_id": "m1", "date": "2030-03-02", "vendor": "cloud", "amount": "5.00", "currency": "USD"}])
+        Gmail.subject = "Refund receipt"
+        rows = sync.read_receipts(Gmail(), CONFIG["vendors"], dt.date(2030, 1, 1), dt.date(2030, 12, 31), 10)
+        self.assertEqual([r["amount"] for r in rows], [None])
 
     def test_order_rows_carry_the_matched_ledger_row(self) -> None:
         made = ims.Order(platform="fastwork", id="Z1", currency="THB")
@@ -463,6 +486,8 @@ class Documents(unittest.TestCase):
                   mail("approved", "2030-01-05", "ok-open", 900.0, ref="OPEN01", buyer="Bee", net=True)]
         kept = sync.near(events, dt.date(2029, 11, 17), dt.date(2030, 2, 1))
         self.assertEqual([e.mail_id for e in kept], ["paid-open", "ok-open"])
+        waiting = ims.Event("upwork", "approved", dt.date(2029, 9, 5), 100.0, "USD", mail_id="waits", ref="123456", work="x")
+        self.assertIn("waits", [e.mail_id for e in sync.near([*events, waiting], dt.date(2029, 11, 17), dt.date(2030, 2, 1))])
         orders = ims.build_orders(kept, dt.date(2030, 2, 1))[0]
         self.assertEqual([(o.gross, o.net) for o in orders], [(1000.0, 900.0)])
 
