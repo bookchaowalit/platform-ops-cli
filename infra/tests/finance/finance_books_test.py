@@ -438,6 +438,7 @@ class Documents(unittest.TestCase):
                 ("Amount paid €1\u202f234,56", ("1234.56", "EUR")), ("Amount paid €1 234,56", None),
                 ("Subtotal: $100.00 Tax Total: $7.00 Invoice Total: $107.00", ("107.00", "USD")),
                 ("TAX TOTAL USD 7.00 INVOICE TOTAL USD 107.00", ("107.00", "USD")),
+                ("Amount paid: $20.00 Review your refund options", ("20.00", "USD")),
                 ("Your payment was refunded. Amount paid: $20.00", None),
                 ("Amount paid $20.00 123 Main Street", ("20.00", "USD"))):
             self.assertEqual(sync.receipt_amount(text), expected, text)
@@ -484,7 +485,7 @@ class Documents(unittest.TestCase):
         self.assertEqual([k for k in matched], ["upwork:12345-abc-m2"])  # the closest date, not the oldest order
 
     def test_payout_mail_that_names_a_wallet(self) -> None:
-        bodies = {"bank": "Amount you should receive: 2,790.00 THB", "wallet": "Payment method: Payoneer "
+        bodies = {"bank": "Method: Local Bank Amount you should receive: 2,790.00 THB. Switch to Payoneer", "wallet": "Payment method: Payoneer "
                   "Amount you should receive: 90.00 USD"}
         events = [ims.Event("upwork", "payout", dt.date(2030, 1, 5), 90.0, "USD", net=True, mail_id=k) for k in bodies]
 
@@ -515,6 +516,9 @@ class Documents(unittest.TestCase):
         waiting = ims.Event("upwork", "approved", dt.date(2029, 9, 5), 100.0, "USD", mail_id="waits", ref="123456", work="x")
         self.assertIn("waits", [e.mail_id for e in sync.near([*events, waiting], dt.date(2029, 11, 17), dt.date(2030, 2, 1))])
         waiting.amount = None
+        landed = ims.Event("upwork", "payout", dt.date(2030, 1, 5), 90.0, "USD", net=True, mail_id="landed")
+        kept_too = sync.near([*events, waiting, landed], dt.date(2029, 11, 17), dt.date(2030, 2, 1))
+        self.assertIn("waits", [e.mail_id for e in kept_too])  # the only order this payout can be for
         self.assertNotIn("waits", [e.mail_id for e in sync.near([*events, waiting], dt.date(2029, 11, 17), dt.date(2030, 2, 1))])
         orders = ims.build_orders(kept, dt.date(2030, 2, 1))[0]
         self.assertEqual([(o.gross, o.net) for o in orders], [(1000.0, 900.0)])

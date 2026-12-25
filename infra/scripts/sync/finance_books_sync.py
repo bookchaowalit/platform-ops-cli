@@ -45,7 +45,7 @@ MAX_MESSAGES = 5000
 # An order can be paid long before it is approved: mails this far before the year link its payment to its credit.
 LOOKBACK_DAYS = 200
 REFUND = re.compile(r"\brefund(?:ed)?\s+(?:total|amount|receipt)|\btotal refund|\bcredit note\b"
-                    r"|\b(?:was|been|is) refunded|\byour refund\b", re.IGNORECASE)
+                    r"|\b(?:was|been|is) refunded|\byour refund (?:of|has|for)\b", re.IGNORECASE)
 # Tried in order; the first one found is the amount charged (never a list price or a subtotal).
 AMOUNT_PATTERNS = (
     r"Amount paid\s*:?\s*(?P<minus>[-−]\s?)?(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
@@ -147,7 +147,8 @@ def near(events: list[income.Event], start: dt.date, until: dt.date) -> list[inc
     for order in income.build_orders(copy.deepcopy(events), until)[0]:
         # Upwork names no credit: its money can wait there for months, so only a payout closes the order. One with
         # no price either cannot be told from an old payout that was not matched, and would block the new ones.
-        closing = ("payout",) if order.net is None and order.gross is not None else ("approved", "payout")
+        paid_out = order.net is None and (order.gross is not None or "payout" in order.stages)
+        closing = ("payout",) if paid_out else ("approved", "payout")
         done = [order.stages[s] for s in closing if s in order.stages]
         if order.has_money and (not done or min(done) >= start):
             keep |= {e.mail_id for e in order.events}
@@ -197,7 +198,7 @@ def collect(gmail: Any, ledger: Any, config: Mapping[str, Any], year: int, today
                 payouts.pop()  # deleted since the search: the same as a mail that was never there
                 continue
             found = exchange_of(text)
-            if re.search(r"(?:method|to)\s*:?\s*payoneer" if found else "payoneer", text, re.IGNORECASE):
+            if re.search(r"method\s*:?\s*payoneer" if found else "payoneer", text, re.IGNORECASE):
                 to_wallet.add(event.mail_id)
                 found = None
             if found:
