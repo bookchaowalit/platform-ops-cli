@@ -1330,6 +1330,7 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
     out = head(name, str(purpose), ["kb", "repository-card", "generated"], ["../README.md", "../SYSTEMS.md"])
     out += [f"# {name}", "", cell(purpose, 600), "",
             f"- Repository: `{facts.full_name}` ({road.get('visibility', 'visibility not recorded')}), branch `{facts.branch}`, read at `{facts.commit[:10]}`",
+            "- Clone: this is the hub root itself, no second clone inside it" if name == "bookchaowalit-empire" else
             f"- Clone (from the hub root): `{road.get('local_path') or (rows[0]['repo'].get('path') if rows else 'not in the clone plan')}`",
             f"- Lifecycle: {road.get('lifecycle', 'not recorded')}, tier {road.get('tier', 'not recorded')}"]
     if facts.runtimes:
