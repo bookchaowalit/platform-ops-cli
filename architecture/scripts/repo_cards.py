@@ -1358,14 +1358,18 @@ def cell_rules(spec: dict[str, Any]) -> list[str]:
 
 def table_rules(tables: dict[str, Table]) -> list[str]:
     rules = []
+
+    def shown(text: str) -> str:
+        return code(text, 2000).replace("\\|", "|")  # only a table cell needs its pipes escaped
+
     for table in sorted(tables.values(), key=lambda t: t.name):
         for name, _, text in table.columns:
             if m := re.search(r"\bCHECK\s*(\(.*)$", text, re.I):
                 end = balanced(m.group(1), 0)
-                rules.append(f"- `{table.name}.{name}`: `{code(m.group(1)[1: end - 1] if end > 0 else m.group(1), 220)}`")
+                rules.append(f"- `{table.name}.{name}`: `{shown(m.group(1)[1: end - 1] if end > 0 else m.group(1))}`")
         for text in table.constraints:
             if re.search(r"\b(CHECK|UNIQUE|EXCLUDE)(Constraint)?\b", text, re.I):
-                rules.append(f"- `{table.name}`: `{code(text, 2000)}`")
+                rules.append(f"- `{table.name}`: `{shown(text)}`")
     return rules
 
 
@@ -1444,8 +1448,6 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
     if facts.commands:
         out += ["", "| command | what it runs |", "|---|---|"] + [f"| `{code(c, 90)}` | {cell(d, 120)} |" for c, d in facts.commands[:24]]
         if len(facts.commands) > 24:
-            out += ["", f"{len(facts.commands) - 24} more commands are in the repository's own files."]
-        if len(facts.commands) > 24:
             out.append(f"\n{len(facts.commands) - 24} more commands are in the repository.")
     if facts.deploys:
         out += ["", "Build and deploy files: " + ", ".join(dict.fromkeys(facts.deploys)) + "."]
@@ -1487,8 +1489,6 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
     rules = rules or checks
     out += ["", "## Business rules the code enforces", ""]
     out += rules or ["None found in declarations; read the services and tests."]
-    if len(rules) > 60:
-        out.append(f"\n{len(rules) - 60} more rules are in " + (f"the [data dictionary](../data/{name}.md)." if facts.tables else "the repository's `cell.yaml`."))
     out += ["", "## Integrations", ""]
     def linked(names: list[str]) -> str:
         return ", ".join(f"[{slug(t)}]({slug(t)}.md)" for t in dict.fromkeys(names))
