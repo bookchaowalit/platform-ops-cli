@@ -634,8 +634,26 @@ app.include_router(second, prefix="/v2")
         spec.loader.exec_module(guard)
         with tempfile.TemporaryDirectory() as folder:
             page = Path(folder) / "p.md"
-            page.write_text("- `word ~ '[A-Z]([a-z])+'` and [`x`](x.md), [y](y.md)\n")
-            self.assertEqual([link[2] for link in guard.extract_links(page)], ["x.md", "y.md"])
+            page.write_text("- `word ~ '[A-Z]([a-z])+'` and [`x`](x.md), [y](y.md)\n\\` [z](z.md) \\`\n")
+            self.assertEqual([link[2] for link in guard.extract_links(page)], ["x.md", "y.md", "z.md"])
+
+    def test_one_drop_of_several_tables(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE x (id int PRIMARY KEY); CREATE TABLE y (id int PRIMARY KEY); CREATE TABLE z (y int REFERENCES y(id));
+            DROP TABLE IF EXISTS x, y CASCADE;""", "1.sql", tables)
+        self.assertEqual((list(tables), tables["z"].refs, tables["z"].columns), (["z"], [], [("y", "int", "")]))
+
+    def test_an_index_of_another_service_stays(self) -> None:
+        tables: dict = {}
+        for service in "ab":
+            rc.read_sql(f"CREATE TABLE t{service} (n int); CREATE UNIQUE INDEX one ON t{service} (n);", f"services/{service}/1.sql", tables)
+        rc.read_sql("DROP INDEX one;", "services/b/2.sql", tables)
+        self.assertEqual((len(tables["ta"].unique), len(tables["tb"].unique)), (1, 0))
+
+    def test_a_password_after_a_user_name_is_dropped(self) -> None:
+        for flag in ("-u ", "--user=", "--user '", "-u"):
+            self.assertNotIn("hunter", rc.cell(f"curl {flag}me:hunter' https://x.test"))
+        self.assertEqual(rc.plain("sort -u a.txt"), "sort -u a.txt")
 
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")

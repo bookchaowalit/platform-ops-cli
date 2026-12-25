@@ -64,13 +64,14 @@ SECRETISH = re.compile(r"(eyJ[A-Za-z0-9_-]{8,}\.|-----BEGIN|gh[pousr]_[A-Za-z0-9
 
 ASSIGNED = re.compile(r"\b((?:[A-Z][A-Z0-9_]*)?(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|DSN|CREDENTIALS?)[A-Z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
 FLAGGED = re.compile(r"((?<![\w-])--?(?:[a-z0-9]+-)*(?:password|passwd|token|secret|api-?key)[= ])(\"[^\"]*\"|'[^']*'|(?!-)[^\s;&|]+)", re.I)
+SIGN_IN = re.compile(r"((?<![\w-])(?:-u|--user)[= ]?[\"']?[^\s:\"']+:)[^\s\"']+")  # curl -u name:password
 HOME_PATH = re.compile(r"/(?:home|Users)/[\w.-]+")
 SQL_STRING = re.compile(r"'(?:[^']|'')*'")
 
 
 def plain(text: str) -> str:
     """Text copied from code, without assigned secrets and machine paths."""
-    return HOME_PATH.sub("~", FLAGGED.sub(r"\1…", ASSIGNED.sub(r"\1=…", text)))
+    return HOME_PATH.sub("~", SIGN_IN.sub(r"\1…", FLAGGED.sub(r"\1…", ASSIGNED.sub(r"\1=…", text))))
 
 
 def defaults(rule: str) -> str:
@@ -338,6 +339,8 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
     text = re.sub(r"'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*", lambda m: m.group(0) if m.group(0)[0] == "'" else " ", text, flags=re.S)
     text = QUOTED.sub(lambda m: "''" if TABLE_DDL.search(m.group(0)) and not m.group(1) else m.group(0), text)
     events: list[tuple[int, str, re.Match[str]]] = []
+    text = re.sub(r"(DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?)([^;()']*?,[^;()']*?)(\s+CASCADE|\s+RESTRICT)?\s*(?=;|\Z)",
+                  lambda m: ";".join(f"{m.group(1)}{one.strip()}{m.group(3) or ''}" for one in m.group(2).split(",")), text, flags=re.I)  # one statement a table
     for kind, pattern in (("create", CREATE), ("alter", ALTER), ("drop", DROP), ("uncheck", UNCHECK), ("unique", UNIQUE_INDEX), ("unindex", DROP_INDEX)):
         events += [(m.start(), kind, m) for m in pattern.finditer(text)]
     for _, kind, match in sorted(events, key=lambda e: e[0]):
@@ -366,7 +369,7 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                     tables[name].named[clean(title.group(1))] = names_in(match.group(2))
         elif kind == "unindex":
             for table in tables.values():
-                if schema and (table.schema or "public") != schema:  # audit.same is not public.same
+                if schema and (table.schema or "public") != schema or service_of(table.source) != service_of(source):  # audit.same is not public.same
                     continue
                 if columns := table.named.pop(clean(match.group(1)), ""):
                     drop_unique(table, columns)
