@@ -228,6 +228,7 @@ NAME = r'(?:[\w{}"`]+\.)?["`]?[\w{}]+["`]?'
 CREATE = re.compile(rf"CREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?({NAME})\s*\(", re.I)
 ALTER = re.compile(rf"ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?({NAME})\s+((?:'(?:[^']|'')*'|[^;'])+)(?:;|\Z)", re.I)
 DROP = re.compile(rf"DROP\s+TABLE\s+(?:IF\s+EXISTS\s+)?({NAME})", re.I)
+DROP_INDEX = re.compile(rf"DROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?({NAME})", re.I)
 UNIQUE_INDEX = re.compile(rf"CREATE\s+UNIQUE\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?:{NAME}\s+)?ON\s+(?:ONLY\s+)?({NAME})\s*(?:USING\s+\w+\s*)?\(([\w\s,\"]+)\)\s*;", re.I)
 # A migration that looks up and drops every one-column CHECK of a column (the cells' own pattern).
 UNCHECK = re.compile(r"conrelid\s*=\s*'([^']+)'::regclass\s+AND\s+contype\s*=\s*'c'[^;]*?attname\s*=\s*'(\w+)'[^;]*?LOOP\s+EXECUTE\s+format\('ALTER\s+TABLE\s+\S+\s+DROP\s+CONSTRAINT", re.I)
@@ -292,7 +293,7 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
     text = re.sub(r"'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*", lambda m: m.group(0) if m.group(0)[0] == "'" else " ", text, flags=re.S)
     text = QUOTED.sub(lambda m: "''" if TABLE_DDL.search(m.group(0)) and not m.group(1) else m.group(0), text)
     events: list[tuple[int, str, re.Match[str]]] = []
-    for kind, pattern in (("create", CREATE), ("alter", ALTER), ("drop", DROP), ("uncheck", UNCHECK), ("unique", UNIQUE_INDEX)):
+    for kind, pattern in (("create", CREATE), ("alter", ALTER), ("drop", DROP), ("uncheck", UNCHECK), ("unique", UNIQUE_INDEX), ("unindex", DROP_INDEX)):
         events += [(m.start(), kind, m) for m in pattern.finditer(text)]
     for _, kind, match in sorted(events, key=lambda e: e[0]):
         name, schema = clean(match.group(1)), schema_of(match.group(1))
@@ -305,6 +306,12 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
         elif kind == "unique":  # a partial index (WHERE) or an expression does not match the pattern
             if name in tables:
                 tables[name].unique.append(frozenset(c.strip() for c in names_in(match.group(2)).split(",")))
+                if title := re.search(rf"({NAME})\s+ON\s", match.group(0), re.I):
+                    tables[name].named[clean(title.group(1))] = names_in(match.group(2))
+        elif kind == "unindex":
+            for table in tables.values():
+                if columns := table.named.pop(clean(match.group(1)), ""):
+                    table.unique = [key for key in table.unique if key != frozenset(c.strip() for c in columns.split(","))]
         elif kind == "uncheck":
             if name in tables:
                 table, column = tables[name], match.group(2).lower()
@@ -938,8 +945,9 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                     mounted[module] = list(dict.fromkeys(mounted.get(module, []) + places))
                 if "op." in text:
                     revisions.append((tree, path))
+                undo = {id(n) for d in ast.walk(tree) if isinstance(d, ast.FunctionDef) and d.name == "downgrade" for n in ast.walk(d)}
                 found = [(node.lineno, value) for node in ast.walk(tree)
-                         if (value := literal(node)) and re.search(r"\b(CREATE|ALTER)\s+TABLE\b", value, re.I)]
+                         if id(node) not in undo and (value := literal(node)) and re.search(r"\b(CREATE|ALTER)\s+TABLE\b", value, re.I)]
                 embedded += [(value.replace("{…}.", ""), path) for _, value in sorted(found)]
             elif suffix != ".sh":
                 if not NOT_SERVED.search(path):
@@ -1199,7 +1207,8 @@ def render_data(facts: Facts) -> str:
                      "o|" if t.one_at_most(column) else "o{", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
     if links:
         out += ["## Entity relationships", "", "```mermaid", "erDiagram"]
-        out += [f'    {b} {one}--{many} {a} : "{re.sub(r"[^\w ,]", "", c)}"' for a, b, one, many, c in links] + ["```", ""]
+        label = re.compile(r"[^\w ,]")  # outside the f-string: Python 3.11 takes no backslash in one
+        out += [f'    {b} {one}--{many} {a} : "{label.sub("", c)}"' for a, b, one, many, c in links] + ["```", ""]
     else:
         out += ["No foreign key is declared between these tables.", ""]
     if resources := cell_resources(facts.cell_spec):
