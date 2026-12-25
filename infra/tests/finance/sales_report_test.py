@@ -199,7 +199,7 @@ class MoneyAndPageTest(unittest.TestCase):
     def test_the_page_names_no_buyer_and_no_company(self) -> None:
         crm = mock.Mock()
         crm.deals.return_value = [deal(7, "closed_lost", title="Made-up Shop Ltd", client="Made-up Shop Ltd", actual_close_date="2030-03-01")]
-        crm.deal_activities.return_value = [{"outcome": "lost:price"}]
+        crm.deal_activities.return_value = [{"deal_id": 7, "outcome": "lost:price"}]
         crm.quotes.return_value = [{"status": "sent", "client_name": "Made-up Shop Ltd", "created_at": "2030-02-01"}]
         crm.revenue_all.return_value = ([], {})
         events = [ordered("2030-03-20", "AAAAA111", "secretbuyer")]
