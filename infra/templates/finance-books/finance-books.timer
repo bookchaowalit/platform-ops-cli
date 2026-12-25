@@ -1,0 +1,12 @@
+[Unit]
+Description=Rebuild the finance books every Monday morning, after the income watcher
+
+[Timer]
+OnCalendar=Mon *-*-* 09:20:00 Asia/Bangkok
+# WSL sleeps with Windows: run at wake-up when a week was missed.
+Persistent=true
+RandomizedDelaySec=5min
+Unit=finance-books.service
+
+[Install]
+WantedBy=timers.target
