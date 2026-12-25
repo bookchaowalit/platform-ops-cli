@@ -523,6 +523,19 @@ def upgrade():
         self.assertEqual([(b, why.startswith(rc.OLD)) for _, b, why in edges], [("o/alive", False), ("o/gone", True)])
         self.assertIn(("`o/caller` `w.toml`", "names gone", "archived: nothing answers there"), rc.find_drift(facts, hub, Path("/"), edges))
 
+    def test_the_next_branch_does_not_lend_its_method(self) -> None:
+        source = """if (url.pathname === '/health') return ok();
+if (request.method === 'POST' && url.pathname === '/send') return send();
+"""
+        self.assertEqual([r[:2] for r in rc.script_routes(source, "worker.js")], [("ANY", "/health"), ("POST", "/send")])
+
+    def test_dropping_an_inline_rule_by_its_own_name(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE a (id int); CREATE TABLE b (a_id int CONSTRAINT mine REFERENCES a(id) ON DELETE CASCADE NOT NULL,
+            n int CONSTRAINT positive CHECK (n > 0) DEFAULT 1);
+            ALTER TABLE b DROP CONSTRAINT mine; ALTER TABLE b DROP CONSTRAINT positive;""", "1.sql", tables)
+        self.assertEqual(([c[2] for c in tables["b"].columns], tables["b"].refs), (["NOT NULL", "DEFAULT 1"], []))
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
@@ -622,7 +635,7 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("1 repositories without a clone", said)
         kb = self.out / "docs/kb"
         card = (kb / "repos/shop.md").read_text()
-        for part in ("Takes orders from the site", "`/v1/orders`", "`SHOP_REGION`", "Called by: [site](site.md)", "../data/shop.md"):
+        for part in ("Takes orders from the site", "`/v1/orders`", "`SHOP_REGION`", "Used or named by: [site](site.md)", "../data/shop.md"):
             self.assertIn(part, card)
         self.assertIn("[shop](repos/shop.md)", (kb / "SYSTEMS.md").read_text())
         self.assertIn("`acme/lost`", (kb / "REPOSITORIES.md").read_text())

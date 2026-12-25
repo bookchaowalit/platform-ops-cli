@@ -525,7 +525,21 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
                 table.columns = [(c, k, re.sub(r"\bPRIMARY\s+KEY\b\s*", "", r, flags=re.I).strip()) for c, k, r in table.columns]
             table.constraints = [c for c in table.constraints if not re.match(rf'CONSTRAINT\s+"?{named}\b', c, re.I)]
             for i, (column, kind, rules) in enumerate(table.columns):  # PostgreSQL's own names for inline rules
-                if named == f"{table.name}_{column}_check":
+                if given := re.search(rf'\bCONSTRAINT\s+"?{named}"?\s+', rules, re.I):  # x int CONSTRAINT own_name REFERENCES a (id)
+                    before, rule = rules[:given.start()], rules[given.end():]
+                    if re.match(r"CHECK\b", rule, re.I):
+                        rule = rule[max(0, balanced(rule, rule.find("("))):]
+                    elif re.match(r"REFERENCES\b", rule, re.I):
+                        rule = re.sub(rf"\AREFERENCES\s+{NAME}\s*(?:\([^)]*\))?(?:\s+ON\s+(?:DELETE|UPDATE)\s+(?:CASCADE|RESTRICT|NO\s+ACTION|SET\s+NULL|SET\s+DEFAULT))*", "", rule, flags=re.I)
+                        table.refs = [r for r in table.refs if r[0] != column]
+                    else:
+                        if re.match(r"UNIQUE\b", rule, re.I):
+                            drop_unique(table, column)
+                        elif re.match(r"PRIMARY\b", rule, re.I):
+                            table.primary = []
+                        rule = re.sub(r"\A(?:UNIQUE|PRIMARY\s+KEY|NOT\s+NULL)\b", "", rule, flags=re.I)
+                    rules = re.sub(r"\s+", " ", before + rule).strip()
+                elif named == f"{table.name}_{column}_check":
                     rules = without_check(rules)
                 elif named == f"{table.name}_{column}_key":
                     rules = re.sub(r"\bUNIQUE\b\s*", "", rules, flags=re.I).strip()
@@ -928,6 +942,8 @@ def compared_paths(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
             for child in node.body + node.orelse:
                 visit(child, verb)
             return
+        if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not) and re.search(r"\bpath\.startswith\(", ast.unparse(node.operand)):
+            return  # every path but this one
         if isinstance(node, ast.BoolOp) and isinstance(node.op, ast.And):
             for part in node.values:
                 if isinstance(part, ast.Compare) and re.search(r"(method|command)$", ast.unparse(part.left)):
@@ -985,6 +1001,7 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
     elif not source.endswith((".tsx", ".jsx")):
         found = sorted([*JS_PATH.finditer(text), *JS_ONLY.finditer(text)], key=lambda m: m.start())
         for m, after in zip(found, [n.start() for n in found[1:]] + [len(text)]):  # the method is tested beside the path or first in its block
+            after = max(m.end(), text.rfind("\n", 0, after) + 1) if "\n" in text[m.end(): after] else after  # not the line that tests the next path
             near = text[text.rfind("\n", 0, m.start()) + 1: min(after, m.end() + 200)]
             near = re.sub(r"&&\s*[\w.]*\bmethod\s*!==?\s*[\"']\w+[\"']", "", near)  # "and not POST" answers every other method
             verbs = set(re.findall(r"\bmethod\s*[!=]==?\s*[\"'](GET|POST|PUT|PATCH|DELETE)[\"']", near))
@@ -1194,7 +1211,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
         for tree, path in revision_order(revisions):
             alembic(tree, path, facts.tables)
         read_embedded(embedded, facts.tables)
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str, str]] = set()  # two services of one repository may serve the same path
     unique = []
     routes, placed = list(facts.routes), set()
     for method, path, source in routes:  # grows while it is read: a router mounted twice serves each route twice
@@ -1204,8 +1221,9 @@ def read_repo(full_name: str, repo: Path) -> Facts:
             routes += [(method, prefix + path, source) for prefix in where[1:]]
             placed.update((method, prefix + path, source) for prefix in where[1:])
             path = where[0] + path
-        if (method, path) not in seen and not (method == "ANY" and any(p == path for _, p in seen)):
-            seen.add((method, path))
+        service = service_of(str(file))
+        if (service, method, path) not in seen and not (method == "ANY" and any((s, p) == (service, path) for s, _, p in seen)):
+            seen.add((service, method, path))
             unique.append((method, path, source))
     facts.routes = sorted(unique, key=lambda r: (r[1], r[0]))
     return facts
@@ -1426,12 +1444,22 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
     if len(rules) > 60:
         out.append(f"\n{len(rules) - 60} more rules are in " + (f"the [data dictionary](../data/{name}.md)." if facts.tables else "the repository's `cell.yaml`."))
     out += ["", "## Integrations", ""]
-    calls = [e for e in edges if e[0] == facts.full_name and not e[2].startswith(OLD)]
-    called = [e for e in edges if e[1] == facts.full_name and not e[2].startswith(OLD)]
+    def linked(names: list[str]) -> str:
+        return ", ".join(f"[{slug(t)}]({slug(t)}.md)" for t in dict.fromkeys(names))
+
+    def live(why: str) -> bool:
+        return not why.startswith(OLD) and why != "pinned package"
+    pins = [b for a, b, why in edges if a == facts.full_name and why == "pinned package"]
+    pinned_by = [a for a, b, why in edges if b == facts.full_name and why == "pinned package"]
     stale = [e[1] for e in edges if e[0] == facts.full_name and e[2].startswith(OLD)]
     namers = [e[0] for e in edges if e[1] == facts.full_name and e[2].startswith(OLD)]
-    out.append("- Calls: " + (", ".join(f"[{slug(t)}]({slug(t)}.md)" for t in dict.fromkeys(e[1] for e in calls)) or "no owned service found"))
-    out.append("- Called by: " + (", ".join(f"[{slug(t)}]({slug(t)}.md)" for t in dict.fromkeys(e[0] for e in called)) or "no owned caller found"))
+    out.append("- Uses or names (each with its evidence in [DEPENDENCIES.md](../DEPENDENCIES.md); a link or a setting is no proof of calls): "
+               + (linked([b for a, b, why in edges if a == facts.full_name and live(why)]) or "no owned service found"))
+    out.append("- Used or named by: " + (linked([a for a, b, why in edges if b == facts.full_name and live(why)]) or "no owned caller found"))
+    if pins:
+        out.append("- Pins the package of: " + linked(pins))
+    if pinned_by:
+        out.append("- Its package is pinned by: " + linked(pinned_by))
     if stale:
         out.append("- Still named in code or registry but switched off, so a call fails: " + ", ".join(f"[{slug(t)}]({slug(t)}.md)" for t in dict.fromkeys(stale)))
     if namers:
@@ -1514,6 +1542,7 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
     hosts: dict[str, str] = {}
     settings: dict[str, str] = {}
     systems: dict[str, str] = {}
+    status = {row["id"]: row.get("status") for row in hub.systems}
     platform = ""
     for row in hub.systems:
         repo = row.get("repo")
@@ -1534,7 +1563,8 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
                 edges.setdefault((full_name, hosts[host]), f"host `{host}` in `{source}`")
         for system, source in sorted(facts.through.items()):
             if system in systems and systems[system] != full_name:
-                edges.setdefault((full_name, systems[system]), f"through the gateway, in `{source}`")
+                gone = OLD if status.get(system) == "archived" else ""  # its repository may run another system that is online
+                edges.setdefault((full_name, systems[system]), f"{gone}through the gateway, in `{source}`")
         for system in (s for s, repo in systems.items() if repo == full_name):
             for other in (hub.shared.get(system) or {}).get("depends_on") or []:
                 if other in systems and systems[other] != full_name:
@@ -1556,7 +1586,7 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
             if owned and owned != full_name:
                 edges.setdefault((full_name, owned), "pinned package")
     off = switched_off(hub)
-    return sorted((a, b, OLD + why if b in off and why != "pinned package" else why)
+    return sorted((a, b, OLD + why if b in off and why != "pinned package" and not why.startswith(OLD) else why)
                   for (a, b), why in edges.items() if b in all_facts)  # only a carded repository can be linked
 
 
@@ -1769,7 +1799,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--check", action="store_true", help="write no page; exit 1 when a card is stale (--fetch still updates the clones)")
     args = parser.parse_args(argv)
     caches = [Path.home() / ".cache" / "solo-empire"] + [Path(p).expanduser() for p in [os.environ.get("SOLO_ARCHITECTURE_SNAPSHOT", "").strip()] if p]
-    if any(c.resolve() in (args.out.resolve(), *args.out.resolve().parents) for c in caches):
+    places_above = (args.out.resolve(), *args.out.resolve().parents)
+    if any(c.resolve() in places_above for c in caches) or any((p / ".snapshot.json").is_file() for p in places_above):
         print(f"repo_cards: {args.out} is a read-only snapshot; make a copy with `task arch:pull`", file=sys.stderr)
         return 2
     warnings.simplefilter("ignore", SyntaxWarning)  # from the repositories' own code
