@@ -372,7 +372,7 @@ class ReviewRoundTwoTest(unittest.TestCase):
         ]})
         events, _gaps, _counts = ims.read_events(gmail, dt.date(2030, 3, 1), dt.date(2030, 3, 20), 100)
         self.assertEqual([e.buyer for e in events], ["buyer-alpha"])  # 18:30 UTC is already 21 March in Bangkok
-        query = next(q for q in gmail.queries if q.startswith("from:hello@fastwork.co"))
+        query = next(q for q in gmail.queries if q.startswith("from:(hello@fastwork.co OR fastwork.com)"))
         self.assertIn("after:2030/01/14", query)
         self.assertIn("before:2030/03/22", query)
 
@@ -753,11 +753,13 @@ class FakeGmail:
         if message_id in self.gone:
             raise urllib.error.HTTPError(message_id, 404, "gone", None, io.BytesIO(b""))
         platform, index = message_id.split(":")
-        subject, text, day = self.mails[platform][int(index)]
+        subject, text, day, *sender = self.mails[platform][int(index)]
+        sender = sender[0] if sender else "Fastwork <hello@fastwork.co>"
         when = day if "T" in day else day + "T12:00:00+07:00"
         stamp = int(dt.datetime.fromisoformat(when).timestamp() * 1000)
         return {"id": message_id, "internalDate": str(stamp),
-                "payload": {"mimeType": "text/plain", "headers": [{"name": "Subject", "value": subject}],
+                "payload": {"mimeType": "text/plain", "headers": [{"name": "Subject", "value": subject},
+                                                                  {"name": "From", "value": sender}],
                             "body": {"data": base64.urlsafe_b64encode(text.encode()).decode()}}}
 
 
@@ -1808,6 +1810,39 @@ class CodexRoundElevenTest(unittest.TestCase):
         # Run again now: the owner's own correction is the newest, so it is already applied.
         report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
         self.assertEqual(report["adjust"]["outcome"], "skipped")
+
+
+class NewSenderTest(unittest.TestCase):
+    """Fastwork moves from fastwork.co to fastwork.com."""
+
+    PAID = 'ผู้ว่าจ้าง "buyer-alpha" ได้ชำระเงินแล้ว'
+    BODY = "งาน: x\nยอดชำระ: 100.00 บาท"
+    DAY = "2030-03-10"
+
+    def read(self, *mails):
+        return ims.read_events(FakeGmail({"fastwork": list(mails)}), dt.date(2030, 3, 1), None, 100)
+
+    def test_new_domain_is_read(self):
+        for sender in ("Fastwork <noreply@fastwork.com>", "pay@mail.fastwork.com", "Hello@Fastwork.com"):
+            events, gaps, counts = self.read((self.PAID, self.BODY, self.DAY, sender))
+            self.assertEqual(([e.amount for e in events], gaps, counts["fastwork"]), ([100.0], [], 1), sender)
+
+    def test_unknown_wording_is_reported_not_booked(self):
+        events, gaps, _counts = self.read(("You got paid", "THB 100", self.DAY, "noreply@fastwork.com"))
+        self.assertEqual(events, [])
+        self.assertEqual([g["subject"] for g in gaps], ["You got paid"])
+
+    def test_other_senders_are_ignored(self):
+        for sender in ("a@fastwork.com.example.org", "a@notfastwork.com", "news@fastwork.co", "",
+                       '"noreply@fastwork.com" <a@example.org>', "fastwork.com@example.org"):
+            events, gaps, counts = self.read((self.PAID, self.BODY, self.DAY, sender))
+            self.assertEqual((events, gaps, counts["fastwork"]), ([], [], 0), sender)
+
+    def test_same_news_from_both_domains_counts_once(self):
+        old = (self.PAID, self.BODY, self.DAY)
+        new = (*old, "noreply@fastwork.com")
+        self.assertEqual(len(self.read(old, new)[0]), 1)
+        self.assertEqual(len(self.read(old, old)[0]), 2)  # two equal payments told by one domain stay two
 
 
 if __name__ == "__main__":

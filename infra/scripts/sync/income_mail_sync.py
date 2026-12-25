@@ -76,6 +76,7 @@ import urllib.error
 import urllib.parse
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
@@ -120,7 +121,10 @@ AMOUNT = r"(?P<amount>" + AMOUNT_RE + ")"
 SOURCES: list[dict[str, Any]] = [
     {
         "platform": "fastwork", "label": "Fastwork", "currency": "THB",
-        "query": "from:hello@fastwork.co",
+        # fastwork.co is closing and sellers move to fastwork.com, whose sender address is not known yet:
+        # the whole new domain is searched, and what no rule reads is reported as unread.
+        "query": "from:(hello@fastwork.co OR fastwork.com)",
+        "senders": ("hello@fastwork.co", "fastwork.com"),
         "rules": [
             {"stage": "ignore", "subject": r"ฟรีแลนซ์\s.*ได้ส่งงานให้คุณ",
              "why": "the owner hired a freelancer here (an expense, not income)"},
@@ -230,6 +234,7 @@ class Mail:
     date: dt.date
     subject: str
     text: str
+    sender: str = ""  # the bare address of the From header, lower case
 
 
 @dataclass
@@ -294,7 +299,20 @@ def mail_from_api(message: dict[str, Any], platform: str) -> Mail:
     headers = {h["name"].lower(): h["value"] for h in (message.get("payload") or {}).get("headers") or []}
     stamp = int(message.get("internalDate") or 0) / 1000
     date = dt.datetime.fromtimestamp(stamp, BANGKOK).date()
-    return Mail(message["id"], platform, date, headers.get("subject", ""), message_text(message))
+    sender = parseaddr(headers.get("from", ""))[1].lower()
+    return Mail(message["id"], platform, date, headers.get("subject", ""), message_text(message), sender)
+
+
+def from_source(mail: Mail, source: dict[str, Any]) -> bool:
+    """Whether the sender is one the source names: a full address, or a domain with its subdomains.
+
+    Gmail matches ``from:`` on words, so a lookalike (fastwork.com.example.org) can come back too."""
+    allowed = source.get("senders")
+    if not allowed:
+        return True
+    domain = mail.sender.rpartition("@")[2]
+    return any(mail.sender == name if "@" in name else domain == name or domain.endswith("." + name)
+               for name in allowed)
 
 
 def parse_mail(mail: Mail, source: dict[str, Any]) -> Event | str | None:
@@ -1640,6 +1658,7 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
             query += f" before:{until + dt.timedelta(days=2):%Y/%m/%d}"
         ids = gmail.search(query, limit)
         counts[source["platform"]] = len(ids)
+        told: dict[tuple[Any, ...], str] = {}  # what a mail said -> the domain that said it first
         for message_id in ids:
             try:
                 message = gmail.message(message_id)
@@ -1650,11 +1669,18 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
                 counts["skipped_gone"] = counts.get("skipped_gone", 0) + 1  # deleted after the search
                 continue
             mail = mail_from_api(message, source["platform"])
+            if not from_source(mail, source):
+                counts[source["platform"]] -= 1
+                continue
             if mail.date < start or (until and mail.date > until):
                 continue
             parsed = parse_mail(mail, source)
             if isinstance(parsed, Event):
-                events.append(parsed)
+                # During a move both domains may tell the same news: it is one event, never two incomes.
+                news = (parsed.stage, parsed.date, parsed.amount, parsed.currency, parsed.ref, parsed.buyer, parsed.work)
+                domain = mail.sender.rpartition("@")[2]
+                if told.setdefault(news, domain) == domain:
+                    events.append(parsed)
             elif parsed == "unparsed" and mail.date >= since:
                 gaps.append({"platform": source["platform"], "date": mail.date.isoformat(), "subject": mail.subject})
     return events, gaps, counts
