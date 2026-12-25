@@ -323,9 +323,7 @@ def drop_unique(table: Table, columns: str) -> None:
 
 def other_schema(known: Table, table: Table) -> bool:
     """``audit.a`` beside ``public.a``, or after a plain ``a``; ``public`` is where a plain name usually goes."""
-    if known.schema and table.schema:
-        return known.schema != table.schema
-    return table.schema not in {"", "public"}
+    return (known.schema or "public") != (table.schema or "public")
 
 
 def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
@@ -346,7 +344,11 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
         if kind == "drop":
             tables.pop(name, None)
             if re.match(r"[^;]*\bCASCADE\b", text[match.end():], re.I):
+                gone = re.compile(rf"\s*\bREFERENCES\s+(?:[\w\"`]+\.)?[\"`]?{re.escape(name.split('.')[-1])}\b[\"`]?\s*(?:\([^)]*\))?(?:\s*ON\s+(?:DELETE|UPDATE)\s+(?:CASCADE|RESTRICT|NO\s+ACTION|SET\s+NULL|SET\s+DEFAULT))*", re.I)
                 for table in tables.values():
+                    held = {r[0] for r in table.refs if r[1] == name}
+                    table.columns = [(c, kind, gone.sub("", rules).strip() if c in held else rules) for c, kind, rules in table.columns]
+                    table.constraints = [c for c in table.constraints if not (held and re.search(r"\bFOREIGN\s+KEY\b", c, re.I) and gone.search(c))]
                     table.refs = [r for r in table.refs if r[1] != name]
         elif kind == "unique":  # a partial index (WHERE) or an expression does not match the pattern
             if name in tables:
@@ -373,10 +375,11 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                 if part.strip().startswith("{"):
                     table.partial = True
                     continue
-                if (like := re.match(rf"LIKE\s+({NAME})", part, re.I)) and clean(like.group(1)) in tables:
+                if (like := re.match(rf"LIKE\s+({NAME})", part, re.I)) and (
+                        model := tables.get(qualified(like.group(1))) or tables.get(clean(like.group(1)))):
                     keys = re.search(r"INCLUDING\s+(?:ALL|INDEXES)", part, re.I)  # without it PostgreSQL copies NOT NULL but no key; never a foreign key
                     asked = {w.upper() for w in re.findall(r"INCLUDING\s+(\w+)", part, re.I)}
-                    for column, kind, rules in tables[clean(like.group(1))].columns:
+                    for column, kind, rules in model.columns:
                         if not asked & {"ALL", "DEFAULTS"}:
                             rules = re.sub(r"\bDEFAULT\s+(?:'(?:[^']|'')*'|[\w.]+(?:\([^)]*\))?)(?:::\w+)?", "", rules, flags=re.I)
                         if not asked & {"ALL", "CONSTRAINTS"}:
@@ -386,13 +389,19 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                             rules = re.sub(r"\bUNIQUE\b", "", re.sub(r"\bPRIMARY\s+KEY\b", "NOT NULL", rules, flags=re.I), flags=re.I)
                         table.columns.append((column, kind, re.sub(r"\s+", " ", rules).strip()))
                     if keys:
-                        table.primary, table.unique = list(tables[clean(like.group(1))].primary), list(tables[clean(like.group(1))].unique)
-                        table.constraints += [c for c in tables[clean(like.group(1))].constraints if re.search(r"\bUNIQUE\s*\(", c, re.I)]
+                        table.primary, table.unique = list(model.primary), list(model.unique)
+                        table.constraints += [c for c in model.constraints if re.search(r"\bUNIQUE\s*\(", c, re.I)]
                     continue
                 add_part(table, part)
             if known and known.columns:
                 if table.columns and other_schema(known, table):
-                    table.name = name = f"{schema}.{name}"
+                    if schema:
+                        table.name = name = f"{schema}.{name}"
+                    else:  # audit.events came first: it keeps its schema in the name, the plain one gets the plain name
+                        known.name = f"{known.schema}.{name}"
+                        tables[known.name] = tables.pop(name)
+                        for other in tables.values():
+                            other.refs = [(c, known.name if target == name else target) for c, target in other.refs]
                 elif table.columns and other_table(known, table):
                     table.name = name = f"{service_of(source)}.{name}"
                 else:
@@ -636,6 +645,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
             table.primary.append(column)
         if "unique=True" in rules:
             table.unique.append(frozenset([column]))
+        table.constraints += [re.sub(r"\bsa\.", "", ast.unparse(a)) for a in arg.args[1:] if isinstance(a, ast.Call) and ast.unparse(a.func).endswith("CheckConstraint")]
         for target in re.findall(r"ForeignKey\('([\w.]+)\.\w+'", ast.unparse(arg)):
             table.refs.append((column, target.split(".")[-1]))
 
@@ -688,7 +698,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                         table.primary = [w for a in arg.args for w in words(a)]
                     elif arg.func.attr == "UniqueConstraint":
                         table.unique.append(frozenset(w for a in arg.args for w in words(a)))
-            if table.columns and name in tables and other_schema(tables[name], table):
+            if table.columns and schema and name in tables and other_schema(tables[name], table):
                 table.name = name = f"{schema}.{name}"
             elif table.columns and name in tables and other_table(tables[name], table):
                 table.name = name = f"{service_of(source)}.{name}"
@@ -967,6 +977,7 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
         found = sorted([*JS_PATH.finditer(text), *JS_ONLY.finditer(text)], key=lambda m: m.start())
         for m, after in zip(found, [n.start() for n in found[1:]] + [len(text)]):  # the method is tested beside the path or first in its block
             near = text[text.rfind("\n", 0, m.start()) + 1: min(after, m.end() + 200)]
+            near = re.sub(r"&&\s*[\w.]*\bmethod\s*!==?\s*[\"']\w+[\"']", "", near)  # "and not POST" answers every other method
             verbs = set(re.findall(r"\bmethod\s*[!=]==?\s*[\"'](GET|POST|PUT|PATCH|DELETE)[\"']", near))
             out.append((verbs.pop() if len(verbs) == 1 else "ANY", m.group(1), f"{source}:{line(m.start())}"))
     return out
@@ -1282,7 +1293,7 @@ def table_rules(tables: dict[str, Table]) -> list[str]:
                 end = balanced(m.group(1), 0)
                 rules.append(f"- `{table.name}.{name}`: `{code(m.group(1)[1: end - 1] if end > 0 else m.group(1), 220)}`")
         for text in table.constraints:
-            if re.search(r"\b(CHECK|UNIQUE|EXCLUDE)\b", text, re.I):
+            if re.search(r"\b(CHECK|UNIQUE|EXCLUDE)(Constraint)?\b", text, re.I):
                 rules.append(f"- `{table.name}`: `{code(text, 2000)}`")
     return rules
 

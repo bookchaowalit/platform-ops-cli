@@ -460,6 +460,36 @@ def upgrade():
 """), "1.py", tables)
         self.assertTrue(tables["a"].one_at_most("y"))
 
+    def test_a_guard_that_excludes_a_method(self) -> None:
+        source = """if (pathname === '/healthz' && request.method !== 'POST') { return ok(); }
+if (pathname === '/send') {
+  if (request.method !== 'POST') return refuse();
+}
+"""
+        self.assertEqual([r[:2] for r in rc.script_routes(source, "worker.js")], [("ANY", "/healthz"), ("POST", "/send")])
+
+    def test_one_table_name_in_two_schemas(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE audit.events (at date); CREATE TABLE events (id int);
+            CREATE TABLE copy (LIKE audit.events); ALTER TABLE audit.events ADD COLUMN who text;""", "1.sql", tables)
+        self.assertEqual({n: [c[0] for c in t.columns] for n, t in tables.items()},
+                         {"audit.events": ["at", "who"], "events": ["id"], "copy": ["at"]})
+
+    def test_a_cascaded_drop_takes_the_reference_out_of_the_dictionary(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE a (id int); CREATE TABLE b (a_id int NOT NULL REFERENCES a(id) ON DELETE CASCADE, c int);
+            DROP TABLE a CASCADE;""", "1.sql", tables)
+        self.assertEqual((tables["b"].columns[0][2], tables["b"].refs), ("NOT NULL", []))
+
+    def test_alembic_checks_are_rules(self) -> None:
+        tables: dict = {}
+        rc.alembic(rc.ast.parse("""
+def upgrade():
+    op.create_table("a", sa.Column("p", sa.Integer(), sa.CheckConstraint("p < 9")), sa.CheckConstraint("p > 0", name="positive"))
+"""), "1.py", tables)
+        rules = " ".join(rc.table_rules(tables))
+        self.assertTrue("p < 9" in rules and "p > 0" in rules)
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
