@@ -165,29 +165,27 @@ def add_months(day: dt.date, months: int) -> dt.date:
 
 
 def assign_payments(customers: list[dict[str, Any]], rows: list[dict[str, Any]]) -> tuple[dict[str, list[dict]], list[int]]:
-    """(customer id -> payments oldest first, ids of the revenue rows that belong to nobody).
+    """(customer id -> payments oldest first, ids of the ledger rows that belong to nobody).
 
-    Adjustments, refunds and dispute rows (signed as stored) are added to the revenue row their chain leads
-    to; a payment that was given back in full is no purchase. A row goes to its CRM client; only a row without
+    Adjustments, top-ups, refunds and dispute rows (signed as stored) are added to the revenue row their
+    chain leads to, so an amount can end at zero or below: income, but no purchase. A row goes to its CRM client; only a row without
     one goes to the single customer whose ``match`` text is in it (two that match leave it unassigned)."""
     by_client = {int(c["crm_client"]): c["id"] for c in customers if c.get("crm_client")}
-    net: dict[int, float] = defaultdict(float)
+    from income_mail_sync import root_row  # noqa: PLC0415 - the ledger's own rule for what a row corrects
+
     by_id = {int(r["id"]): r for r in rows}
-    orphans = []
+    net: dict[int, float] = defaultdict(float)
+    orphans, corrections = [], set()
     for r in rows:
-        if (r.get("entry_type") or "revenue") == "revenue":
-            continue
-        root, seen = r, set()
-        while root and (root.get("entry_type") or "revenue") != "revenue" and int(root["id"]) not in seen:
-            seen.add(int(root["id"]))
-            root = by_id.get(int(root.get("adjusts_revenue_id") or 0))
-        if root and (root.get("entry_type") or "revenue") == "revenue":
+        root = root_row(r, by_id)
+        if int(root["id"]) != int(r["id"]) and (root.get("entry_type") or "revenue") == "revenue":
             net[int(root["id"])] += float(r["amount"])
-        else:
+            corrections.add(int(r["id"]))
+        elif (r.get("entry_type") or "revenue") != "revenue":
             orphans.append(int(r["id"]))
     out: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
-        if (r.get("entry_type") or "revenue") != "revenue":
+        if (r.get("entry_type") or "revenue") != "revenue" or int(r["id"]) in corrections:
             continue
         owner = by_client.get(int(r["client_id"])) if r.get("client_id") else None
         if owner is None and not r.get("client_id"):
@@ -197,11 +195,8 @@ def assign_payments(customers: list[dict[str, Any]], rows: list[dict[str, Any]])
         if owner is None:
             orphans.append(int(r["id"]))
             continue
-        amount = round(float(r["amount"]) + net[int(r["id"])], 2)
-        if amount <= 0:
-            continue
         out[owner].append({"id": int(r["id"]), "date": dt.date.fromisoformat(str(r["revenue_date"])[:10]),
-                           "amount": amount,
+                           "amount": round(float(r["amount"]) + net[int(r["id"])], 2),
                            "currency": (r.get("currency") or "THB").upper(), "received": bool(r.get("received"))})
     for payments in out.values():
         payments.sort(key=lambda p: (p["date"], p["id"]))
@@ -286,6 +281,7 @@ def parse_ticket(task: dict[str, Any], now: dt.datetime, holidays: set[dt.date] 
         "first_ok": None if past or (not responded and first <= first_limit) else first <= first_limit,
         "fix_ok": None if past or fix_limit is None or (solved is None and fix <= fix_limit) else fix <= fix_limit,
         "waiting": "wait:customer" in tags, "history": past,
+        "unanswered": not past and not is_open and not responded,  # closed, but nobody wrote down the first answer
     }
 
 
@@ -334,7 +330,7 @@ def health(customer: dict[str, Any], payments: list[dict], tickets: list[dict[st
     if paid and customer["cycle_months"]:
         late = (today - add_months(paid[-1]["date"], customer["cycle_months"])).days
         parts["payment"] = 100 if late <= 0 else 70 if late <= 7 else 35 if late <= 30 else 0
-    elif payments:
+    elif payments and not customer["cycle_months"]:
         parts["payment"] = 100 if len(payments) >= 2 else 70
     stars = [r["stars"] for r in customer["ratings"] if (today - r["date"]).days <= RATING_FRESH]
     stars += [t["csat"] for t in tickets if t["csat"]]
@@ -409,12 +405,13 @@ def build_report(register: dict[str, Any], rows: list[dict[str, Any]], tasks: li
     lines = []
     for c in customers:
         mine = payments.get(c["id"], [])
-        for p in mine:
+        for p in mine:  # all of them: a chargeback with its fee is a loss and counts as one
             if p["date"] > year_ago:
                 if p["currency"] == "THB":
                     income[c["id"]] += p["amount"]
                 else:
                     foreign[p["currency"]] += p["amount"]
+        mine = [p for p in mine if p["amount"] > 0]
         own = [t for t in tickets if ticket_customer(t, customers) == c["id"]]
         renewal, fees = next_renewal(c, mine), cycle_payments(c, mine)
         level, why = churn(c, mine, own, renewal, today) if c["status"] != "past" else ("-", [])
@@ -547,6 +544,7 @@ def render(report: dict[str, Any]) -> str:
              if not x["payments"] and x["customer"]["status"] != "trial"]
     known = [x["customer"] for x in lines]
     gaps += [f"- เรื่อง {t['ref']} ไม่ได้ผูกกับลูกค้าในทะเบียน" for t in report["tickets"] if not ticket_customer(t, known)]
+    gaps += [f"- เรื่อง {t['ref']} ปิดแล้วแต่ไม่ได้บันทึกเวลาตอบครั้งแรก" for t in report["tickets"] if t["unanswered"]]
     out += ["", "## ข้อมูลที่ต้องตามเก็บ", "", *(gaps or ["ไม่มี"])]
     return "\n".join(out) + "\n"
 
@@ -605,8 +603,10 @@ def send_alert(report: dict[str, Any], *, state_file: Path | None = None,
                              "notification_type": "platform_check", "severity": "warning", "channel": "console",
                              "metadata": {"source": "customer_success", "items": len(sent)},
                              "dedupe_key": f"customer-success:{today}"})
+    # Any other outcome is an alert of today that was queued before: what it said is not known, so tell again tomorrow.
+    done = set(sent) if outcome == "created" else set()
     state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    state_file.write_text(json.dumps({"notified": sorted(told | set(sent)), "last_alert": today}, indent=1), encoding="utf-8")
+    state_file.write_text(json.dumps({"notified": sorted(told | done), "last_alert": today}, indent=1), encoding="utf-8")
     return f"alert {outcome} ({len(sent)} items)"
 
 
@@ -642,7 +642,8 @@ def ticket_fields(args: argparse.Namespace, customers: list[dict[str, Any]], num
 
 @contextlib.contextmanager
 def record_lock(path: Path | None = None) -> Iterator[None]:
-    """One writer at a time on this machine: the ticket number is read, then used."""
+    """One writer at a time: the ticket number is read, then used. The task token lives on one machine only
+    (the workstation), so a lock on that machine is enough."""
     path = path or STATE_FILE.parent / "record.lock"
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with path.open("w") as handle:
@@ -705,7 +706,7 @@ def main(argv: list[str] | None = None, *, store: Any = None, ledger: Any = None
         if tasks is None:
             from task_store import open_task_store  # noqa: PLC0415
             tasks = open_task_store(None, "owner-cli", channel="cli")
-        tickets = tasks.list(project="support")
+        tickets = tasks.list(project="support", include_archived=True)
         if args.command == "report":
             if ledger is None:
                 from crm_ledger import open_crm_ledger  # noqa: PLC0415
@@ -719,7 +720,7 @@ def main(argv: list[str] | None = None, *, store: Any = None, ledger: Any = None
         today = now.astimezone(BANGKOK).date()
         try:
             with record_lock() if args.yes else contextlib.nullcontext():
-                number = next_ticket_id(tasks.list(project="support") if args.yes else tickets, today)
+                number = next_ticket_id(tasks.list(project="support", include_archived=True) if args.yes else tickets, today)
                 fields = ticket_fields(args, register["customers"], number)
                 print(json.dumps({"ticket": number, **fields}, ensure_ascii=False, indent=2))
                 if not args.yes:

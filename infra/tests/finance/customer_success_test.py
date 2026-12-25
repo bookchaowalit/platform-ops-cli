@@ -90,8 +90,25 @@ class Money(unittest.TestCase):
                 row(4, "2030-02-04", 500, client_id=101), row(5, "2030-02-05", -500, entry_type="dispute", adjusts_revenue_id=4),
                 row(6, "2030-02-05", -9, entry_type="refund")]
         paid, orphans = cs.assign_payments(customers, rows)
-        self.assertEqual([(p["id"], p["amount"]) for p in paid["demo-shop"]], [(1, 700)])
+        self.assertEqual([(p["id"], p["amount"]) for p in paid["demo-shop"]], [(1, 700), (4, 0)])
         self.assertEqual(orphans, [6])
+
+    def test_a_chargeback_with_its_fee_is_a_loss_and_no_purchase(self):
+        rows = [row(1, "2030-02-01", 1000, client_id=101), row(2, "2030-02-05", -1000, entry_type="dispute", adjusts_revenue_id=1),
+                row(3, "2030-02-05", -15, entry_type="dispute_fee", adjusts_revenue_id=1)]
+        got = cs.build_report(register(SHOP), rows, [], NOW)["metrics"]
+        self.assertEqual((got["income"], got["mrr"], got["buyers"]), (-15, 0, 0))
+
+    def test_an_old_top_up_belongs_to_its_payment(self):
+        rows = [row(1, "2030-03-01", 1000, client_id=101), row(2, "2030-03-02", 200, client_id=101, idempotency_key="fastwork-mail-v1:fix:1")]
+        report = cs.build_report(register(SHOP), rows, [], NOW)
+        self.assertEqual((report["metrics"]["mrr"], report["metrics"]["repeat"], report["lines"][0]["renewal"]),
+                         (1200, 0, dt.date(2030, 4, 1)))
+
+    def test_one_time_fees_alone_say_nothing_about_a_monthly_customer(self):
+        shop = register("- {id: demo-shop, status: active, cycle_months: 1, one_off: [1, 2]}")["customers"][0]
+        paid = [{"id": n, "date": TODAY, "amount": 5} for n in (1, 2)]
+        self.assertIsNone(cs.health(shop, paid, [], TODAY)["parts"]["payment"])
 
     def test_a_row_of_another_crm_client_is_never_matched_by_text(self):
         customers = register("- {id: one-shop, match: [demo shop], status: past}")["customers"]
@@ -165,7 +182,7 @@ class Tickets(unittest.TestCase):
 
     def test_closing_without_an_answer_on_record_is_not_an_answer_in_time(self):
         quick = cs.parse_ticket(task(1, [], "2030-03-05T04:00:00Z", priority=1, status="done", completed_at="2030-03-05T05:00:00Z"), NOW)
-        self.assertIsNone(quick["first_ok"])
+        self.assertEqual((quick["first_ok"], quick["unanswered"]), (None, True))
         slow = cs.parse_ticket(task(2, [], "2030-03-04T04:00:00Z", priority=1, status="done", completed_at="2030-03-05T05:00:00Z"), NOW)
         self.assertIs(slow["first_ok"], False)
 
@@ -234,7 +251,7 @@ class Tasks:
         self.items, self.written = list(items), []
 
     def list(self, **filters):
-        assert filters == {"project": "support"}
+        assert filters == {"project": "support", "include_archived": True}
         return self.items
 
     def upsert_external(self, source, external_id, fields):
@@ -355,6 +372,14 @@ class Commands(unittest.TestCase):
                 report["today"] += dt.timedelta(days=1)
         self.assertTrue(all(len(m) <= cs.MESSAGE_LIMIT for m in sent))
         self.assertEqual([sum(f"demo-{n}:" in m for m in sent) for n in range(12)], [1] * 12)
+
+    def test_an_alert_queued_before_a_crash_does_not_hide_a_new_one(self):
+        report = cs.build_report(register("- {id: demo, status: active, next_step: {what: call, due: 2030-03-01}}"), [], [], NOW)
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            cs.send_alert(report, state_file=state, queue=lambda _f: ("existing", {}))
+            report["today"] += dt.timedelta(days=1)
+            self.assertIn("created", cs.send_alert(report, state_file=state, queue=lambda _f: ("created", {})))
 
     def test_the_owner_is_told_once(self):
         data = cs.load_register(self.TEXT)
