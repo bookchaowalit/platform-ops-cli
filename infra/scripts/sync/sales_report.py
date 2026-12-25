@@ -17,7 +17,8 @@ Rules
 * Read-only on Gmail, the CRM and the ledger; ``--publish`` writes one knowledge store page and nothing else.
 * The page names order codes, deal ids and service kinds, never buyers or companies.
 * A buyer counts once per period, whatever number of enquiries they sent. A buyer who had already paid
-  before the period's first enquiry is a returning buyer and stays out of the new-buyer rate.
+  before the period's first enquiry (``HISTORY_DAYS`` back) is returning and stays out of the new-buyer rate.
+* Won and lost deals and quotes count when they closed or were written in the period; open deals always count.
 * An unpaid enquiry younger than ``OPEN_DAYS`` is still open, not lost.
 * Why an enquiry was lost is not in the mails. The CRM holds it: when a deal closes as lost, log an activity
   whose outcome starts with ``lost:<reason>`` (reasons: ``LOST_REASONS``). A lost deal without one is
@@ -41,8 +42,10 @@ sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve
 import income_mail_sync as ims  # noqa: E402
 
 REPORT_PATH = "opportunities/planning/SALES-REPORT.md"
+HISTORY_DAYS = 365   # mails read before the period, to know who had already paid
 OPEN_DAYS = 30       # an unpaid enquiry is still worth an answer this long
 STAGE_CAP = 100      # the CRM hands over at most this many deals per stage
+QUOTE_CAP = 50       # and this many quotes, newest first
 SMALL_SAMPLE = 30    # fewer cases than this: show the counts, do not judge the rate
 OPEN_STAGES = ("lead", "contacted", "discovery", "proposal", "negotiation")
 STAGE_TH = {"lead": "ลีด", "contacted": "ติดต่อแล้ว", "discovery": "คุยความต้องการ", "proposal": "ส่งข้อเสนอแล้ว",
@@ -51,7 +54,22 @@ LOST_REASONS = {"price": "ราคา", "no-reply": "เงียบหาย",
                 "scope": "งานไม่ตรงกับที่รับ", "slow": "เราตอบช้า", "trust": "ยังไม่มั่นใจในผลงาน",
                 "duplicate": "ซ้ำ", "not-fit": "คัดออกเอง"}
 NOT_A_LOSS = ("duplicate", "not-fit")  # closed by us before any offer: kept out of the win rate
+# Deal sources shown by name. Any other text in that field may hold a person's name and is shown as "other".
+SOURCES = ("fastwork-enquiry", "store-check", "research", "research-web", "research-agency", "research-overseas",
+           "research-pilot", "existing-client", "referral", "website")
 LOST_RE = re.compile(r"^\s*lost:\s*([a-z-]+)", re.IGNORECASE)
+# One service line joins the offer codes (deal ``service_type``, the part before the first "-") with the kinds
+# of work the income watcher reads from order mails and ledger rows.
+LINES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
+    ("SEO", ("SEO",), ("SEO รายเดือน",)),
+    ("แชตบอตและอัตโนมัติ", ("BOT", "AUTO"), ("AI chatbot / automation",)),
+    ("คอร์สสร้างเว็บด้วย AI", ("EDU",), ("คอร์สสร้างเว็บด้วย AI",)),
+    ("เว็บไซต์และดูแลเว็บ", ("WEB", "CARE"), ("เว็บหน้าเดียว",)),
+    ("รับช่วงงานและพัฒนา", ("PARTNER", "SPRINT", "HOUR"), ("Shopify funnel",)),
+    ("ตรวจและทำเอกสาร AI", ("AIACT", "AISEC"), ()),
+    ("สินค้าของเรา", ("YAEKCHIN", "SUANKLANG", "POSTTOSALE"), ()),
+)
+OTHER_LINE = "อื่นๆ"
 QUOTE_TH = {"draft": "ร่าง", "sent": "ส่งแล้ว", "accepted": "ลูกค้ารับ", "declined": "ลูกค้าไม่รับ", "withdrawn": "ถอน"}
 
 
@@ -78,22 +96,24 @@ class Buyer:
 def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
     """Buyers who enquired on or after ``since``, each with the payments that followed."""
     ordered = sorted((e for e in events if e.platform == "fastwork"), key=lambda e: (e.date, e.mail_id))
-    payments: dict[str, list[tuple[dt.date, str]]] = defaultdict(list)
-    for event in ordered:
+    payments: dict[str, list[tuple[int, dt.date, str]]] = defaultdict(list)
+    first_at: dict[str, int] = {}  # place of the first enquiry in the mail order: a date alone cannot tell which came first
+    for at, event in enumerate(ordered):
         if event.stage == "paid" and event.buyer:
-            payments[ims.slug(event.buyer)].append((event.date, ims.work_type("fastwork", event.work)[0]))
+            payments[ims.slug(event.buyer)].append((at, event.date, ims.work_type("fastwork", event.work)[0]))
     found: dict[str, Buyer] = {}
-    for event in ordered:
+    for at, event in enumerate(ordered):
         if event.stage != "ordered" or event.date < since:
             continue
         # An enquiry whose buyer could not be read stands for itself.
         key = ims.slug(event.buyer) if event.buyer else f"ref:{event.ref}"
         buyer = found.setdefault(key, Buyer(key, event.date))
+        first_at.setdefault(key, at)
         buyer.refs.append((event.date, event.ref or "?", ims.work_type("fastwork", event.work)[0]))
     for buyer in found.values():
         history = payments.get(buyer.key, [])
-        buyer.returning = any(day < buyer.first for day, _ in history)
-        buyer.paid = [(day, kind) for day, kind in history if day >= buyer.first]
+        buyer.returning = any(at < first_at[buyer.key] for at, _, _ in history)
+        buyer.paid = [(day, kind) for at, day, kind in history if at > first_at[buyer.key]]
     return sorted(found.values(), key=lambda b: b.first)
 
 
@@ -144,6 +164,18 @@ def as_day(value: Any) -> dt.date | None:
         return None
 
 
+def in_period(deals: list[dict[str, Any]], since: dt.date) -> list[dict[str, Any]]:
+    """Open deals, and the deals closed on or after ``since`` (no close date: the last change)."""
+    return [d for d in deals if d.get("stage") in OPEN_STAGES
+            or ((day := as_day(d.get("actual_close_date") or d.get("updated_at"))) and day >= since)]
+
+
+def service_name(code: Any) -> str:
+    """The offer code, or its line's name when the text is not one of ours."""
+    text = str(code or "")
+    return text if re.fullmatch(r"[A-Z0-9]+(-[A-Z0-9]+){0,2}", text) and line_of_code(text) != OTHER_LINE else line_of_code(text)
+
+
 def pipeline(deals: list[dict[str, Any]], today: dt.date, reasons: dict[int, str | None]) -> dict[str, Any]:
     open_deals = [d for d in deals if d.get("stage") in OPEN_STAGES]
     won = [d for d in deals if d.get("stage") == "closed_won"]
@@ -160,8 +192,8 @@ def pipeline(deals: list[dict[str, Any]], today: dt.date, reasons: dict[int, str
         "open": len(open_deals),
         "full_stages": [s for s, n in Counter(d.get("stage") for d in deals).items() if n >= STAGE_CAP],
         "stages": {s: n for s in OPEN_STAGES if (n := sum(d["stage"] == s for d in open_deals))},
-        "services": dict(Counter(d.get("service_type") or "ไม่ระบุ" for d in open_deals).most_common()),
-        "sources": dict(Counter(d.get("source") or "ไม่ระบุ" for d in open_deals).most_common()),
+        "services": dict(Counter(service_name(d.get("service_type")) for d in open_deals).most_common()),
+        "sources": dict(Counter(d["source"] if d.get("source") in SOURCES else OTHER_LINE for d in open_deals).most_common()),
         "value": dict(value), "weighted": {k: round(v, 2) for k, v in weighted.items()},
         "never_contacted": sum(not d.get("last_contact_date") for d in open_deals),
         "overdue": [d["id"] for d in open_deals if (day := as_day(d.get("next_action_date"))) and day < today],
@@ -170,6 +202,36 @@ def pipeline(deals: list[dict[str, Any]], today: dt.date, reasons: dict[int, str
         "average_won_thb": round(sum(won_thb) / len(won_thb), 2) if won_thb else None,
         "lost_reasons": dict(Counter(reasons.get(d["id"]) or "not-recorded" for d in closed_lost).most_common()),
     }
+
+
+def line_of_code(code: Any) -> str:
+    head = str(code or "").upper().split("-")[0]
+    return next((name for name, codes, _ in LINES if head in codes), OTHER_LINE)
+
+
+def line_of_kind(kind: str) -> str:
+    return next((name for name, _, kinds in LINES if kind in kinds), OTHER_LINE)
+
+
+def by_line(kinds: dict[str, dict[str, Any]], deals: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Enquiries, deals and booked money of each service line, side by side."""
+    lines = {name: {"line": name, "enquired": 0, "bought_it": 0, "open": 0, "won": 0, "lost": 0,
+                    "value": defaultdict(float), "booked": defaultdict(float)}
+             for name in [*(line[0] for line in LINES), OTHER_LINE]}
+    for kind, counts in kinds.items():
+        lines[line_of_kind(kind)]["enquired"] += counts["buyers"]
+        lines[line_of_kind(kind)]["bought_it"] += counts["won_same_kind"]
+    for deal in deals:
+        item = lines[line_of_code(deal.get("service_type"))]
+        if deal.get("stage") in OPEN_STAGES:
+            item["open"] += 1
+            item["value"][deal.get("currency") or "THB"] += float(deal.get("deal_value") or 0)
+        item["won"] += deal.get("stage") == "closed_won"
+        item["lost"] += deal.get("stage") == "closed_lost"
+    for row in rows:
+        lines[line_of_kind(row["kind"])]["booked"][row["currency"]] += row["amount"]
+    return [item | {"value": dict(item["value"]), "booked": dict(item["booked"])} for item in lines.values()
+            if item["enquired"] or item["open"] or item["won"] or item["lost"] or item["booked"]]
 
 
 def quote_counts(quotes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -181,14 +243,16 @@ def quote_counts(quotes: list[dict[str, Any]]) -> dict[str, Any]:
 def money(rows: list[dict[str, Any]], since: dt.date) -> list[dict[str, Any]]:
     """Booked money per kind of work and currency since ``since`` (corrections and refunds signed)."""
     kinds: dict[tuple[str, str], dict[str, Any]] = {}
+    by_id = {row["id"]: row for row in rows if row.get("id")}
     for row in rows:
         day = as_day(row.get("revenue_date"))
         if day is None or day < since:
             continue
-        key = (ims.row_work_type(row), row.get("currency") or "THB")
+        corrected = by_id.get(ims.source_row_id(row))  # a correction or top-up belongs to the work it corrects
+        key = (ims.row_work_type(corrected or row), row.get("currency") or "THB")
         item = kinds.setdefault(key, {"kind": key[0], "currency": key[1], "sales": 0, "amount": 0.0})
         item["amount"] = round(item["amount"] + ims.signed_amount(row), 2)
-        item["sales"] += (row.get("entry_type") or "revenue") == "revenue"
+        item["sales"] += corrected is None and (row.get("entry_type") or "revenue") == "revenue"
     for item in kinds.values():
         item["average"] = round(item["amount"] / item["sales"], 2) if item["sales"] else None
     return sorted(kinds.values(), key=lambda k: (k["currency"] != "THB", -k["amount"]))
@@ -222,6 +286,8 @@ def render(report: dict[str, Any]) -> str:
            f"- ทักหรือกดสั่ง {f['enquiries']} ครั้ง จาก {f['buyers']} ราย เป็นรายใหม่ {f['new_buyers']} ราย",
            f"- รายใหม่ที่จ่ายเงิน {f['won']} ราย · อัตราปิด {rate_text(f['win_rate'])}",
            f"- เกิน {OPEN_DAYS} วันแล้วไม่จ่าย {f['unpaid_closed']} ราย อีเมลไม่บอกเหตุผล"]
+    if report["mails_cut"]:
+        out.append("- **อ่านอีเมลไม่ครบ** ตัวเลขส่วนนี้จึงต่ำกว่าจริง ให้เพิ่ม limit")
     if f["median_days_to_pay"] is not None:
         out.append(f"- คนที่ซื้อ จ่ายหลังทักครั้งแรก {f['median_days_to_pay']:g} วัน (ค่ากลาง)")
     out += ["", "| งานที่ทักถามครั้งแรก | ทัก (ครั้ง) | คน | ซื้ออะไรก็ได้ | ซื้องานที่ถาม | อัตราปิด |",
@@ -245,9 +311,15 @@ def render(report: dict[str, Any]) -> str:
         out.append(f"- ดีลที่ปิดได้เฉลี่ย {p['average_won_thb']:,.0f} บาท")
     if p["lost_reasons"]:
         out.append(f"- เหตุผลที่ปิดโดยไม่ได้งาน: {counts_text(p['lost_reasons'], LOST_REASONS | {'not-recorded': 'ไม่ได้จดไว้'})}")
+    out += ["", "## แต่ละบริการ ตั้งแต่คนทักถึงเงินเข้า", "",
+            "| บริการ | รายใหม่ทัก Fastwork | ซื้องานที่ถาม | ดีลเปิด | มูลค่าดีลเปิด | ปิดได้ | ไม่ได้งาน | เงินลงบัญชี |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|"]
+    out += [f"| {n['line']} | {n['enquired']} | {n['bought_it']} | {n['open']} | {amounts_text(n['value'])} | {n['won']} "
+            f"| {n['lost']} | {amounts_text(n['booked'])} |" for n in report["lines"]]
     out += ["", "## ใบเสนอราคา", "", f"- ทั้งหมด {q['total']} ใบ: {counts_text(q['status'], QUOTE_TH)}",
-            f"- ลูกค้ารับ {rate_text(q['accept_rate'])}", "", "## เงินที่ลงบัญชีแล้ว", "",
-            "| งาน | จำนวนครั้ง | รวม | เฉลี่ยต่อครั้ง |", "|---|---:|---:|---:|"]
+            f"- ลูกค้ารับ {rate_text(q['accept_rate'])}"
+            + (f" · นับได้แค่ {QUOTE_CAP} ใบล่าสุด" if report["quotes_cut"] else ""), "", "## เงินที่ลงบัญชีแล้ว", "",
+            "| งาน | รายการรับเงิน | รวม | เฉลี่ยต่อรายการ |", "|---|---:|---:|---:|"]
     for k in report["money"]:
         unit = "บาท" if k["currency"] == "THB" else k["currency"]
         average = f"{k['average']:,.0f} {unit}" if k["average"] is not None else "-"
@@ -269,13 +341,17 @@ def page(body: str, current: bytes | None, today: dt.date) -> str:
 
 def collect(crm: Any, gmail: Any, since: dt.date, today: dt.date, limit: int = 1500) -> dict[str, Any]:
     fastwork = [s for s in ims.SOURCES if s["platform"] == "fastwork"]
-    events, gaps, _ = ims.read_events(gmail, since, None, limit, sources=fastwork)
-    deals = crm.deals()
+    events, gaps, counts = ims.read_events(gmail, since - dt.timedelta(days=HISTORY_DAYS), None, limit, sources=fastwork)
+    deals, quotes = in_period(crm.deals(), since), crm.quotes()
     reasons = {d["id"]: lost_reason(crm.deal_activities(d["id"])) for d in deals if d.get("stage") == "closed_lost"}
     rows, _ = crm.revenue_all(since=since.isoformat())
+    path, booked = funnel(buyers_from(events, since), today), money(rows, since)
     return {"since": since.isoformat(), "today": today.isoformat(), "unread_mails": len(gaps),
-            "funnel": funnel(buyers_from(events, since), today), "pipeline": pipeline(deals, today, reasons),
-            "quotes": quote_counts(crm.quotes()), "money": money(rows, since)}
+            "mails_cut": counts.get("fastwork", 0) >= limit, "quotes_cut": len(quotes) >= QUOTE_CAP,
+            "funnel": path, "pipeline": pipeline(deals, today, reasons), "lines": by_line(
+                path["kinds"], [d for d in deals if reasons.get(d["id"]) not in NOT_A_LOSS], booked),
+            "quotes": quote_counts([q for q in quotes if (day := as_day(q.get("created_at"))) and day >= since]),
+            "money": booked}
 
 
 def main(argv: Iterable[str] | None = None) -> int:
@@ -293,7 +369,7 @@ def main(argv: Iterable[str] | None = None) -> int:
     print(json.dumps(report, ensure_ascii=False, indent=2) if args.json else body)
     if args.publish:
         from knowledge_store import open_store  # noqa: PLC0415
-        store = open_store()
+        store = open_store(diary=False)  # the diary's opt-out does not cover this page
         if store is None:
             print("sales-report: the knowledge store is not configured", file=sys.stderr)
             return 2

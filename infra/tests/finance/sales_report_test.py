@@ -25,12 +25,13 @@ SINCE = dt.date(2030, 1, 1)
 BOT, SEO = "Business AI Chatbot & Automation", "ทำ SEO และวิเคราะห์ข้อมูล Website"
 
 
-def ordered(day: str, ref: str, buyer: str | None, work: str = BOT) -> ims.Event:
-    return ims.Event("fastwork", "ordered", dt.date.fromisoformat(day), None, "THB", ref=ref, buyer=buyer, work=work)
+def ordered(day: str, ref: str, buyer: str | None, work: str = BOT, mail: str = "1") -> ims.Event:
+    return ims.Event("fastwork", "ordered", dt.date.fromisoformat(day), None, "THB", ref=ref, buyer=buyer, work=work,
+                     mail_id=mail)
 
 
-def paid(day: str, buyer: str, work: str = BOT, amount: float = 1234.0) -> ims.Event:
-    return ims.Event("fastwork", "paid", dt.date.fromisoformat(day), amount, "THB", buyer=buyer, work=work)
+def paid(day: str, buyer: str, work: str = BOT, amount: float = 1234.0, mail: str = "2") -> ims.Event:
+    return ims.Event("fastwork", "paid", dt.date.fromisoformat(day), amount, "THB", buyer=buyer, work=work, mail_id=mail)
 
 
 def deal(number: int, stage: str, **extra: object) -> dict[str, object]:
@@ -72,6 +73,11 @@ class FunnelTest(unittest.TestCase):
                         paid("2030-01-06", "buyer-one"))
         self.assertEqual((f["buyers"], f["new_buyers"], f["won"]), (1, 0, 0))
 
+    def test_mails_of_one_day_are_told_apart_by_their_order(self) -> None:
+        after = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one", mail="1"), paid("2030-01-05", "buyer-one", mail="2"))
+        before = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one", mail="2"), paid("2030-01-05", "buyer-one", mail="1"))
+        self.assertEqual((after["won"], before["won"], before["new_buyers"]), (1, 0, 0))
+
     def test_buying_another_kind_of_work_is_shown_apart(self) -> None:
         f = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one", BOT), paid("2030-01-08", "buyer-one", SEO))
         kind = f["kinds"]["AI chatbot / automation"]
@@ -95,12 +101,42 @@ class PipelineTest(unittest.TestCase):
         self.assertEqual((p["won"], p["lost"], p["win_rate"]["rate"], p["average_won_thb"]), (1, 2, 0.3333, 6000.0))
         self.assertEqual(p["lost_reasons"], {"price": 1, "not-fit": 1, "not-recorded": 1})
 
+    def test_only_deals_closed_in_the_period_count(self) -> None:
+        deals = [deal(1, "lead", updated_at="2029-01-01"), deal(2, "closed_won", actual_close_date="2029-12-31"),
+                 deal(3, "closed_lost", actual_close_date="2030-01-01"), deal(4, "closed_lost", updated_at="2030-02-01 10:00:00")]
+        self.assertEqual([d["id"] for d in sr.in_period(deals, SINCE)], [1, 3, 4])
+
+    def test_free_text_fields_never_reach_the_page(self) -> None:
+        p = sr.pipeline([deal(1, "lead", source="Referral from Somchai Madeup", service_type="Madeup Shop website"),
+                         deal(2, "lead", source="store-check", service_type="SEO-1")], TODAY, {})
+        self.assertEqual((p["sources"], p["services"]), ({sr.OTHER_LINE: 1, "store-check": 1}, {sr.OTHER_LINE: 1, "SEO-1": 1}))
+
     def test_the_newest_known_reason_wins(self) -> None:
         log = [{"activity_date": "2030-01-02", "outcome": "lost:price too high"},
                {"activity_date": "2030-01-03", "outcome": "LOST: timing"}, {"activity_date": "2030-01-04", "outcome": None}]
         self.assertEqual(sr.lost_reason(log), "timing")
         self.assertIsNone(sr.lost_reason([{"outcome": "lost:because"}]))
         self.assertIsNone(sr.lost_reason([{"outcome": "we lost:price"}]))
+
+
+class LineTest(unittest.TestCase):
+    def test_a_line_joins_enquiries_deals_and_money(self) -> None:
+        lines = {n["line"]: n for n in sr.by_line(
+            {"SEO รายเดือน": {"buyers": 4, "won_same_kind": 1}, "ไม่รู้จัก": {"buyers": 2, "won_same_kind": 0}},
+            [deal(1, "lead", service_type="SEO-2"), deal(2, "closed_won", service_type="seo-monthly-report"),
+             deal(3, "closed_lost", service_type="BOT-1"), deal(4, "lead", service_type=None)],
+            [{"kind": "SEO รายเดือน", "currency": "THB", "amount": 50.0}])}
+        self.assertEqual(list(lines), ["SEO", "แชตบอตและอัตโนมัติ", sr.OTHER_LINE])
+        self.assertEqual(lines["SEO"], {"line": "SEO", "enquired": 4, "bought_it": 1, "open": 1, "won": 1, "lost": 0,
+                                        "value": {"THB": 1000.0}, "booked": {"THB": 50.0}})
+        self.assertEqual((lines[sr.OTHER_LINE]["enquired"], lines[sr.OTHER_LINE]["open"]), (2, 1))
+
+    def test_every_kind_the_ledger_knows_is_reached_by_one_line(self) -> None:
+        kinds = [kind for _, _, names in sr.LINES for kind in names]
+        codes = [code for _, names, _ in sr.LINES for code in names]
+        self.assertEqual((len(kinds), len(codes)), (len(set(kinds)), len(set(codes))))
+        self.assertEqual(sr.line_of_kind(ims.work_type("fastwork", SEO)[0]), "SEO")
+        self.assertEqual(sr.line_of_kind(ims.work_type("fastwork", BOT)[0]), "แชตบอตและอัตโนมัติ")
 
 
 class MoneyAndPageTest(unittest.TestCase):
@@ -112,11 +148,17 @@ class MoneyAndPageTest(unittest.TestCase):
         self.assertEqual(sr.money(rows, SINCE), [{"kind": "SEO รายเดือน", "currency": "THB", "sales": 1,
                                                   "amount": 900.0, "average": 900.0}])
 
+    def test_a_correction_belongs_to_the_work_it_corrects(self) -> None:
+        rows = [{"id": 1, "source_name": "SEO Monthly Service", "amount": 1000, "revenue_date": "2030-01-02", "currency": "THB"},
+                {"id": 2, "source_name": "Refund", "amount": -400, "revenue_date": "2030-01-03", "currency": "THB",
+                 "entry_type": "adjustment", "adjusts_revenue_id": 1}]
+        self.assertEqual([(k["kind"], k["sales"], k["amount"]) for k in sr.money(rows, SINCE)], [("SEO รายเดือน", 1, 600.0)])
+
     def test_the_page_names_no_buyer_and_no_company(self) -> None:
         crm = mock.Mock()
-        crm.deals.return_value = [deal(7, "closed_lost", title="Made-up Shop Ltd", client="Made-up Shop Ltd")]
+        crm.deals.return_value = [deal(7, "closed_lost", title="Made-up Shop Ltd", client="Made-up Shop Ltd", actual_close_date="2030-03-01")]
         crm.deal_activities.return_value = [{"outcome": "lost:price"}]
-        crm.quotes.return_value = [{"status": "sent", "client_name": "Made-up Shop Ltd"}]
+        crm.quotes.return_value = [{"status": "sent", "client_name": "Made-up Shop Ltd", "created_at": "2030-02-01"}]
         crm.revenue_all.return_value = ([], {})
         events = [ordered("2030-03-20", "AAAAA111", "secretbuyer")]
         with mock.patch.object(ims, "read_events", return_value=(events, [], {})) as read:
@@ -133,8 +175,9 @@ class MoneyAndPageTest(unittest.TestCase):
         self.assertIn(f"created: {TODAY}\n", sr.page("x", None, TODAY))
 
     def test_an_empty_report_renders(self) -> None:
-        report = {"since": "2030-01-01", "today": "2030-03-31", "funnel": sr.funnel([], TODAY),
-                  "pipeline": sr.pipeline([], TODAY, {}), "quotes": sr.quote_counts([]), "money": []}
+        report = {"since": "2030-01-01", "today": "2030-03-31", "mails_cut": False, "quotes_cut": False, "funnel": sr.funnel([], TODAY),
+                  "pipeline": sr.pipeline([], TODAY, {}), "quotes": sr.quote_counts([]), "money": [],
+                  "lines": sr.by_line({}, [], [])}
         self.assertIn("ยังไม่มีข้อมูล", sr.render(report))
 
     def test_help_runs_without_credentials(self) -> None:
