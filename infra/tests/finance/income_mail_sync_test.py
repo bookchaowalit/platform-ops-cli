@@ -744,8 +744,9 @@ class FakeGmail:
 
     def search(self, query, limit):
         self.queries.append(query)
-        platform = next(s["platform"] for s in ims.SOURCES if query.startswith(s["query"]))
-        return [f"{platform}:{i}" for i in range(len(self.mails.get(platform, [])))]
+        new = query.startswith("from:fastwork.com ")  # finds the mails given with a sender of their own
+        platform = "fastwork" if new else next(s["platform"] for s in ims.SOURCES if query.startswith(s["query"]))
+        return [f"{platform}:{i}" for i, m in enumerate(self.mails.get(platform, [])) if (len(m) > 3) == new][:limit]
 
     gone: set = set()
 
@@ -753,11 +754,13 @@ class FakeGmail:
         if message_id in self.gone:
             raise urllib.error.HTTPError(message_id, 404, "gone", None, io.BytesIO(b""))
         platform, index = message_id.split(":")
-        subject, text, day = self.mails[platform][int(index)]
+        subject, text, day, *sender = self.mails[platform][int(index)]
+        sender = sender[0] if sender else "Fastwork <hello@fastwork.co>"
         when = day if "T" in day else day + "T12:00:00+07:00"
         stamp = int(dt.datetime.fromisoformat(when).timestamp() * 1000)
         return {"id": message_id, "internalDate": str(stamp),
-                "payload": {"mimeType": "text/plain", "headers": [{"name": "Subject", "value": subject}],
+                "payload": {"mimeType": "text/plain", "headers": [{"name": "Subject", "value": subject},
+                                                                  {"name": "From", "value": sender}],
                             "body": {"data": base64.urlsafe_b64encode(text.encode()).decode()}}}
 
 
@@ -1808,6 +1811,47 @@ class CodexRoundElevenTest(unittest.TestCase):
         # Run again now: the owner's own correction is the newest, so it is already applied.
         report, _text = ims.run(args, gmail=FakeGmail({}), ledger=ledger)
         self.assertEqual(report["adjust"]["outcome"], "skipped")
+
+
+class NewSenderTest(unittest.TestCase):
+    """Fastwork moves from fastwork.co to fastwork.com."""
+
+    PAID = 'ผู้ว่าจ้าง "buyer-alpha" ได้ชำระเงินแล้ว'
+    BODY = "งาน: x\nยอดชำระ: 100.00 บาท"
+    DAY = "2030-03-10"
+
+    def read(self, *mails):
+        return ims.read_events(FakeGmail({"fastwork": list(mails)}), dt.date(2030, 3, 1), None, 100)
+
+    def test_new_domain_is_reported_and_never_booked(self):
+        for sender in ("Fastwork <noreply@fastwork.com>", "pay@mail.fastwork.com", "Hello@Fastwork.com"):
+            for subject, text in ((self.PAID, self.BODY), ("You got paid", "THB 100")):
+                events, gaps, _counts = self.read((subject, text, self.DAY, sender))
+                self.assertEqual((events, [g["subject"] for g in gaps]), ([], [subject]), sender)
+
+    def test_new_domain_found_by_the_old_search_is_not_booked(self):
+        gmail = FakeGmail({"fastwork": [(self.PAID, self.BODY, self.DAY, "noreply@fastwork.com")]})
+        gmail.search = lambda query, limit: ["fastwork:0"]
+        events, gaps, _counts = ims.read_events(gmail, dt.date(2030, 3, 1), None, 100,
+                                                sources=[SOURCE["fastwork"]])
+        self.assertEqual((len(events), len(gaps)), (0, 1))
+
+    def test_payment_told_by_both_domains_is_booked_once(self):
+        old = (self.PAID, self.BODY, self.DAY)
+        events, gaps, _counts = self.read((*old, "noreply@fastwork.com"), old)
+        self.assertEqual((len(events), len(gaps)), (1, 1))
+
+    def test_other_senders_are_ignored(self):
+        for sender in ("a@fastwork.com.example.org", "a@notfastwork.com", "news@fastwork.co", "",
+                       '"noreply@fastwork.com" <a@example.org>', "fastwork.com@example.org"):
+            events, gaps, counts = self.read((self.PAID, self.BODY, self.DAY, sender))
+            self.assertEqual((events, gaps, counts["fastwork"]), ([], [], 1), sender)
+
+    def test_new_domain_never_uses_up_the_room_of_booked_mail(self):
+        news = [("News", "x", self.DAY, "news@fastwork.com")] * 5
+        gmail = FakeGmail({"fastwork": [*news, (self.PAID, self.BODY, self.DAY)]})
+        events, _gaps, counts = ims.read_events(gmail, dt.date(2030, 3, 1), None, 2)
+        self.assertEqual((len(events), counts["fastwork"]), (1, 2))  # 2 = the limit: that search was cut
 
 
 if __name__ == "__main__":

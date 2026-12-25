@@ -76,6 +76,7 @@ import urllib.error
 import urllib.parse
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
+from email.utils import parseaddr
 from pathlib import Path
 from typing import Any, Callable, Iterable
 from zoneinfo import ZoneInfo
@@ -120,7 +121,10 @@ AMOUNT = r"(?P<amount>" + AMOUNT_RE + ")"
 SOURCES: list[dict[str, Any]] = [
     {
         "platform": "fastwork", "label": "Fastwork", "currency": "THB",
-        "query": "from:hello@fastwork.co",
+        # fastwork.co is closing and sellers move to fastwork.com, whose sender address is not known yet:
+        # the whole new domain is searched, but its mail is only listed as unread for now. Both domains may
+        # tell the same payment, so book from the new one only after its real mails were looked at.
+        "query": "from:hello@fastwork.co", "report_query": "from:fastwork.com", "report_only": ("fastwork.com",),
         "rules": [
             {"stage": "ignore", "subject": r"ฟรีแลนซ์\s.*ได้ส่งงานให้คุณ",
              "why": "the owner hired a freelancer here (an expense, not income)"},
@@ -230,6 +234,7 @@ class Mail:
     date: dt.date
     subject: str
     text: str
+    sender: str = ""  # the bare address of the From header, lower case
 
 
 @dataclass
@@ -294,7 +299,17 @@ def mail_from_api(message: dict[str, Any], platform: str) -> Mail:
     headers = {h["name"].lower(): h["value"] for h in (message.get("payload") or {}).get("headers") or []}
     stamp = int(message.get("internalDate") or 0) / 1000
     date = dt.datetime.fromtimestamp(stamp, BANGKOK).date()
-    return Mail(message["id"], platform, date, headers.get("subject", ""), message_text(message))
+    sender = parseaddr(headers.get("from", ""))[1].lower()
+    return Mail(message["id"], platform, date, headers.get("subject", ""), message_text(message), sender)
+
+
+def sent_by(mail: Mail, names: Iterable[str]) -> bool:
+    """Whether the sender is one of ``names``: a full address, or a domain with its subdomains.
+
+    Gmail matches ``from:`` on words, so a lookalike (fastwork.com.example.org) can come back too."""
+    domain = mail.sender.rpartition("@")[2]
+    return any(mail.sender == name if "@" in name else domain == name or domain.endswith("." + name)
+               for name in names)
 
 
 def parse_mail(mail: Mail, source: dict[str, Any]) -> Event | str | None:
@@ -1635,12 +1650,14 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
     start = since - dt.timedelta(days=CONTEXT_DAYS)
     for source in SOURCES if sources is None else sources:
         # Gmail cuts after:/before: on Pacific dates; ask one day wider and cut on the Bangkok date below.
-        query = f"{source['query']} after:{start - dt.timedelta(days=1):%Y/%m/%d}"
+        window = f" after:{start - dt.timedelta(days=1):%Y/%m/%d}"
         if until:
-            query += f" before:{until + dt.timedelta(days=2):%Y/%m/%d}"
-        ids = gmail.search(query, limit)
-        counts[source["platform"]] = len(ids)
-        for message_id in ids:
+            window += f" before:{until + dt.timedelta(days=2):%Y/%m/%d}"
+        ids = gmail.search(source["query"] + window, limit)
+        # A search of its own, so its mails never use up the room of the ones that are booked.
+        listed = gmail.search(source["report_query"] + window, limit) if "report_query" in source else []
+        counts[source["platform"]] = max(len(ids), len(listed))  # callers compare it with limit: a cut search shows
+        for message_id in dict.fromkeys([*ids, *listed]):
             try:
                 message = gmail.message(message_id)
             except urllib.error.HTTPError as exc:
@@ -1650,9 +1667,14 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
                 counts["skipped_gone"] = counts.get("skipped_gone", 0) + 1  # deleted after the search
                 continue
             mail = mail_from_api(message, source["platform"])
+            report_only = sent_by(mail, source.get("report_only", ()))
+            if not report_only and message_id not in ids:
+                continue  # a lookalike
             if mail.date < start or (until and mail.date > until):
                 continue
             parsed = parse_mail(mail, source)
+            if report_only and parsed is not None:
+                parsed = "unparsed"
             if isinstance(parsed, Event):
                 events.append(parsed)
             elif parsed == "unparsed" and mail.date >= since:
