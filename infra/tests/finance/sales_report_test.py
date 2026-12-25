@@ -1,0 +1,165 @@
+#!/usr/bin/env python3
+"""Offline tests: sales_report counts enquiries, deals, quotes and money without naming a buyer.
+
+Every buyer, order code and amount here is made up (this repository is public).
+"""
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import io
+import json
+import sys
+import unittest
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path[:0] = [str(ROOT / "infra/scripts/sync"), str(ROOT / "infra/scripts/utils")]
+import crm_ledger  # noqa: E402
+import income_mail_sync as ims  # noqa: E402
+import sales_report as sr  # noqa: E402
+
+TODAY = dt.date(2030, 3, 31)
+SINCE = dt.date(2030, 1, 1)
+BOT, SEO = "Business AI Chatbot & Automation", "ทำ SEO และวิเคราะห์ข้อมูล Website"
+
+
+def ordered(day: str, ref: str, buyer: str | None, work: str = BOT) -> ims.Event:
+    return ims.Event("fastwork", "ordered", dt.date.fromisoformat(day), None, "THB", ref=ref, buyer=buyer, work=work)
+
+
+def paid(day: str, buyer: str, work: str = BOT, amount: float = 1234.0) -> ims.Event:
+    return ims.Event("fastwork", "paid", dt.date.fromisoformat(day), amount, "THB", buyer=buyer, work=work)
+
+
+def deal(number: int, stage: str, **extra: object) -> dict[str, object]:
+    return {"id": number, "stage": stage, "currency": "THB", "deal_value": 1000.0, "probability": 10,
+            "service_type": "SEO-1", "next_action": "x", "next_action_date": "2030-04-02"} | extra
+
+
+class FunnelTest(unittest.TestCase):
+    def report(self, *events: ims.Event) -> dict:
+        return sr.funnel(sr.buyers_from(events, SINCE), TODAY)
+
+    def test_a_payment_after_the_enquiry_is_a_win(self) -> None:
+        f = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one"), paid("2030-01-08", "buyer-one"),
+                        ordered("2030-01-06", "AAAAA222", "buyer-two"))
+        self.assertEqual((f["new_buyers"], f["won"], f["unpaid_closed"]), (2, 1, 1))
+        self.assertEqual(f["win_rate"], {"part": 1, "whole": 2, "rate": 0.5, "small_sample": True})
+        self.assertEqual(f["median_days_to_pay"], 3)
+
+    def test_one_buyer_with_two_enquiries_counts_once(self) -> None:
+        f = self.report(ordered("2030-01-05", "AAAAA111", "Buyer One"), ordered("2030-02-05", "AAAAA222", "buyer one"))
+        self.assertEqual((f["enquiries"], f["buyers"]), (2, 1))
+
+    def test_unreadable_buyers_are_not_merged(self) -> None:
+        f = self.report(ordered("2030-01-05", "AAAAA111", None), ordered("2030-01-06", "AAAAA222", None))
+        self.assertEqual(f["buyers"], 2)
+
+    def test_a_recent_unpaid_enquiry_is_open_not_lost(self) -> None:
+        f = self.report(ordered("2030-03-20", "AAAAA111", "buyer-one"))
+        self.assertEqual((f["unpaid_closed"], f["win_rate"]["rate"]), (0, None))
+        self.assertEqual(f["waiting"], [{"date": "2030-03-20", "ref": "AAAAA111", "kind": "AI chatbot / automation",
+                                         "days": 11}])
+
+    def test_the_last_open_day_still_counts_as_open(self) -> None:
+        day = (TODAY - dt.timedelta(days=sr.OPEN_DAYS)).isoformat()
+        self.assertEqual(len(self.report(ordered(day, "AAAAA111", "buyer-one"))["waiting"]), 1)
+
+    def test_a_returning_buyer_stays_out_of_the_new_buyer_rate(self) -> None:
+        f = self.report(paid("2029-12-20", "buyer-one"), ordered("2030-01-05", "AAAAA111", "buyer-one"),
+                        paid("2030-01-06", "buyer-one"))
+        self.assertEqual((f["buyers"], f["new_buyers"], f["won"]), (1, 0, 0))
+
+    def test_buying_another_kind_of_work_is_shown_apart(self) -> None:
+        f = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one", BOT), paid("2030-01-08", "buyer-one", SEO))
+        kind = f["kinds"]["AI chatbot / automation"]
+        self.assertEqual((kind["won_any"], kind["won_same_kind"]), (1, 0))
+
+    def test_an_enquiry_before_the_period_is_left_out(self) -> None:
+        self.assertEqual(self.report(ordered("2029-12-31", "AAAAA111", "buyer-one"))["enquiries"], 0)
+
+
+class PipelineTest(unittest.TestCase):
+    def test_open_value_overdue_and_missing_next_step(self) -> None:
+        p = sr.pipeline([deal(1, "lead", next_action_date="2030-03-30"), deal(2, "proposal", probability=50),
+                         deal(3, "lead", next_action=None, next_action_date=None, currency="USD", deal_value=100)],
+                        TODAY, {})
+        self.assertEqual((p["value"], p["weighted"]), ({"THB": 2000.0, "USD": 100.0}, {"THB": 600.0, "USD": 10.0}))
+        self.assertEqual((p["overdue"], p["no_next_step"], p["stages"]), ([1], [3], {"lead": 2, "proposal": 1}))
+
+    def test_our_own_rejections_do_not_lower_the_win_rate(self) -> None:
+        deals = [deal(1, "closed_won", deal_value=6000), deal(2, "closed_lost"), deal(3, "closed_lost"), deal(4, "closed_lost")]
+        p = sr.pipeline(deals, TODAY, {2: "price", 3: "not-fit", 4: None})
+        self.assertEqual((p["won"], p["lost"], p["win_rate"]["rate"], p["average_won_thb"]), (1, 2, 0.3333, 6000.0))
+        self.assertEqual(p["lost_reasons"], {"price": 1, "not-fit": 1, "not-recorded": 1})
+
+    def test_the_newest_known_reason_wins(self) -> None:
+        log = [{"activity_date": "2030-01-02", "outcome": "lost:price too high"},
+               {"activity_date": "2030-01-03", "outcome": "LOST: timing"}, {"activity_date": "2030-01-04", "outcome": None}]
+        self.assertEqual(sr.lost_reason(log), "timing")
+        self.assertIsNone(sr.lost_reason([{"outcome": "lost:because"}]))
+        self.assertIsNone(sr.lost_reason([{"outcome": "we lost:price"}]))
+
+
+class MoneyAndPageTest(unittest.TestCase):
+    def test_corrections_change_the_sum_not_the_count(self) -> None:
+        rows = [{"source_name": "SEO Monthly Service", "amount": 1000, "revenue_date": "2030-01-02", "currency": "THB"},
+                {"source_name": "SEO Monthly Service", "amount": -100, "revenue_date": "2030-01-02", "currency": "THB",
+                 "entry_type": "adjustment"},
+                {"source_name": "SEO Monthly Service", "amount": 5, "revenue_date": "2029-12-31", "currency": "THB"}]
+        self.assertEqual(sr.money(rows, SINCE), [{"kind": "SEO รายเดือน", "currency": "THB", "sales": 1,
+                                                  "amount": 900.0, "average": 900.0}])
+
+    def test_the_page_names_no_buyer_and_no_company(self) -> None:
+        crm = mock.Mock()
+        crm.deals.return_value = [deal(7, "closed_lost", title="Made-up Shop Ltd", client="Made-up Shop Ltd")]
+        crm.deal_activities.return_value = [{"outcome": "lost:price"}]
+        crm.quotes.return_value = [{"status": "sent", "client_name": "Made-up Shop Ltd"}]
+        crm.revenue_all.return_value = ([], {})
+        events = [ordered("2030-03-20", "AAAAA111", "secretbuyer")]
+        with mock.patch.object(ims, "read_events", return_value=(events, [], {})) as read:
+            report = sr.collect(crm, object(), SINCE, TODAY)
+        self.assertEqual([s["platform"] for s in read.call_args.kwargs["sources"]], ["fastwork"])
+        for text in (sr.render(report), json.dumps(report, ensure_ascii=False)):
+            self.assertNotIn("secretbuyer", text)
+            self.assertNotIn("Made-up", text)
+        self.assertIn("AAAAA111", sr.render(report))
+        self.assertIn("ราคา 1", sr.render(report))
+
+    def test_the_page_keeps_its_created_date(self) -> None:
+        self.assertIn("created: 2029-05-06\n", sr.page("x", b"---\ncreated: 2029-05-06\n---\n", TODAY))
+        self.assertIn(f"created: {TODAY}\n", sr.page("x", None, TODAY))
+
+    def test_an_empty_report_renders(self) -> None:
+        report = {"since": "2030-01-01", "today": "2030-03-31", "funnel": sr.funnel([], TODAY),
+                  "pipeline": sr.pipeline([], TODAY, {}), "quotes": sr.quote_counts([]), "money": []}
+        self.assertIn("ยังไม่มีข้อมูล", sr.render(report))
+
+    def test_help_runs_without_credentials(self) -> None:
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(SystemExit) as stop:
+            sr.main(["--help"])
+        self.assertEqual(stop.exception.code, 0)
+
+
+class CrmReadTest(unittest.TestCase):
+    def test_crm_reads_use_the_crm_routes(self) -> None:
+        crm = crm_ledger.CrmLedger("https://crm.example.test", "t" * 20)
+        asked: list[tuple[str, str]] = []
+
+        def answer(method: str, path: str, body: object = None, params: dict | None = None, *, root: str = "/ledger") -> dict:
+            asked.append((method, root + path))
+            stage = (params or {}).get("stage")
+            return {"deals": [{"id": 1}] if stage == "lead" else [], "activities": [{"outcome": "x"}], "quotes": [{"id": 9}]}
+
+        with mock.patch.object(crm, "_call", side_effect=answer):
+            self.assertEqual(crm.deals(), [{"id": 1}])
+            self.assertEqual(crm.deal_activities(4), [{"outcome": "x"}])
+            self.assertEqual(crm.quotes(), [{"id": 9}])
+        self.assertEqual({method for method, _ in asked}, {"GET"})
+        self.assertEqual({path for _, path in asked}, {"", "/deals/4", "/quotes"})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,22 @@
+# Not installed by default. Read-only on Gmail, the CRM and the ledger; writes one knowledge store page,
+# opportunities/planning/SALES-REPORT.md (order codes and deal ids, no buyer names).
+# Install on the workstation (WSL):
+#   cp infra/templates/income-watch/sales-report.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user start sales-report.service
+#   systemctl --user enable --now sales-report.timer
+[Unit]
+Description=Sales report: enquiries, deals, quotes and money on one page
+Documentation=file://%h/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/scripts/sync/sales_report.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/code/bookchaowalit-empire
+Environment=SECRETS_PROVIDER=infisical INFISICAL_CLI_ENABLED=1
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash -c '[ -r "$HOME/.config/solo-empire/environment.sh" ] && . "$HOME/.config/solo-empire/environment.sh"; exec python3 "$HOME/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/scripts/sync/sales_report.py" --publish'
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=true
+StandardInput=null

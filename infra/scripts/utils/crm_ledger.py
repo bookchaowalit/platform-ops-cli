@@ -34,6 +34,8 @@ URL_KEY = "EMPIRE_CRM_LEDGER_API"
 TOKEN_KEY = "EMPIRE_CRM_LEDGER_TOKEN"
 TOKEN_FILE = Path.home() / ".config" / "solo-crm" / "income.token"
 MAX_LIMIT = 500
+DEAL_LIMIT = 100  # the pipeline overview returns at most this many deals a call
+DEAL_STAGES = ("lead", "contacted", "discovery", "proposal", "negotiation", "closed_won", "closed_lost", "churned")
 # Behind the edge gateway only RS256 platform tokens pass, so the static CRM token cannot be used
 # there; the owner-cli automation token (audience crm-income-api, allowed by crm-api) is used instead.
 GATEWAY_HOST = "gateway.bookchaowalit.com"
@@ -57,11 +59,12 @@ class CrmLedger:
     def __repr__(self) -> str:
         return f"CrmLedger({self.base_url!r})"
 
-    def _call(self, method: str, path: str, body: Any = None, params: dict | None = None) -> Any:
+    def _call(self, method: str, path: str, body: Any = None, params: dict | None = None, *,
+              root: str = "/ledger") -> Any:
         clean = {k: v for k, v in (params or {}).items() if v is not None}
         query = f"?{urllib.parse.urlencode(clean)}" if clean else ""
         request = urllib.request.Request(
-            f"{self.base_url}/api/v1/crm/ledger{path}{query}", method=method,
+            f"{self.base_url}/api/v1/crm{root}{path}{query}", method=method,
             data=json.dumps(body).encode() if body is not None else None,
             headers={"Authorization": f"Bearer {self.token}", "Content-Type": "application/json"})
         try:
@@ -152,6 +155,20 @@ class CrmLedger:
 
     def update_invoice(self, record_id: int, fields: dict[str, Any]) -> dict[str, Any]:
         return self._call("PATCH", f"/invoices/{int(record_id)}", fields)["invoice"]
+
+    def deals(self) -> list[dict[str, Any]]:
+        """Every deal, read stage by stage; a stage holds at most ``DEAL_LIMIT`` (the API has no offset)."""
+        found: dict[int, dict[str, Any]] = {}
+        for stage in DEAL_STAGES:
+            for deal in self._call("GET", "", params={"stage": stage, "limit": DEAL_LIMIT}, root="")["deals"]:
+                found[deal["id"]] = deal
+        return list(found.values())
+
+    def deal_activities(self, deal_id: int) -> list[dict[str, Any]]:
+        return self._call("GET", f"/deals/{int(deal_id)}", root="")["activities"]
+
+    def quotes(self) -> list[dict[str, Any]]:
+        return self._call("GET", "/quotes", root="")["quotes"]
 
     def clients(self, *, status: str | None = None, q: str | None = None, limit: int = 500) -> list[dict[str, Any]]:
         return self._call("GET", "/clients", params={"status": status, "q": q, "limit": min(limit, MAX_LIMIT)})["items"]
