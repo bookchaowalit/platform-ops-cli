@@ -1487,7 +1487,7 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
 def render_edges(edges: list[tuple[str, str, str]], hub: Hub) -> str:
     out = head("Dependency map", "Which owned repository calls or pins which, with the evidence for each edge.", ["kb", "dependencies", "generated"],
                ["README.md", "SYSTEMS.md"])
-    out += ["# Dependency map", "", "An edge means the caller's code names the other system's address or setting, or pins its package. It does not prove "
+    out += ["# Dependency map", "", "An edge means the caller's code names the other system's address or setting, or pins its package. Two kinds follow from a `cell.yaml` instead: every cell uses `platform-empire`, and a field with `references` is checked against the other cell. An edge does not prove "
             "traffic. A call whose address exists only in the host's settings under another name is missing.", ""]
     inbound: dict[str, set[str]] = defaultdict(set)
     for a, b, _ in edges:
