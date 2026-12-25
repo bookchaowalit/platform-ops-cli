@@ -58,7 +58,7 @@ NOT_A_LOSS = ("duplicate", "not-fit")  # closed by us before any offer: kept out
 SOURCES = ("fastwork-enquiry", "store-check", "research", "research-web", "research-agency", "research-overseas",
            "research-pilot", "existing-client", "referral", "website")
 # Offer codes shown by name, for the same reason; any other text shows its service line only.
-OFFERS = ("SEO-1", "SEO-MONTHLY", "BOT-1", "BOT-2", "BOT-CARE", "AUTO-1", "EDU-1", "WEB-1", "WEB-2", "CARE-1", "CARE-2",
+OFFERS = ("SEO-1", "SEO-2", "SEO-3", "SEO-MONTHLY", "BOT-1", "BOT-2", "BOT-CARE", "AUTO-1", "EDU-1", "WEB-1", "WEB-2", "CARE-1", "CARE-2",
           "PARTNER-8H", "SPRINT-20H", "AIACT", "AISEC", "YAEKCHIN-PILOT", "SUANKLANG-PILOT", "POSTTOSALE-PILOT")
 LOST_RE = re.compile(r"^\s*lost:\s*([a-z-]+)", re.IGNORECASE)
 # One service line joins the offer codes (deal ``service_type``, the part before the first "-") with the kinds
@@ -73,6 +73,7 @@ LINES: tuple[tuple[str, tuple[str, ...], tuple[str, ...]], ...] = (
     ("สินค้าของเรา", ("YAEKCHIN", "SUANKLANG", "POSTTOSALE"), ()),
 )
 OTHER_LINE = "อื่นๆ"
+OTHER_WORK = "งานอื่น"  # the income watcher's name for work it does not know: two of these need not be the same work
 QUOTE_TH = {"draft": "ร่าง", "sent": "ส่งแล้ว", "accepted": "ลูกค้ารับ", "declined": "ลูกค้าไม่รับ", "withdrawn": "ถอน"}
 
 
@@ -96,6 +97,11 @@ class Buyer:
         return bool(self.paid)
 
 
+def buyer_key(name: str) -> str:
+    """One key per buyer name; only case and spacing between words may differ from mail to mail."""
+    return " ".join(name.split()).casefold()
+
+
 def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
     """Buyers who enquired on or after ``since``, each with the payments that followed."""
     # Gmail ids grow with time (129 of 129 order mails checked against internalDate on 2026-12-25).
@@ -104,13 +110,13 @@ def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
     first_at: dict[str, int] = {}  # place of the first enquiry in the mail order: a date alone cannot tell which came first
     for at, event in enumerate(ordered):
         if event.stage == "paid" and event.buyer:
-            payments[ims.slug(event.buyer)].append((at, event.date, ims.work_type("fastwork", event.work)[0]))
+            payments[buyer_key(event.buyer)].append((at, event.date, ims.work_type("fastwork", event.work)[0]))
     found: dict[str, Buyer] = {}
     for at, event in enumerate(ordered):
         if event.stage != "ordered" or event.date < since:
             continue
         # An enquiry whose buyer could not be read stands for itself.
-        key = ims.slug(event.buyer) if event.buyer else f"ref:{event.ref}"
+        key = buyer_key(event.buyer) if event.buyer else f"ref:{event.ref}"
         buyer = found.setdefault(key, Buyer(key, event.date))
         first_at.setdefault(key, at)
         buyer.refs.append((event.date, event.ref or "?", ims.work_type("fastwork", event.work)[0]))
@@ -141,11 +147,11 @@ def funnel(buyers: list[Buyer], today: dt.date) -> dict[str, Any]:
         mine = [b for b in fresh if b.kind == kind]
         kinds[kind] = {"enquiries": sum(len(b.refs) for b in mine), "buyers": len(mine),
                        "won_any": sum(b.won for b in mine),
-                       "won_same_kind": sum(any(k == kind for _, k in b.paid) for b in mine),
+                       "won_same_kind": sum(any(k == kind != OTHER_WORK for _, k in b.paid) for b in mine),
                        "win_rate": won_of(mine)}
     waits = [(b.paid[0][0] - b.first).days for b in fresh if b.won]
     waiting = [{"date": b.refs[-1][0].isoformat(), "ref": b.refs[-1][1], "kind": b.refs[-1][2],
-                "days": (today - b.refs[-1][0]).days} for b in fresh if not settled(b)]
+                "days": (today - b.refs[-1][0]).days} for b in buyers if not settled(b)]  # a returning buyer waits for an answer too
     return {"enquiries": sum(len(b.refs) for b in buyers), "buyers": len(buyers), "new_buyers": len(fresh),
             "won": sum(b.won for b in fresh), "win_rate": won_of(fresh),
             "unpaid_closed": sum(settled(b) and not b.won for b in fresh),
@@ -219,7 +225,7 @@ def line_of_code(code: Any) -> str:
 
 
 def line_of_kind(kind: str) -> str:
-    return next((name for name, _, kinds in LINES if kind in kinds), OTHER_LINE)
+    return next((name for name, _, kinds in LINES if kind in kinds or kind == name), OTHER_LINE)
 
 
 def by_line(kinds: dict[str, dict[str, Any]], deals: list[dict[str, Any]], rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -267,7 +273,12 @@ def money(rows: list[dict[str, Any]], since: dt.date, today: dt.date) -> list[di
         if day is None or not since <= day <= today:
             continue
         corrected = corrected_row(row, by_id)  # it belongs to the work it corrects
-        key = (ims.row_work_type(corrected or row), row.get("currency") or "THB")
+        kind = ims.row_work_type(corrected or row)
+        if kind == OTHER_WORK:  # a sale booked under its offer code
+            words = str((corrected or row).get("source_name") or "").split()
+            line = line_of_code(words[0]) if words else OTHER_LINE
+            kind = kind if line == OTHER_LINE else line
+        key = (kind, row.get("currency") or "THB")
         item = kinds.setdefault(key, {"kind": key[0], "currency": key[1], "sales": 0, "amount": 0.0})
         item["amount"] = round(item["amount"] + ims.signed_amount(row), 2)
         item["sales"] += corrected is None and (row.get("entry_type") or "revenue") == "revenue"

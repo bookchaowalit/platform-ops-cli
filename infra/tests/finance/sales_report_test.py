@@ -73,6 +73,20 @@ class FunnelTest(unittest.TestCase):
                         paid("2030-01-06", "buyer-one"))
         self.assertEqual((f["buyers"], f["new_buyers"], f["won"]), (1, 0, 0))
 
+    def test_names_that_differ_by_a_space_are_two_buyers(self) -> None:
+        f = self.report(ordered("2030-03-20", "AAAAA111", "Studio One"), ordered("2030-03-20", "BBBBB222", "StudioOne"),
+                        paid("2030-03-21", "studioone"))
+        self.assertEqual((f["buyers"], f["won"], [w["ref"] for w in f["waiting"]]), (2, 1, ["AAAAA111"]))
+
+    def test_a_returning_buyer_still_waits_for_an_answer(self) -> None:
+        f = self.report(paid("2029-12-10", "buyer-one"), ordered("2030-03-20", "AAAAA111", "buyer-one"))
+        self.assertEqual((f["new_buyers"], [w["ref"] for w in f["waiting"]]), (0, ["AAAAA111"]))
+
+    def test_two_unknown_kinds_of_work_are_not_the_same_work(self) -> None:
+        f = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one", work="made-up review"),
+                        paid("2030-01-06", "buyer-one", work="made-up drawing"))
+        self.assertEqual((f["won"], f["kinds"][sr.OTHER_WORK]["won_same_kind"]), (1, 0))
+
     def test_mails_of_one_day_are_told_apart_by_their_order(self) -> None:
         after = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one", mail="1"), paid("2030-01-05", "buyer-one", mail="2"))
         before = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one", mail="2"), paid("2030-01-05", "buyer-one", mail="1"))
@@ -175,6 +189,11 @@ class MoneyAndPageTest(unittest.TestCase):
                 {"id": 2, "source_name": "Refund", "amount": -400, "revenue_date": "2030-01-03", "currency": "THB",
                  "entry_type": "adjustment", "adjusts_revenue_id": 1}]
         self.assertEqual([(k["kind"], k["sales"], k["amount"]) for k in sr.money(rows, SINCE, TODAY)], [("SEO รายเดือน", 1, 600.0)])
+
+    def test_a_sale_booked_under_its_offer_code_reaches_its_line(self) -> None:
+        rows = sr.money([{"id": 1, "source_name": "AISEC", "amount": 12000, "revenue_date": "2030-01-02"}], SINCE, TODAY)
+        self.assertEqual([(line["line"], line["booked"]) for line in sr.by_line({}, [], rows)],
+                         [(sr.line_of_code("AISEC"), {"THB": 12000.0})])
 
     def test_a_correction_of_a_correction_and_a_future_row(self) -> None:
         rows = [{"id": 1, "source_name": "SEO Monthly Service", "amount": 1000, "revenue_date": "2029-12-01"},
