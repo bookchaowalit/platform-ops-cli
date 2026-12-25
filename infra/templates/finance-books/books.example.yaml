@@ -1,0 +1,35 @@
+# Example config for finance_books_sync.py. Every name and figure here is made up.
+# The real file is private: projects/money/finance/books/books.yaml in the hosted knowledge store.
+version: 1
+businesses:                      # one line of business each; the links are ids in the registries
+  - {id: consulting, name: Consulting, streams: [freelance-consulting], products: [audit], offers: [audit-v1], income_codes: [INC-01]}
+  - {id: shop, name: Online shop, streams: [], products: [], offers: [], income_codes: []}
+cost_centres:                    # a centre with no business is shared cost, never spread over the businesses
+  - {id: consulting, name: Consulting, business: consulting}
+  - {id: tools, name: Shared tools}
+business_rules:                  # first match on "<source_name> <description> <notes>" of a ledger row, or an order's title
+  - {match: '^Consulting', business: consulting}
+payout_fees:                     # what the platform publishes; a payout that does not fit is an exception
+  fastwork: {rate: 0.01, cap: 100, from: 2030-01-01, source: 'mail:made-up'}
+opening_orders:                  # orders earned before the year that the platform paid out in it
+  - {order: EXAMPLE1, source: 'mail:made-up'}
+management_rates:                # only for the combined THB view; never posted
+  USD: {rate: 30, source: made-up}
+vendors:                         # treatment: business | review (waits for the owner) | personal | excluded
+  - {id: cloud, name: Cloud host, query: 'from:billing.example.com subject:receipt', account: '5310', cost_centre: tools, treatment: business}
+  - {id: maybe, name: Unclear, query: 'from:maybe.example.com', treatment: review}
+excluded_mails:
+  - {mail: made-up-id, reason: second mail for the same bill}
+entries:                         # stated by the owner, each with its own source
+  - id: opening-equipment
+    date: 2030-01-01
+    currency: THB
+    memo: Laptop brought into the business
+    source: receipt:made-up
+    lines: [{account: '1500', debit: 100}, {account: '3000', credit: 100}]
+budget:
+  status: draft                  # approved only after the owner says so
+  lines:
+    - {account: '5310', currency: USD, monthly: 20, basis: made-up}
+open_questions: []
+tax: {vat_threshold_thb: 1800000, outside_income: [], missing_documents: [], expert_questions: []}

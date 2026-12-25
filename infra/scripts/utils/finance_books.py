@@ -1,0 +1,608 @@
+#!/usr/bin/env python3
+"""Double-entry books built from evidence: pure functions, no network, no files.
+
+``build(evidence, config)`` turns what the systems of record say (CRM ledger rows, platform orders and
+payouts read from mail, vendor receipts) into a journal in which every entry names its source: a ledger
+row, a mail id or a config entry. Nothing is estimated here. What the evidence does not explain goes to
+the suspense account and to ``exceptions``; it is never guessed or dropped.
+
+Rules
+- One currency per entry. THB and USD never mix: a conversion is two entries that meet in 1290.
+- Revenue is the CRM ledger, row by row (corrections signed), on the row's own date. A row the ledger
+  has not marked received (the buyer paid the platform, the work is not approved) is a customer deposit.
+- Commission is gross minus the amount the platform credited. A credit above gross is platform discount
+  support (4110), not negative cost.
+- A payout must equal the credited orders it covers minus the platform's published payout fee, else the
+  difference is suspense and an exception.
+- Vendor receipts count as cost only when the config says ``business``; ``review`` ones are listed.
+- 1100 holds business money that reached the bank account. It is not the bank balance: that needs a
+  statement.
+
+Account codes follow finance-ledger-core (Thai SME chart); codes it does not have are marked ``added``.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import re
+from collections import defaultdict
+from dataclasses import dataclass, field
+from decimal import ROUND_HALF_UP, Decimal
+from statistics import median
+from typing import Any, Iterable, Mapping
+
+ZERO = Decimal("0")
+CENT = Decimal("0.01")
+
+# code: (name, Thai name, type). Types: asset, liability, equity, income, expense.
+CHART: dict[str, tuple[str, str, str]] = {
+    "1000": ("Cash", "เงินสด", "asset"),
+    "1100": ("Bank", "เงินธุรกิจที่เข้าธนาคารแล้ว", "asset"),
+    "1200": ("Accounts receivable", "ลูกหนี้การค้า", "asset"),
+    "1210": ("Fastwork clearing", "เงินที่ Fastwork ถืออยู่", "asset"),  # added
+    "1220": ("Upwork clearing", "เงินที่ Upwork ถืออยู่", "asset"),  # added
+    "1230": ("Stripe clearing", "เงินที่ Stripe ถืออยู่", "asset"),  # added
+    "1240": ("Other platform clearing", "เงินที่แพลตฟอร์มอื่นถืออยู่", "asset"),  # added
+    "1290": ("Currency exchange clearing", "บัญชีพักแลกเงิน", "asset"),  # added
+    "1300": ("Withholding tax receivable", "ภาษีถูกหัก ณ ที่จ่าย", "asset"),
+    "1400": ("Input VAT", "ภาษีซื้อ", "asset"),
+    "1500": ("Equipment", "อุปกรณ์", "asset"),
+    "1590": ("Accumulated depreciation", "ค่าเสื่อมราคาสะสม", "asset"),
+    "2000": ("Accounts payable", "เจ้าหนี้การค้า", "liability"),
+    "2100": ("Output VAT", "ภาษีขาย", "liability"),
+    "2200": ("Withholding tax payable", "ภาษีหัก ณ ที่จ่ายค้างนำส่ง", "liability"),
+    "2300": ("Loans", "เงินกู้", "liability"),
+    "2400": ("Customer deposits", "เงินลูกค้าที่งานยังไม่อนุมัติ", "liability"),  # added
+    "2900": ("Suspense", "รายการที่ยังอธิบายไม่ได้", "liability"),  # added
+    "3000": ("Owner's capital", "ทุนเจ้าของ", "equity"),
+    "3010": ("Costs paid by the owner", "ค่าใช้จ่ายที่เจ้าของจ่ายจากบัตรหรือกระเป๋าตัวเอง", "equity"),  # added
+    "3100": ("Retained earnings", "กำไรสะสม", "equity"),
+    "3200": ("Drawings", "เงินที่เจ้าของถอน", "equity"),
+    "3900": ("Opening balances", "ยอดยกมาจากปีก่อน", "equity"),  # added
+    "4000": ("Service revenue", "รายได้ค่าบริการ", "income"),
+    "4100": ("Other income", "รายได้อื่น", "income"),
+    "4110": ("Platform discount support", "ส่วนลดที่แพลตฟอร์มออกให้", "income"),  # added
+    "5000": ("Cost of services", "ต้นทุนบริการ", "expense"),
+    "5100": ("Salaries", "เงินเดือน", "expense"),
+    "5200": ("Rent", "ค่าเช่า", "expense"),
+    "5300": ("Software and subscriptions", "ซอฟต์แวร์และค่าสมาชิก", "expense"),
+    "5310": ("Cloud hosting and domains", "คลาวด์และโดเมน", "expense"),  # added
+    "5320": ("AI services", "บริการ AI", "expense"),  # added
+    "5400": ("Fees and commissions", "ค่าธรรมเนียม", "expense"),
+    "5410": ("Platform commission", "ค่าคอมมิชชันแพลตฟอร์ม", "expense"),  # added
+    "5420": ("Payout and payment fees", "ค่าโอนและค่ารับชำระเงิน", "expense"),  # added
+    "5900": ("Other expenses", "ค่าใช้จ่ายอื่น", "expense"),
+}
+CLEARING = {"fastwork": "1210", "upwork": "1220", "stripe": "1230"}
+OTHER_CLEARING = "1240"
+DIRECT_COSTS = ("5000", "5410", "5420")
+CASH_ACCOUNTS = ("1000", "1100")
+UNASSIGNED = "unassigned"
+SHARED = "shared"
+TREATMENTS = ("business", "review", "personal", "excluded")
+
+
+def dec(value: Any) -> Decimal:
+    return Decimal(str(value if value not in (None, "") else 0)).quantize(CENT, ROUND_HALF_UP)
+
+
+def day(value: Any) -> dt.date | None:
+    if isinstance(value, dt.date):
+        return value
+    return dt.date.fromisoformat(str(value)[:10]) if value else None
+
+
+@dataclass(frozen=True)
+class Line:
+    account: str
+    debit: Decimal = ZERO
+    credit: Decimal = ZERO
+    business: str = SHARED
+    cost_centre: str = SHARED
+
+
+@dataclass
+class Entry:
+    id: str
+    date: dt.date
+    currency: str
+    memo: str
+    source: str
+    lines: list[Line]
+
+    def __post_init__(self) -> None:
+        if not self.source:
+            raise ValueError(f"{self.id}: an entry needs a source")
+        for line in self.lines:
+            if line.account not in CHART:
+                raise ValueError(f"{self.id}: unknown account {line.account}")
+            if line.debit < 0 or line.credit < 0 or (line.debit and line.credit):
+                raise ValueError(f"{self.id}: a line is one positive debit or credit")
+        if sum(x.debit for x in self.lines) != sum(x.credit for x in self.lines):
+            raise ValueError(f"{self.id}: debits and credits differ")
+
+
+@dataclass
+class Books:
+    year: int
+    as_of: dt.date
+    entries: list[Entry] = field(default_factory=list)
+    exceptions: list[dict[str, Any]] = field(default_factory=list)
+    settled: list[dict[str, Any]] = field(default_factory=list)   # one per credited order
+    held: list[dict[str, Any]] = field(default_factory=list)      # paid by the buyer, not credited yet
+    payouts: list[dict[str, Any]] = field(default_factory=list)   # one per bank payout
+    review: list[dict[str, Any]] = field(default_factory=list)    # receipts waiting for the owner
+    excluded: list[dict[str, Any]] = field(default_factory=list)
+    revenue_check: dict[str, dict[str, Decimal]] = field(default_factory=dict)
+
+    def post(self, entry_id: str, date: dt.date, currency: str, memo: str, source: str, lines: Iterable[Line]) -> None:
+        kept = [x for x in lines if x.debit or x.credit]
+        if not kept:
+            return
+        if any(e.id == entry_id for e in self.entries):
+            raise ValueError(f"{entry_id}: posted twice")
+        self.entries.append(Entry(entry_id, date, currency, memo, source, kept))
+
+    def flag(self, kind: str, ref: str, detail: str, amount: Any = None, currency: str | None = None) -> None:
+        self.exceptions.append({"kind": kind, "ref": ref, "detail": detail,
+                                "amount": None if amount is None else str(dec(amount)), "currency": currency})
+
+
+def signed(account: str, amount: Decimal, business: str, centre: str, *, debit: bool) -> Line:
+    """A line for a signed amount: a negative one lands on the other side."""
+    side = debit if amount >= 0 else not debit
+    return Line(account, abs(amount) if side else ZERO, ZERO if side else abs(amount), business, centre)
+
+
+# ---------------------------------------------------------------------------------------------
+# Config
+# ---------------------------------------------------------------------------------------------
+def check_config(config: Mapping[str, Any]) -> list[str]:
+    """Problems that would make the books wrong; an empty list means usable."""
+    problems = []
+    businesses = [str(b.get("id")) for b in config.get("businesses") or []]
+    if not businesses or len(set(businesses)) != len(businesses):
+        problems.append("businesses: needs unique ids")
+    centres = {str(c.get("id")): c for c in config.get("cost_centres") or []}
+    for centre_id, centre in centres.items():
+        if centre.get("business") and centre["business"] not in businesses:
+            problems.append(f"cost centre {centre_id}: unknown business {centre['business']}")
+    for rule in config.get("business_rules") or []:
+        if rule.get("business") not in businesses:
+            problems.append(f"business rule {rule.get('match')!r}: unknown business {rule.get('business')}")
+        try:
+            re.compile(str(rule.get("match") or ""))
+        except re.error:
+            problems.append(f"business rule {rule.get('match')!r}: bad pattern")
+    for vendor in config.get("vendors") or []:
+        name = vendor.get("id")
+        if vendor.get("treatment") not in TREATMENTS:
+            problems.append(f"vendor {name}: treatment must be one of {', '.join(TREATMENTS)}")
+        if vendor.get("treatment") == "business" and CHART.get(str(vendor.get("account")), ("", "", ""))[2] != "expense":
+            problems.append(f"vendor {name}: needs an expense account")
+        if vendor.get("cost_centre") and vendor["cost_centre"] not in centres:
+            problems.append(f"vendor {name}: unknown cost centre {vendor['cost_centre']}")
+    return problems
+
+
+def check_links(config: Mapping[str, Any], *, streams: set[str] | None = None, products: set[str] | None = None,
+                offers: set[str] | None = None) -> list[str]:
+    """Business links that point at nothing in the income stream, product or offer registry (None = not checked)."""
+    problems = []
+    for business in config.get("businesses") or []:
+        for key, known in (("streams", streams), ("products", products), ("offers", offers)):
+            for value in business.get(key) or []:
+                if known is not None and value not in known:
+                    problems.append(f"business {business['id']}: {key} {value!r} is not in its registry")
+    return problems
+
+
+def business_of(text: str, config: Mapping[str, Any]) -> str:
+    for rule in config.get("business_rules") or []:
+        if re.search(str(rule["match"]), text, re.IGNORECASE):
+            return str(rule["business"])
+    return UNASSIGNED
+
+
+def centre_for(business: str, config: Mapping[str, Any]) -> str:
+    for centre in config.get("cost_centres") or []:
+        if centre.get("business") == business:
+            return str(centre["id"])
+    return SHARED
+
+
+# ---------------------------------------------------------------------------------------------
+# Journal
+# ---------------------------------------------------------------------------------------------
+def _root(row: Mapping[str, Any], by_id: Mapping[int, Mapping[str, Any]]) -> Mapping[str, Any]:
+    seen = set()
+    while row.get("adjusts_revenue_id") and row["adjusts_revenue_id"] in by_id and row["id"] not in seen:
+        seen.add(row["id"])
+        row = by_id[row["adjusts_revenue_id"]]
+    return row
+
+
+def _payout_fee(rules: Mapping[str, Any], total: Decimal, date: dt.date) -> Decimal:
+    if not rules or date < day(rules["from"]):
+        return ZERO
+    return min(dec(total * Decimal(str(rules["rate"]))), dec(rules["cap"]))
+
+
+def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
+    problems = check_config(config)
+    if problems:
+        raise ValueError("; ".join(problems))
+    books = Books(int(evidence["year"]), day(evidence["as_of"]))
+    first = dt.date(books.year, 1, 1)
+
+    def inside(value: dt.date | None) -> bool:
+        return value is not None and first <= value <= books.as_of and value.year == books.year
+
+    rows = {int(r["id"]): r for r in evidence.get("ledger") or []}
+    orders = list(evidence.get("orders") or [])
+    order_of_row = {int(o["ledger_row"]): o for o in orders if o.get("ledger_row")}
+    row_info: dict[int, dict[str, Any]] = {}
+
+    # 1. Revenue, one entry per ledger row.
+    totals: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: ZERO))
+    for row_id, row in sorted(rows.items()):
+        date = day(row["revenue_date"])
+        if not inside(date):
+            continue
+        root = _root(row, rows)
+        order = order_of_row.get(int(root["id"]))
+        text = f"{root.get('source_name') or ''} {root.get('description') or ''} {root.get('notes') or ''}"
+        business = business_of(text, config)
+        centre = centre_for(business, config)
+        currency = str(row.get("currency") or "THB")
+        platform = (order or {}).get("platform") or next((p for p in CLEARING if p in text.lower()), None)
+        clearing = CLEARING.get(platform, OTHER_CLEARING) if platform else "1200"
+        amount = dec(row["amount"])
+        received = bool(root.get("received"))
+        if business == UNASSIGNED:
+            books.flag("unassigned_business", f"ledger:{row_id}", "no business rule matches this ledger row", amount, currency)
+        info = row_info.setdefault(int(root["id"]), {"gross": ZERO, "business": business, "centre": centre,
+                                                     "clearing": clearing, "currency": currency, "received": received,
+                                                     "client_id": root.get("client_id"), "date": day(root["revenue_date"])})
+        info["gross"] += amount
+        books.post(f"sale:{row_id}", date, currency,
+                   "revenue correction" if row is not root else "sale" if received else "paid by the buyer, not approved",
+                   f"crm-ledger:{row_id}",
+                   [signed(clearing, amount, business, centre, debit=True),
+                    signed("4000" if received else "2400", amount, business, centre, debit=False)])
+        totals[currency]["ledger"] += amount
+        totals[currency]["revenue" if received else "deposits"] += amount
+    books.revenue_check = {c: dict(v) for c, v in totals.items()}
+
+    # 2. What the platform credited per order: commission, or an opening balance, or something unbooked.
+    payouts = {p["mail_id"]: p for p in evidence.get("payouts") or []}
+    by_payout: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for order in orders:
+        if order.get("payout_id"):
+            by_payout[order["payout_id"]].append(order)
+    openings = {str(o["order"]): o for o in config.get("opening_orders") or []}
+    credited: dict[str, tuple[Decimal, str, str, str]] = {}  # uid -> amount, business, centre, clearing
+    for order in sorted(orders, key=lambda o: str(o["uid"])):
+        stages = order.get("stages") or {}
+        info = row_info.get(int(order["ledger_row"])) if order.get("ledger_row") else None
+        payout = payouts.get(order.get("payout_id"))
+        net = order.get("net")
+        if net is None and payout and len(by_payout[order["payout_id"]]) == 1:
+            net = payout["amount"]  # the platform names no credit; the payout covers only this order
+        settled_on = day(stages.get("approved")) if order.get("net") is not None else day((payout or {}).get("date"))
+        settled_on = settled_on or day(stages.get("payout"))
+        if net is None or settled_on is None:
+            if info and not info["received"]:
+                books.held.append({"uid": order["uid"], "ref": order.get("ref"), "platform": order["platform"],
+                                   "row": order["ledger_row"], "business": info["business"], "paid": day(stages.get("paid")),
+                                   "gross": info["gross"], "currency": info["currency"], "client_id": info["client_id"],
+                                   "days": (books.as_of - (day(stages.get("paid")) or info["date"])).days})
+            elif info:
+                books.flag("fee_unknown", order["uid"], "received in the ledger, but no mail says what was credited",
+                           info["gross"], info["currency"])
+            continue
+        if settled_on > books.as_of or (settled_on < first and not (payout and inside(day(payout["date"])))):
+            continue
+        net = dec(net)
+        currency = str(order["currency"])
+        clearing = CLEARING.get(order["platform"], OTHER_CLEARING)
+        source = f"mail:{order.get('approved_mail') or order.get('payout_id')}"
+        if info:
+            business, centre = info["business"], info["centre"]
+            fee = info["gross"] - net
+            if not info["received"]:
+                books.flag("ledger_not_received", order["uid"], "credited by the platform, still open in the ledger",
+                           net, currency)
+            if fee > 0:
+                books.post(f"commission:{order['uid']}", max(settled_on, first), currency, "platform commission", source,
+                           [Line("5410", debit=fee, business=business, cost_centre=centre),
+                            Line(clearing, credit=fee, business=business, cost_centre=centre)])
+            elif fee < 0:
+                books.post(f"support:{order['uid']}", max(settled_on, first), currency,
+                           "credited above what the buyer paid", source,
+                           [Line(clearing, debit=-fee, business=business, cost_centre=centre),
+                            Line("4110", credit=-fee, business=business, cost_centre=centre)])
+            books.settled.append({"uid": order["uid"], "row": order["ledger_row"], "business": business, "date": settled_on,
+                                  "paid": info["date"], "gross": info["gross"], "net": net, "fee": fee, "currency": currency,
+                                  "client_id": info["client_id"], "payout_id": order.get("payout_id")})
+        else:
+            business = business_of(str(order.get("work") or ""), config)
+            centre = centre_for(business, config)
+            opening = openings.get(str(order.get("ref"))) or openings.get(str(order["uid"]))
+            paid = day(stages.get("paid"))
+            if opening or (paid and paid < first):
+                books.post(f"opening:{order['uid']}", first, currency, "earned in an earlier year, still with the platform",
+                           str((opening or {}).get("source") or source),
+                           [Line(clearing, debit=net, business=business, cost_centre=centre),
+                            Line("3900", credit=net, business=business, cost_centre=centre)])
+            else:
+                books.flag("unbooked_income", order["uid"], "money credited by the platform with no ledger row", net, currency)
+                books.post(f"unbooked:{order['uid']}", settled_on, currency, "credited, no ledger row", source,
+                           [Line(clearing, debit=net, business=business, cost_centre=centre),
+                            Line("2900", credit=net, business=business, cost_centre=centre)])
+        credited[order["uid"]] = (net, business, centre, clearing)
+
+    # 3. Payouts: the clearing account against the bank, fee checked against the published rule.
+    exchanges = {x["mail_id"]: x for x in evidence.get("exchanges") or []}
+    for payout in sorted(payouts.values(), key=lambda p: (str(p["date"]), p["mail_id"])):
+        date = day(payout["date"])
+        if not inside(date):
+            continue
+        amount, currency = dec(payout["amount"]), str(payout["currency"])
+        covered = [credited[o["uid"]] for o in by_payout.get(payout["mail_id"], []) if o["uid"] in credited]
+        total = sum((c[0] for c in covered), ZERO)
+        clearing = CLEARING.get(payout["platform"], OTHER_CLEARING)
+        exchange = exchanges.get(payout["mail_id"])
+        target = "1290" if exchange else "1100"
+        lines = [Line(target, debit=amount)]
+        fee = ZERO
+        if covered:
+            expected = _payout_fee((config.get("payout_fees") or {}).get(payout["platform"]) or {}, total, date)
+            gap = total - amount
+            if abs(gap - expected) <= Decimal("0.05"):
+                fee = gap
+            else:
+                books.flag("payout_difference", f"mail:{payout['mail_id']}",
+                           f"orders {total}, paid out {amount}, expected fee {expected}", gap, currency)
+                lines.append(signed("2900", gap, SHARED, SHARED, debit=True))
+            left = fee
+            for index, (net, business, centre, _) in enumerate(covered):
+                part = left if index == len(covered) - 1 else dec(fee * net / total)
+                left -= part
+                lines.append(Line("5420", debit=part, business=business, cost_centre=centre))
+                lines.append(Line(clearing, credit=net, business=business, cost_centre=centre))
+        else:
+            books.flag("unmatched_payout", f"mail:{payout['mail_id']}", "a payout no order explains", amount, currency)
+            lines.append(Line("2900", credit=amount))
+        books.post(f"payout:{payout['mail_id']}", date, currency, "platform payout", f"mail:{payout['mail_id']}", lines)
+        if exchange:
+            got = dec(exchange["to_amount"])
+            books.post(f"exchange:{payout['mail_id']}", date, str(exchange["to_currency"]), "received after conversion",
+                       f"mail:{payout['mail_id']}", [Line("1100", debit=got), Line("1290", credit=got)])
+        books.payouts.append({"mail_id": payout["mail_id"], "platform": payout["platform"], "date": date, "amount": amount,
+                              "currency": currency, "orders": [o["uid"] for o in by_payout.get(payout["mail_id"], [])],
+                              "credited": total, "fee": fee, "bank_amount": dec(exchange["to_amount"]) if exchange else amount,
+                              "bank_currency": str(exchange["to_currency"]) if exchange else currency,
+                              "matched": bool(covered) and abs(total - amount - fee) <= Decimal("0.05")})
+
+    # 4. Vendor receipts.
+    vendors = {str(v["id"]): v for v in config.get("vendors") or []}
+    skip = {str(x["mail"]): x for x in config.get("excluded_mails") or []}
+    for receipt in sorted(evidence.get("receipts") or [], key=lambda r: (str(r["date"]), r["mail_id"])):
+        date = day(receipt["date"])
+        if not inside(date):
+            continue
+        vendor = vendors[str(receipt["vendor"])]
+        if receipt["mail_id"] in skip:
+            books.excluded.append({**receipt, "reason": skip[receipt["mail_id"]].get("reason")})
+            continue
+        if receipt.get("amount") is None:
+            books.flag("receipt_without_amount", f"mail:{receipt['mail_id']}", f"{vendor['id']}: no amount in the mail")
+            continue
+        amount, currency = dec(receipt["amount"]), str(receipt["currency"])
+        if not amount:
+            continue
+        if vendor["treatment"] != "business":
+            if vendor["treatment"] == "review":
+                books.review.append({**receipt, "amount": amount})
+            continue
+        centre = str(vendor.get("cost_centre") or SHARED)
+        business = next((str(c.get("business") or SHARED) for c in config.get("cost_centres") or [] if c["id"] == centre), SHARED)
+        books.post(f"cost:{receipt['mail_id']}", date, currency, str(vendor.get("name") or vendor["id"]),
+                   f"mail:{receipt['mail_id']}",
+                   [Line(str(vendor["account"]), debit=amount, business=business, cost_centre=centre),
+                    Line("3010", credit=amount, business=business, cost_centre=centre)])
+
+    # 5. Entries the owner's config states with a source of their own.
+    for item in config.get("entries") or []:
+        if inside(day(item["date"])):
+            books.post(f"manual:{item['id']}", day(item["date"]), str(item["currency"]), str(item["memo"]), str(item["source"]),
+                       [Line(str(x["account"]), dec(x.get("debit")), dec(x.get("credit")), str(x.get("business") or SHARED),
+                             str(x.get("cost_centre") or SHARED)) for x in item["lines"]])
+    books.entries.sort(key=lambda e: (e.date, e.id))
+    return books
+
+
+# ---------------------------------------------------------------------------------------------
+# Statements
+# ---------------------------------------------------------------------------------------------
+def currencies(books: Books) -> list[str]:
+    return sorted({e.currency for e in books.entries}, key=lambda c: (c != "THB", c))
+
+
+def balances(books: Books, currency: str, *, until: dt.date | None = None) -> dict[str, Decimal]:
+    """Debit minus credit per account."""
+    out: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for entry in books.entries:
+        if entry.currency == currency and (until is None or entry.date <= until):
+            for line in entry.lines:
+                out[line.account] += line.debit - line.credit
+    return {code: out[code] for code in sorted(out)}
+
+
+def income_statement(books: Books, currency: str, *, business: str | None = None, month: str | None = None
+                     ) -> dict[str, Any]:
+    accounts: dict[str, Decimal] = defaultdict(lambda: ZERO)
+    for entry in books.entries:
+        if entry.currency != currency or (month and entry.date.isoformat()[:7] != month):
+            continue
+        for line in entry.lines:
+            kind = CHART[line.account][2]
+            if kind in ("income", "expense") and (business is None or line.business == business):
+                accounts[line.account] += (line.credit - line.debit) if kind == "income" else (line.debit - line.credit)
+    income = sum((v for k, v in accounts.items() if CHART[k][2] == "income"), ZERO)
+    direct = sum((v for k, v in accounts.items() if k in DIRECT_COSTS), ZERO)
+    overhead = sum((v for k, v in accounts.items() if CHART[k][2] == "expense" and k not in DIRECT_COSTS), ZERO)
+    return {"income": income, "direct_costs": direct, "gross_profit": income - direct, "overhead": overhead,
+            "profit": income - direct - overhead, "accounts": dict(sorted(accounts.items()))}
+
+
+def balance_sheet(books: Books, currency: str) -> dict[str, Any]:
+    out: dict[str, Any] = {"asset": {}, "liability": {}, "equity": {}}
+    profit = ZERO
+    for code, value in balances(books, currency).items():
+        kind = CHART[code][2]
+        if kind == "asset":
+            out["asset"][code] = value
+        elif kind in ("liability", "equity"):
+            out[kind][code] = -value
+        else:
+            profit -= value
+    out["profit"] = profit
+    out["assets"] = sum(out["asset"].values(), ZERO)
+    out["liabilities"] = sum(out["liability"].values(), ZERO)
+    out["equity_total"] = sum(out["equity"].values(), ZERO) + profit
+    out["balanced"] = out["assets"] == out["liabilities"] + out["equity_total"]
+    return out
+
+
+def cash_flow(books: Books, currency: str) -> dict[str, dict[str, Decimal]]:
+    """Per month: business money into the bank, and business costs the owner paid outside it."""
+    out: dict[str, dict[str, Decimal]] = defaultdict(lambda: {"bank_in": ZERO, "bank_out": ZERO, "owner_paid": ZERO})
+    for entry in books.entries:
+        if entry.currency != currency:
+            continue
+        month = out[entry.date.isoformat()[:7]]
+        for line in entry.lines:
+            if line.account in CASH_ACCOUNTS:
+                month["bank_in"] += line.debit
+                month["bank_out"] += line.credit
+            elif line.account == "3010":
+                month["owner_paid"] += line.credit - line.debit
+    return dict(sorted(out.items()))
+
+
+def add_months(date: dt.date, months: int) -> dt.date:
+    index = date.year * 12 + date.month - 1 + months
+    return dt.date(index // 12, index % 12 + 1, 1)
+
+
+def cost_run_rate(books: Books, months: int = 3) -> dict[tuple[str, str], Decimal]:
+    """Average monthly overhead per (account, currency) over the last ``months`` calendar months, this one included."""
+    start = add_months(books.as_of, 1 - months)
+    out: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
+    for entry in books.entries:
+        if entry.date >= start:
+            for line in entry.lines:
+                if CHART[line.account][2] == "expense" and line.account not in DIRECT_COSTS:
+                    out[(line.account, entry.currency)] += line.debit - line.credit
+    return {key: dec(value / months) for key, value in sorted(out.items())}
+
+
+def forecast(books: Books, months: int = 6, currency: str = "THB") -> dict[str, Any]:
+    """Money expected into the bank, from evidence only.
+
+    ``held`` is already paid by buyers and waits at the platform; its range uses the lowest and highest share
+    of gross that reached the bank in the last six settled orders. ``repeat`` assumes a client who paid in
+    each of the last three months keeps paying at the median of what reached the bank for the last three
+    settled orders. The first is money that exists, the second is an assumption and is kept apart.
+    """
+    done = [s for s in sorted(books.settled, key=lambda s: s["date"]) if s["currency"] == currency and s["gross"] > 0]
+    fees = {p["mail_id"]: (p["fee"] / p["credited"] if p["credited"] else ZERO) for p in books.payouts}
+    bank = [(s, s["net"] * (1 - fees.get(s["payout_id"], ZERO))) for s in done]
+    shares = [min(amount / s["gross"], Decimal(1)) for s, amount in bank[-6:]]
+    lags = [(s["date"] - s["paid"]).days for s, _ in bank[-6:]]
+    lag = int(median(lags)) + 4 if lags else 30
+    held = []
+    for item in books.held:
+        if item["currency"] == currency and shares:
+            due = max((item["paid"] or books.as_of) + dt.timedelta(days=lag), books.as_of)
+            held.append({"uid": item["uid"], "gross": item["gross"], "low": dec(item["gross"] * min(shares)),
+                         "high": dec(item["gross"] * max(shares)), "month": due.isoformat()[:7]})
+    recent = {add_months(books.as_of, -k).isoformat()[:7] for k in range(3)}
+    paid_months: dict[Any, set[str]] = defaultdict(set)
+    for item in [*done, *books.held]:
+        if item["client_id"] is not None and item["paid"]:
+            paid_months[item["client_id"]].add(item["paid"].isoformat()[:7])
+    repeat = ZERO
+    for client, seen in paid_months.items():
+        amounts = [amount for s, amount in bank if s["client_id"] == client][-3:]
+        if recent <= seen and amounts:
+            repeat += dec(median(amounts))
+    lines = []
+    for k in range(1, months + 1):
+        month = add_months(books.as_of, k).isoformat()[:7]
+        waiting = [h for h in held if h["month"] == month or (k == 1 and h["month"] < month)]
+        lines.append({"month": month, "held_low": sum((h["low"] for h in waiting), ZERO),
+                      "held_high": sum((h["high"] for h in waiting), ZERO),
+                      "repeat": repeat if k >= 2 else ZERO})
+    return {"months": lines, "held": held, "repeat_per_month": repeat, "lag_days": lag,
+            "share_low": min(shares, default=None), "share_high": max(shares, default=None)}
+
+
+def reconcile(books: Books) -> list[dict[str, Any]]:
+    """The checks a reader can repeat: each compares two independent sums."""
+    out = []
+    for currency in currencies(books):
+        check = books.revenue_check.get(currency, {})
+        revenue = income_statement(books, currency)["accounts"].get("4000", ZERO)
+        deposits = -balances(books, currency).get("2400", ZERO)
+        ledger = check.get("ledger", ZERO)
+        out.append({"name": "crm_ledger", "currency": currency, "left": ledger, "right": revenue + deposits,
+                    "difference": ledger - revenue - deposits})
+        paid = sum((p["bank_amount"] for p in books.payouts if p["bank_currency"] == currency), ZERO)
+        manual = sum((x.debit - x.credit for e in books.entries if e.currency == currency and e.id.startswith("manual:")
+                      for x in e.lines if x.account == "1100"), ZERO)
+        bank = balances(books, currency).get("1100", ZERO)
+        out.append({"name": "bank_receipts", "currency": currency, "left": paid + manual, "right": bank,
+                    "difference": paid + manual - bank})
+        sheet = balance_sheet(books, currency)
+        out.append({"name": "balance_sheet", "currency": currency, "left": sheet["assets"],
+                    "right": sheet["liabilities"] + sheet["equity_total"],
+                    "difference": sheet["assets"] - sheet["liabilities"] - sheet["equity_total"]})
+        waiting = sum((v for k, v in balances(books, currency).items() if k in (*CLEARING.values(), OTHER_CLEARING)), ZERO)
+        held = sum((h["gross"] for h in books.held if h["currency"] == currency), ZERO)
+        sent = {p["mail_id"] for p in books.payouts}
+        transit = sum((s["net"] for s in books.settled if s["currency"] == currency and s["payout_id"] not in sent), ZERO)
+        out.append({"name": "platform_clearing", "currency": currency, "left": waiting, "right": held + transit,
+                    "difference": waiting - held - transit})
+    return out
+
+
+def cell_rows(books: Books) -> list[dict[str, Any]]:
+    """Monthly cost rows for the transactions cell (scope solo_empire).
+
+    Revenue is left out on purpose: the owner-cash page takes it from the CRM ledger and only costs from the cell.
+    """
+    grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for entry in books.entries:
+        if entry.id.startswith("manual:"):
+            continue  # already in the cells, or stated by the owner
+        for line in entry.lines:
+            if CHART[line.account][2] != "expense":
+                continue
+            key = (entry.date.isoformat()[:7], line.account, entry.currency)
+            row = grouped.setdefault(key, {"amount": ZERO, "sources": [], "date": entry.date})
+            row["amount"] += line.debit - line.credit
+            row["date"] = max(row["date"], entry.date)
+            if entry.source not in row["sources"]:
+                row["sources"].append(entry.source)
+    out = []
+    for (month, account, currency), row in sorted(grouped.items()):
+        out.append({"transaction_date": row["date"].isoformat(), "amount": float(row["amount"]), "currency": currency,
+                    "transaction_type": "fee" if account in DIRECT_COSTS else "expense", "scope": "solo_empire",
+                    "category": CHART[account][0].lower().replace(" ", "_"), "source": "finance-books",
+                    "description": f"{CHART[account][0]} {month} ({len(row['sources'])} documents)",
+                    "metadata": {"key": f"finance-books:{month}:{account}:{currency}", "account": account,
+                                 "documents": row["sources"]}})
+    return out

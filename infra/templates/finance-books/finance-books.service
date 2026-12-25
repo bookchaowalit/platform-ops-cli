@@ -1,0 +1,23 @@
+# Not installed by default. Reads the CRM ledger and payment/receipt mails, rebuilds the books and publishes the
+# documents to the private knowledge store. It changes no ledger row or cell, moves no money and files nothing.
+# Install on the workstation (WSL):
+#   cp infra/templates/finance-books/finance-books.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user start finance-books.service
+#   systemctl --user enable --now finance-books.timer
+[Unit]
+Description=Finance books: rebuild the journal, statements and tax pack from the evidence
+Documentation=file://%h/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/scripts/sync/finance_books_sync.py
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# The workstation's Infisical login (Google /google) resolves from the hub folder.
+WorkingDirectory=%h/code/bookchaowalit-empire
+Environment=SECRETS_PROVIDER=infisical INFISICAL_CLI_ENABLED=1
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash -c '[ -r "$HOME/.config/solo-empire/environment.sh" ] && . "$HOME/.config/solo-empire/environment.sh"; exec python3 "$HOME/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/scripts/sync/finance_books_sync.py" --publish'
+TimeoutStartSec=20min
+UMask=0077
+NoNewPrivileges=true
+StandardInput=null
