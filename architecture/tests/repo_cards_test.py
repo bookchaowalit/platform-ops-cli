@@ -653,7 +653,15 @@ app.include_router(second, prefix="/v2")
     def test_a_password_after_a_user_name_is_dropped(self) -> None:
         for flag in ("-u ", "--user=", "--user '", "-u"):
             self.assertNotIn("hunter", rc.cell(f"curl {flag}me:hunter' https://x.test"))
+        for quote in "\"'":
+            self.assertEqual(rc.plain(f"curl -u {quote}me:hunter two{quote} https://x.test/a"), f"curl -u {quote}me:…{quote} https://x.test/a")
+        self.assertEqual(rc.plain("curl -u me:hunter https://x.test/a"), "curl -u me:… https://x.test/a")
         self.assertEqual(rc.plain("sort -u a.txt"), "sort -u a.txt")
+
+    def test_a_renamed_table_is_followed_in_the_rules(self) -> None:
+        tables: dict = {}
+        rc.read_sql("CREATE TABLE a (id int PRIMARY KEY); CREATE TABLE b (a int REFERENCES a(id)); ALTER TABLE a RENAME TO c;", "1.sql", tables)
+        self.assertEqual((tables["b"].columns, tables["b"].refs), ([("a", "int", "REFERENCES c(id)")], [("a", "c")]))
 
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")

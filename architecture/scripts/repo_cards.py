@@ -64,7 +64,7 @@ SECRETISH = re.compile(r"(eyJ[A-Za-z0-9_-]{8,}\.|-----BEGIN|gh[pousr]_[A-Za-z0-9
 
 ASSIGNED = re.compile(r"\b((?:[A-Z][A-Z0-9_]*)?(?:KEY|TOKEN|SECRET|PASSWORD|PASS|PWD|DSN|CREDENTIALS?)[A-Z0-9_]*)=(\"[^\"]*\"|'[^']*'|[^\s;&|]+)")
 FLAGGED = re.compile(r"((?<![\w-])--?(?:[a-z0-9]+-)*(?:password|passwd|token|secret|api-?key)[= ])(\"[^\"]*\"|'[^']*'|(?!-)[^\s;&|]+)", re.I)
-SIGN_IN = re.compile(r"((?<![\w-])(?:-u|--user)[= ]?[\"']?[^\s:\"']+:)[^\s\"']+")  # curl -u name:password
+SIGN_IN = re.compile(r"((?<![\w-])(?:-u|--user)[= ]?(?:\"[^\":]+:(?=[^\"]*\")|'[^':]+:(?=[^']*')|[^\s:\"']+:))((?<=:)(?:[^\"'\n]*(?=[\"'])|[^\s\"']+))")  # curl -u name:password
 HOME_PATH = re.compile(r"/(?:home|Users)/[\w.-]+")
 SQL_STRING = re.compile(r"'(?:[^']|'')*'")
 
@@ -483,7 +483,11 @@ def rename(tables: dict[str, Table], table: Table, new: str) -> None:
         new = f"{table.schema}.{new}"  # another schema already has a table of that name
     tables[new] = tables.pop(old, table)
     table.name = new
+    named = re.compile(rf"(\bREFERENCES\s+(?:[\w\"`]+\.)?[\"`]?){re.escape(old.split('.')[-1])}\b", re.I)
     for other in tables.values():
+        if any(target == old for _, target in other.refs):  # the rules follow the new name too
+            other.columns = [(c, k, named.sub(lambda m: m.group(1) + new.split(".")[-1], r)) for c, k, r in other.columns]
+            other.constraints = [named.sub(lambda m: m.group(1) + new.split(".")[-1], c) for c in other.constraints]
         other.refs = [(columns, new if target == old else target) for columns, target in other.refs]
 
 

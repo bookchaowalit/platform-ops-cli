@@ -48,8 +48,8 @@ PORTABLE_CI = os.environ.get('SOLO_REQUIRE_SIBLINGS') != '1'
 
 
 def without_code(content):
-    """Blank the code spans: `[A-Z]([a-z])` is a rule quoted from code, not a link. A line with an odd or an escaped backtick is kept whole."""
-    return '\n'.join(re.sub(r'`[^`]*`', lambda m: ' ' * len(m.group(0)), line) if line.count('`') % 2 == 0 and '\\`' not in line else line
+    """Blank the code spans: `[A-Z]([a-z])` is a rule quoted from code, not a link. A line with an odd, escaped or double backtick is kept whole."""
+    return '\n'.join(re.sub(r'`[^`]*`', lambda m: ' ' * len(m.group(0)), line) if line.count('`') % 2 == 0 and '\\`' not in line and '``' not in line else line
                      for line in content.split('\n'))
 
 
