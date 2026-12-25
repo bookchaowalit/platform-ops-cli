@@ -57,6 +57,9 @@ NOT_A_LOSS = ("duplicate", "not-fit")  # closed by us before any offer: kept out
 # Deal sources shown by name. Any other text in that field may hold a person's name and is shown as "other".
 SOURCES = ("fastwork-enquiry", "store-check", "research", "research-web", "research-agency", "research-overseas",
            "research-pilot", "existing-client", "referral", "website")
+# Offer codes shown by name, for the same reason; any other text shows its service line only.
+OFFERS = ("SEO-1", "SEO-MONTHLY", "BOT-1", "BOT-2", "BOT-CARE", "AUTO-1", "EDU-1", "WEB-1", "WEB-2", "CARE-1", "CARE-2",
+          "PARTNER-8H", "SPRINT-20H", "AIACT", "AISEC", "YAEKCHIN-PILOT", "SUANKLANG-PILOT", "POSTTOSALE-PILOT")
 LOST_RE = re.compile(r"^\s*lost:\s*([a-z-]+)", re.IGNORECASE)
 # One service line joins the offer codes (deal ``service_type``, the part before the first "-") with the kinds
 # of work the income watcher reads from order mails and ledger rows.
@@ -151,9 +154,10 @@ def funnel(buyers: list[Buyer], today: dt.date) -> dict[str, Any]:
 
 def lost_reason(activities: Iterable[dict[str, Any]]) -> str | None:
     """The newest ``lost:<reason>`` outcome of a deal; None when missing or not a known reason."""
-    found = [(str(a.get("activity_date") or a.get("created_at") or ""), match.group(1).lower())
+    found = [(str(a.get("activity_date") or a.get("created_at") or "")[:10], str(a.get("created_at") or ""),
+              int(a.get("id") or 0), match.group(1).lower())  # on one day the one written last wins
              for a in activities if (match := LOST_RE.match(str(a.get("outcome") or "")))]
-    reason = max(found)[1] if found else None
+    reason = max(found)[-1] if found else None
     return reason if reason in LOST_REASONS else None
 
 
@@ -172,8 +176,12 @@ def in_period(deals: list[dict[str, Any]], since: dt.date) -> list[dict[str, Any
 
 def service_name(code: Any) -> str:
     """The offer code, or its line's name when the text is not one of ours."""
-    text = str(code or "")
-    return text if re.fullmatch(r"[A-Z0-9]+(-[A-Z0-9]+){0,2}", text) and line_of_code(text) != OTHER_LINE else line_of_code(text)
+    return code if code in OFFERS else line_of_code(code)
+
+
+def full_stages(deals: list[dict[str, Any]]) -> list[str]:
+    """Stages the CRM may have cut short: judged on what it sent, before any filter by date."""
+    return [stage for stage, count in Counter(d.get("stage") for d in deals).items() if count >= STAGE_CAP]
 
 
 def pipeline(deals: list[dict[str, Any]], today: dt.date, reasons: dict[int, str | None]) -> dict[str, Any]:
@@ -190,7 +198,7 @@ def pipeline(deals: list[dict[str, Any]], today: dt.date, reasons: dict[int, str
     won_thb = [float(d["deal_value"]) for d in won if d.get("deal_value") and (d.get("currency") or "THB") == "THB"]
     return {
         "open": len(open_deals),
-        "full_stages": [s for s, n in Counter(d.get("stage") for d in deals).items() if n >= STAGE_CAP],
+        "full_stages": full_stages(deals),
         "stages": {s: n for s in OPEN_STAGES if (n := sum(d["stage"] == s for d in open_deals))},
         "services": dict(Counter(service_name(d.get("service_type")) for d in open_deals).most_common()),
         "sources": dict(Counter(d["source"] if d.get("source") in SOURCES else OTHER_LINE for d in open_deals).most_common()),
@@ -342,13 +350,14 @@ def page(body: str, current: bytes | None, today: dt.date) -> str:
 def collect(crm: Any, gmail: Any, since: dt.date, today: dt.date, limit: int = 1500) -> dict[str, Any]:
     fastwork = [s for s in ims.SOURCES if s["platform"] == "fastwork"]
     events, gaps, counts = ims.read_events(gmail, since - dt.timedelta(days=HISTORY_DAYS), None, limit, sources=fastwork)
-    deals, quotes = in_period(crm.deals(), since), crm.quotes()
+    every_deal, quotes = crm.deals(), crm.quotes()
+    deals = in_period(every_deal, since)
     reasons = {d["id"]: lost_reason(crm.deal_activities(d["id"])) for d in deals if d.get("stage") == "closed_lost"}
-    rows, _ = crm.revenue_all(since=since.isoformat())
+    rows, _ = crm.revenue_all()  # all years: a correction needs the older sale it belongs to
     path, booked = funnel(buyers_from(events, since), today), money(rows, since)
     return {"since": since.isoformat(), "today": today.isoformat(), "unread_mails": len(gaps),
             "mails_cut": counts.get("fastwork", 0) >= limit, "quotes_cut": len(quotes) >= QUOTE_CAP,
-            "funnel": path, "pipeline": pipeline(deals, today, reasons), "lines": by_line(
+            "funnel": path, "pipeline": pipeline(deals, today, reasons) | {"full_stages": full_stages(every_deal)}, "lines": by_line(
                 path["kinds"], [d for d in deals if reasons.get(d["id"]) not in NOT_A_LOSS], booked),
             "quotes": quote_counts([q for q in quotes if (day := as_day(q.get("created_at"))) and day >= since]),
             "money": booked}

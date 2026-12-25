@@ -106,6 +106,25 @@ class PipelineTest(unittest.TestCase):
                  deal(3, "closed_lost", actual_close_date="2030-01-01"), deal(4, "closed_lost", updated_at="2030-02-01 10:00:00")]
         self.assertEqual([d["id"] for d in sr.in_period(deals, SINCE)], [1, 3, 4])
 
+    def test_a_code_shaped_name_shows_its_line_only(self) -> None:
+        self.assertEqual((sr.service_name("WEB-MADEUP-SHOP"), sr.service_name("WEB-1"), sr.service_name(None)),
+                         (sr.line_of_code("WEB-1"), "WEB-1", sr.OTHER_LINE))
+
+    def test_what_the_sources_hold_beyond_the_period_is_used(self) -> None:
+        class Crm:
+            def deals(self): return [deal(n, "closed_won", actual_close_date="2020-01-01") for n in range(sr.STAGE_CAP)]
+            def quotes(self): return []
+            def deal_activities(self, _): return []
+            def revenue_all(self, since=None):
+                rows = [{"id": 1, "source_name": "SEO Monthly Service", "amount": 1000, "revenue_date": "2029-12-01"},
+                        {"id": 2, "source_name": "Refund", "amount": -400, "revenue_date": "2030-01-03",
+                         "entry_type": "refund", "adjusts_revenue_id": 1}]
+                return [r for r in rows if not since or r["revenue_date"] >= since], {}
+        with mock.patch.object(sr.ims, "read_events", return_value=([], [], {})):
+            report = sr.collect(Crm(), None, SINCE, TODAY)
+        self.assertEqual((report["pipeline"]["won"], report["pipeline"]["full_stages"]), (0, ["closed_won"]))
+        self.assertEqual([(m["kind"], m["sales"], m["amount"]) for m in report["money"]], [("SEO รายเดือน", 0, -400.0)])
+
     def test_free_text_fields_never_reach_the_page(self) -> None:
         p = sr.pipeline([deal(1, "lead", source="Referral from Somchai Madeup", service_type="Madeup Shop website"),
                          deal(2, "lead", source="store-check", service_type="SEO-1")], TODAY, {})
@@ -116,6 +135,9 @@ class PipelineTest(unittest.TestCase):
                {"activity_date": "2030-01-03", "outcome": "LOST: timing"}, {"activity_date": "2030-01-04", "outcome": None}]
         self.assertEqual(sr.lost_reason(log), "timing")
         self.assertIsNone(sr.lost_reason([{"outcome": "lost:because"}]))
+        same_day = [{"id": 2, "activity_date": "2030-01-02", "outcome": "lost:duplicate"},
+                    {"id": 1, "activity_date": "2030-01-02", "outcome": "lost:price"}]
+        self.assertEqual(sr.lost_reason(same_day), "duplicate")
         self.assertIsNone(sr.lost_reason([{"outcome": "we lost:price"}]))
 
 
