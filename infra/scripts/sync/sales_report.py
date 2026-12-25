@@ -85,6 +85,7 @@ class Buyer:
     first: dt.date
     refs: list[tuple[dt.date, str, str]] = field(default_factory=list)  # (date, order code, kind of work)
     paid: list[tuple[dt.date, str]] = field(default_factory=list)
+    approved: list[str] = field(default_factory=list)  # kinds of work approved: bought, also without a payment mail
     returning: bool = False
     unanswered: bool = True  # no payment or approval of the newest enquiry
 
@@ -95,7 +96,7 @@ class Buyer:
 
     @property
     def won(self) -> bool:
-        return bool(self.paid)
+        return bool(self.paid or self.approved)
 
 
 def buyer_key(name: str) -> str:
@@ -135,12 +136,12 @@ def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
         buyer.refs.append((event.date, event.ref or "?", ims.work_type("fastwork", event.work)[0]))
     for buyer in found.values():
         history = payments.get(buyer.key, [])
-        buyer.returning = any(at < first_at[buyer.key] for at, _, _ in history)
+        buyer.returning = any(e.stage in ("paid", "approved") and e.buyer and buyer_key(e.buyer) == buyer.key
+                              for e in ordered[:first_at[buyer.key]])
         buyer.unanswered = not any(answers(event, newest[buyer.key][1]) for event in ordered[newest[buyer.key][0] + 1:])
         buyer.paid = [(day, kind) for at, day, kind in history if at > first_at[buyer.key]]
-        if not buyer.paid:  # an approved order was paid, also when its payment mail is missing
-            kinds = {ref: kind for _, ref, kind in buyer.refs}
-            buyer.paid = [(e.date, kinds[e.ref]) for e in ordered if e.stage == "approved" and e.ref in kinds]
+        kinds = {ref: kind for _, ref, kind in buyer.refs}
+        buyer.approved = [kinds[e.ref] for e in ordered if e.stage == "approved" and e.ref in kinds]
     return sorted(found.values(), key=lambda b: b.first)
 
 
@@ -164,9 +165,9 @@ def funnel(buyers: list[Buyer], today: dt.date) -> dict[str, Any]:
         mine = [b for b in fresh if b.kind == kind]
         kinds[kind] = {"enquiries": sum(len(b.refs) for b in mine), "buyers": len(mine),
                        "won_any": sum(b.won for b in mine),
-                       "won_same_kind": sum(any(k == kind != OTHER_WORK for _, k in b.paid) for b in mine),
+                       "won_same_kind": sum(kind != OTHER_WORK and kind in [*(k for _, k in b.paid), *b.approved] for b in mine),
                        "win_rate": won_of(mine)}
-    waits = [(b.paid[0][0] - b.first).days for b in fresh if b.won]
+    waits = [(b.paid[0][0] - b.first).days for b in fresh if b.paid]  # an approval comes weeks after the payment
     waiting = [{"date": b.refs[-1][0].isoformat(), "ref": b.refs[-1][1], "kind": b.refs[-1][2],
                 "days": days} for b in buyers  # someone who paid before waits for an answer to a new enquiry too
                if b.unanswered and (days := (today - b.refs[-1][0]).days) <= OPEN_DAYS]

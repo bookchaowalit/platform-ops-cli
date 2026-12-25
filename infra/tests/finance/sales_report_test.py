@@ -92,7 +92,12 @@ class FunnelTest(unittest.TestCase):
     def test_an_approved_order_without_its_payment_mail_was_bought(self) -> None:
         approved = ims.Event("fastwork", "approved", dt.date(2030, 1, 9), None, "THB", ref="AAAAA111", mail_id="3")
         f = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one"), approved)
-        self.assertEqual((f["won"], f["unpaid_closed"], f["waiting"]), (1, 0, []))
+        self.assertEqual((f["won"], f["unpaid_closed"], f["waiting"], f["median_days_to_pay"]), (1, 0, [], None))
+        both = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one"), approved,
+                           paid("2030-01-06", "buyer-one", work="SEO Monthly Service"))
+        self.assertEqual([k["won_same_kind"] for k in both["kinds"].values()], [1])
+        before = ims.Event("fastwork", "approved", dt.date(2029, 12, 9), None, "THB", ref="ZZZZZ999", buyer="buyer-one")
+        self.assertEqual(self.report(before, ordered("2030-01-05", "AAAAA111", "buyer-one"), approved)["new_buyers"], 0)
 
     def test_which_later_mail_settles_an_enquiry(self) -> None:
         enquiry = ordered("2030-03-20", "BBBBB222", "buyer-one", work="Chatbot build")
