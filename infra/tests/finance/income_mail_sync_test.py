@@ -1836,13 +1836,27 @@ class NewSenderTest(unittest.TestCase):
         for sender in ("a@fastwork.com.example.org", "a@notfastwork.com", "news@fastwork.co", "",
                        '"noreply@fastwork.com" <a@example.org>', "fastwork.com@example.org"):
             events, gaps, counts = self.read((self.PAID, self.BODY, self.DAY, sender))
-            self.assertEqual((events, gaps, counts["fastwork"]), ([], [], 0), sender)
+            self.assertEqual((events, gaps), ([], []), sender)
+            self.assertEqual(counts["fastwork"], 1)  # what the search returned, so a full page still shows
 
-    def test_same_news_from_both_domains_counts_once(self):
+    def test_same_payment_from_both_domains_is_booked_once_and_reported(self):
         old = (self.PAID, self.BODY, self.DAY)
-        new = (*old, "noreply@fastwork.com")
-        self.assertEqual(len(self.read(old, new)[0]), 1)
-        self.assertEqual(len(self.read(old, old)[0]), 2)  # two equal payments told by one domain stay two
+        for day in ("2030-03-09", self.DAY, "2030-03-11"):  # the copy may arrive across midnight
+            new = (self.PAID, self.BODY, day, "noreply@fastwork.com")
+            for mails in ((old, new), (new, old)):
+                events, gaps, _counts = self.read(*mails)
+                self.assertEqual((len(events), [g["date"] for g in gaps]), (1, [day]))
+
+    def test_equal_payments_from_one_domain_stay_two(self):
+        for sender in ("hello@fastwork.co", "noreply@fastwork.com"):
+            paid = (self.PAID, self.BODY, self.DAY, sender)
+            events, gaps, _counts = self.read(paid, paid)
+            self.assertEqual((len(events), gaps), (2, []), sender)
+
+    def test_copy_with_an_order_code_is_dropped(self):
+        old = ("ผู้จ้างอนุมัติงานแล้ว(TESTAB12)", "ทางระบบได้ทำการโอนเงินจำนวน 90.00 บาท", self.DAY)
+        events, gaps, _counts = self.read(old, (*old, "noreply@fastwork.com"))
+        self.assertEqual((len(events), gaps), (1, []))
 
 
 if __name__ == "__main__":

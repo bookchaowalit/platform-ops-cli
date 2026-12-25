@@ -1644,6 +1644,33 @@ class Gmail:
         raise AssertionError("unreachable")
 
 
+def split_twins(read: list[tuple[Event, Mail]], source: dict[str, Any]) -> tuple[list[Event], list[Mail]]:
+    """The events to use, and the mails a person must look at.
+
+    While a platform moves, its old and new domain may both send the same news. A mail from a later name
+    in ``senders`` that says what one from the first name said, at most a day apart, is not used: with the
+    same order code it is a copy; without a code it may also be a second equal payment, so it is reported.
+    """
+    first = (source.get("senders") or ("",))[0]
+
+    def news(event: Event) -> tuple[Any, ...]:
+        return (event.stage, event.amount, event.currency, event.ref, event.buyer, event.work)
+
+    old: dict[tuple[Any, ...], list[dt.date]] = {}
+    for event, mail in read:
+        if mail.sender == first:
+            old.setdefault(news(event), []).append(event.date)
+    kept: list[Event] = []
+    twins: list[Mail] = []
+    for event, mail in read:
+        if not first or mail.sender == first or not any(
+                abs((event.date - day).days) <= 1 for day in old.get(news(event), [])):
+            kept.append(event)
+        elif not event.ref:
+            twins.append(mail)
+    return kept, twins
+
+
 def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int, *,
                 sources: Iterable[dict[str, Any]] | None = None
                 ) -> tuple[list[Event], list[dict[str, Any]], dict[str, int]]:
@@ -1658,7 +1685,7 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
             query += f" before:{until + dt.timedelta(days=2):%Y/%m/%d}"
         ids = gmail.search(query, limit)
         counts[source["platform"]] = len(ids)
-        told: dict[tuple[Any, ...], str] = {}  # what a mail said -> the domain that said it first
+        read: list[tuple[Event, Mail]] = []
         for message_id in ids:
             try:
                 message = gmail.message(message_id)
@@ -1670,19 +1697,18 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
                 continue
             mail = mail_from_api(message, source["platform"])
             if not from_source(mail, source):
-                counts[source["platform"]] -= 1
                 continue
             if mail.date < start or (until and mail.date > until):
                 continue
             parsed = parse_mail(mail, source)
             if isinstance(parsed, Event):
-                # During a move both domains may tell the same news: it is one event, never two incomes.
-                news = (parsed.stage, parsed.date, parsed.amount, parsed.currency, parsed.ref, parsed.buyer, parsed.work)
-                domain = mail.sender.rpartition("@")[2]
-                if told.setdefault(news, domain) == domain:
-                    events.append(parsed)
+                read.append((parsed, mail))
             elif parsed == "unparsed" and mail.date >= since:
                 gaps.append({"platform": source["platform"], "date": mail.date.isoformat(), "subject": mail.subject})
+        kept, twins = split_twins(read, source)
+        events += kept
+        gaps += [{"platform": source["platform"], "date": m.date.isoformat(), "subject": m.subject}
+                 for m in twins if m.date >= since]
     return events, gaps, counts
 
 
