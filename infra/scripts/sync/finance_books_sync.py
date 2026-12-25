@@ -45,7 +45,7 @@ MAX_MESSAGES = 5000
 # An order can be paid long before it is approved: mails this far before the year link its payment to its credit.
 LOOKBACK_DAYS = 200
 REFUND = re.compile(r"\brefund(?:ed)?\s+(?:total|amount|receipt)|\btotal refund|\bcredit note\b"
-                    r"|\b(?:was|been|is) refunded|\byour refund (?:of|has|for)\b", re.IGNORECASE)
+                    r"|\b(?:was|been|is) refunded|\byour refund\b(?! (?:options?|polic|rights?))", re.IGNORECASE)
 # Tried in order; the first one found is the amount charged (never a list price or a subtotal).
 AMOUNT_PATTERNS = (
     r"Amount paid\s*:?\s*(?P<minus>[-−]\s?)?(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
@@ -198,7 +198,7 @@ def collect(gmail: Any, ledger: Any, config: Mapping[str, Any], year: int, today
                 payouts.pop()  # deleted since the search: the same as a mail that was never there
                 continue
             found = exchange_of(text)
-            if re.search(r"method\s*:?\s*payoneer" if found else "payoneer", text, re.IGNORECASE):
+            if re.search(r"(?:method|sent to|paid to)\s*:?\s*payoneer" if found else "payoneer", text, re.IGNORECASE):
                 to_wallet.add(event.mail_id)
                 found = None
             if found:

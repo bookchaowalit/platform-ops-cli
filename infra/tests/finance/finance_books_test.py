@@ -439,6 +439,7 @@ class Documents(unittest.TestCase):
                 ("Subtotal: $100.00 Tax Total: $7.00 Invoice Total: $107.00", ("107.00", "USD")),
                 ("TAX TOTAL USD 7.00 INVOICE TOTAL USD 107.00", ("107.00", "USD")),
                 ("Amount paid: $20.00 Review your refund options", ("20.00", "USD")),
+                ("Your refund is on its way. Amount paid: $20.00", None),
                 ("Your payment was refunded. Amount paid: $20.00", None),
                 ("Amount paid $20.00 123 Main Street", ("20.00", "USD"))):
             self.assertEqual(sync.receipt_amount(text), expected, text)
