@@ -43,7 +43,7 @@ const L={read:'อ่านจากโค้ดละเอียด',cell:'ด
 const W={read:'Module และ flow มาจากการอ่านโค้ดทั้งแอป',cell:'แอปนี้สร้างจากชุดเครื่องมือกลาง Module, flow และกติกาของช่องข้อมูลจึงมาจากไฟล์ cell.yaml โดยตรง',scan:'ยังไม่ได้อ่านโค้ดเพื่อแยก module และ flow ตัวเลขด้านล่างมาจากการสแกนไฟล์เท่านั้น บางแอปเขียนในแบบที่ตัวสแกนอ่านไม่ออก จึงอาจมีมากกว่านี้'};
 const e=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),n=x=>x.toLocaleString('th-TH');
 const flows=a=>a.modules.flatMap(m=>m.flows),slug=a=>a.repo.replace(/[^\w-]+/g,'-');
-$('lede').textContent=`${n(T.apps)} repo ณ ${D.generated_on} แยก flow แล้ว ${n(T.read+T.cell)} แอป รวม ${n(T.modules)} module ${n(T.flows)} flow อีก ${n(T.scan)} repo ยังเห็นแค่หน้าจอ, API และงานตั้งเวลาที่สแกนเจอ`;
+$('lede').textContent=`${n(T.apps)} repo ณ ${D.generated_on} แยก flow แล้ว ${n(T.read+T.cell)} แอป รวม ${n(T.modules)} module ${n(T.flows)} flow อีก ${n(T.scan)} repo ยังเห็นแค่หน้าจอ, API และงานตั้งเวลาที่สแกนเจอ`+(D.unreadable.length?` อ่านไม่ได้ ${n(D.unreadable.length)} repo: ${D.unreadable.join(', ')}`:'');
 for(const k in L)$('level').add(new Option(`${L[k]} (${T[k]})`,k));
 const text=new Map(D.apps.map(a=>[a,JSON.stringify([a.repo,a.name,a.purpose,a.systems,a.modules,a.rules.map(r=>[r.id,r.condition,r.outcome]),a.screens,a.api,a.jobs,a.tables,a.diagram]).toLowerCase()]));
 const words=()=>$('q').value.toLowerCase().split(/\s+/).filter(Boolean),hit=(s,w)=>w.every(x=>s.includes(x));

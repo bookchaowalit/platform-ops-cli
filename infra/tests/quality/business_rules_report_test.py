@@ -212,6 +212,43 @@ class BusinessRulesReportTest(unittest.TestCase):
         self.assertEqual([line("tests/c.test.ts", s) for s in ("after url", "after regex", "GET //x", "kept")], [3, 4, 5, 6])
         self.assertEqual(line("run.sh", "kept"), 2)
 
+    def test_code_written_inside_a_string_is_not_code(self) -> None:
+        repo = self.repo("shop")
+        (repo / "src/d.ts").write_text("const example = \"function refund() {}\"\nconst more = `\nclass Ghost {}\n`\n"
+                                       "export function real() {}\n", encoding="utf-8")
+        (repo / "tests/d.test.ts").write_text("const s = \"it('quoted', f)\"\nconst t = `\nit('in a template', f)\n`\n"
+                                              "it('real one', () => {})\nit(`real two`, () => {})\n", encoding="utf-8")
+        self.commit(repo)
+        commit = report.default_commit(repo, "HEAD")
+        assert commit is not None
+
+        def line(path: str, symbol: str) -> int | None:
+            return report.reference(repo, commit, path, symbol, test=True, cache={})["line"]
+
+        self.assertEqual([line("src/d.ts", s) for s in ("refund", "Ghost", "real")], [None, None, 5])
+        self.assertEqual([line("tests/d.test.ts", s) for s in ("quoted", "in a template", "real one", "real two")], [None, None, 5, 6])
+
+    def test_an_example_in_another_document_is_not_a_rules_document(self) -> None:
+        repo = self.repo("shop")
+        (repo / "DOCPACK/guide.md").write_text(f"---\ntitle: Guide\n---\n# How to\n\n```\n{DOC}```\n", encoding="utf-8")
+        self.commit(repo)
+        self.git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+        self.assertEqual([s["doc"] for s in self.collect()["systems"]], ["DOCPACK/11-business-rules-data.md"])
+
+    def test_a_clone_whose_default_branch_is_unknown_is_reported(self) -> None:
+        repo = self.repo("shop", DOC.replace("`src/a.py::gone`", "—"))
+        self.git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+        empty = self.root / "acme" / "empty"
+        empty.mkdir()
+        self.git(empty, "init", "-q")
+        found = self.collect()
+        self.assertEqual(found["unreadable"], ["acme/shop"])
+        self.assertIn("acme/shop", report.render_html(found))
+        original = report.REGISTRY_DIR
+        self.addCleanup(setattr, report, "REGISTRY_DIR", original)
+        report.REGISTRY_DIR = None
+        self.assertEqual(report.main(["--root", str(self.root), "--out", str(self.root / "out"), "--check"]), 1)
+
     def test_an_impossible_date_does_not_stop_the_index(self) -> None:
         self.repo("shop", DOC.replace("2026-01-02", "2026-02-30"))
         system = self.collect()["systems"][0]

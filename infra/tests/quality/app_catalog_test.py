@@ -153,6 +153,24 @@ class AppCatalogTest(unittest.TestCase):
             "app/api/b/route.ts": "// export const GET = 1\n/* export function PUT() {} */\nexport { run as PATCH, DELETE as remove } // export { HEAD }\n"})
         self.assertEqual([a["name"] for a in app["api"]], ["GET /api/a", "POST /api/a", "PATCH /api/b"])
 
+    def test_every_variable_of_one_export_counts(self) -> None:
+        app = self.app({
+            "app/api/a/route.ts": "export const GET = handler, POST = wrap(a, { PUT: 1 }),\n  DELETE: H<A, B> = x\nconst z = 1, HEAD = 2\n",
+            "app/api/b/route.ts": "export const { GET } = auth(), PATCH = async (r) => {\n  const a = 1, PUT = 2\n}\nlet q = 1, OPTIONS = 2\n"})
+        self.assertEqual({a["name"] for a in app["api"]}, {"GET /api/a", "POST /api/a", "DELETE /api/a", "GET /api/b", "PATCH /api/b"})
+
+    def test_parallel_routes_with_one_address_are_all_listed(self) -> None:
+        app = self.app({**WEB, "app/board/page.tsx": "1\n", "app/board/@stats/page.tsx": "1\n"})
+        self.assertEqual(sorted(app["unclaimed"]["screens"]), ["app/board/@stats/page.tsx", "app/board/page.tsx"])
+
+    def test_a_clone_that_cannot_be_read_is_named(self) -> None:
+        self.repo("shop", {"main.lua": "x\n"})
+        subprocess.run(["git", "-C", str(self.root / "acme/shop"), "update-ref", "-d", "refs/remotes/origin/main"], check=True,
+                       env=catalog.rules_report.clean_git_env())
+        found = self.collect()
+        self.assertEqual((found["apps"], found["unreadable"]), ([], ["acme/shop"]))
+        self.assertEqual(catalog.main(["--root", str(self.root), "--out", str(self.root / "out"), "--check"]), 1)
+
     def test_nested_exports_joined_words_and_strings_in_a_route(self) -> None:
         app = self.app({
             "app/api/a/route.ts": "export const { handlers: { GET, POST: other }, x = f({}), y = HEAD, PUT = z } = auth()\n",

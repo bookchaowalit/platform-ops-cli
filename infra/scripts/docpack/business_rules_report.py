@@ -45,6 +45,7 @@ FENCED = re.compile(r"^(```|~~~).*?^\1", re.M | re.S)
 APPROVED = {"approved", "accepted", "อนุมัติ", "อนุมัติแล้ว"}
 # PyYAML also lets plain errors out of its constructors: 2026-02-30 (ValueError), !!int "" (IndexError), !!bool x (KeyError)
 YAML_ERRORS = (yaml.YAMLError, ValueError, LookupError, TypeError, AttributeError, RecursionError)
+NO_DEFAULT_BRANCH = "has commits, but origin's default branch is not known here (git fetch; git remote set-head origin -a)"
 STATES = {"ok": "มีโค้ดและการทดสอบ", "no_test": "ยังไม่มีการทดสอบ", "no_code": "ยังไม่ผูกกับโค้ด", "broken": "จุดอ้างอิงเสีย"}
 
 
@@ -66,7 +67,17 @@ def default_commit(repo: Path, ref: str | None) -> str | None:
 def rule_documents(repo: Path, commit: str) -> list[str]:
     found = git(repo, "grep", "-lE", f"^doc_type: *['\"]?{DOC_TYPE}['\"]? *$", commit, "--", "*.md") or ""
     paths = [line.split(":", 1)[1] for line in found.splitlines()]
-    return sorted(p for p in paths if "DOCPACK" in PurePosixPath(p).parts[:-1])
+    return sorted(p for p in paths if "DOCPACK" in PurePosixPath(p).parts[:-1] and declares_rules(git(repo, "show", f"{commit}:{p}") or ""))
+
+
+def declares_rules(text: str) -> bool:
+    """The type counts only in the front matter: an example inside another document is not a rules document."""
+    head = FRONT_MATTER.match(text)
+    return bool(head and re.search(rf"^doc_type: *['\"]?{DOC_TYPE}['\"]? *$", head.group(1), re.M))
+
+
+def has_commits(repo: Path) -> bool:
+    return bool((git(repo, "for-each-ref", "--count=1") or "").strip() or git(repo, "rev-parse", "--verify", "--quiet", "HEAD"))
 
 
 def committed_file(path: Path) -> str | None:
@@ -169,23 +180,31 @@ def without_comments(text: str, path: str, *, strings: bool = True) -> str:
     return COMMENTS.get(PurePosixPath(path).suffix.lower(), C_COMMENTS).sub(keep, text)
 
 
+def string_spans(text: str, path: str) -> list[tuple[int, int]]:
+    """Where the strings (and regular expressions) of a file are: what is written there is text, not code."""
+    return [m.span() for m in COMMENTS.get(PurePosixPath(path).suffix.lower(), C_COMMENTS).finditer(text) if m["comment"] is None]
+
+
 def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, cache: dict[str, str | None]) -> dict:
     """One `path::symbol`; ok when that commit has the file and the file defines the symbol (or, for a test,
-    calls it(...)/test(...) with that title). Text in a comment does not count."""
+    calls it(...)/test(...) with that title). Text in a comment or a string does not count."""
     if path not in cache:
         cache[path] = git(repo, "show", f"{commit}:{path}")
     text = cache[path]
     line = None
     if text is not None and symbol.strip():
         python = path.endswith(".py")
-        lines = ["" if COMMENT.match(body) else body for body in without_comments(text, path).splitlines()]
+        code, lines = (["" if COMMENT.match(body) else body for body in without_comments(text, path, strings=keep).splitlines()]
+                       for keep in (False, True))
         parts = symbol.split("::")  # pytest style Class::method: each part is defined inside the one before
         if all(re.fullmatch(r"[A-Za-z_$][\w$]*", p) for p in parts):
             found = python_definition(text, parts) if python else False
-            line = scoped_definition(lines, parts) if found is False else found
+            line = scoped_definition(code, parts) if found is False else found
         if line is None and test:  # a test title, quoted in it(...) / test(...), which may break the line
             body = "\n".join(lines)
-            match = re.search(TEST_CALL.format(re.escape(symbol)), body)
+            quoted = string_spans(body, path)
+            match = next((m for m in re.finditer(TEST_CALL.format(re.escape(symbol)), body)
+                          if not any(start < m.start() < end for start, end in quoted)), None)
             line = body[:match.start()].count("\n") + 1 if match else None
     return {"path": path, "symbol": symbol, "line": line, "ok": line is not None}
 
@@ -275,7 +294,7 @@ def expected_packs(registry: Path | None) -> list[str]:
 
 
 def collect(root: Path, refs: dict[str, str], expected: list[str], today: dt.date) -> dict:
-    systems, covered, seen = [], set(), set()
+    systems, covered, seen, unreadable = [], set(), set(), []
     unused = set(refs)
     for repo in find_repos(root):
         name = repo_name(repo, root)
@@ -287,6 +306,8 @@ def collect(root: Path, refs: dict[str, str], expected: list[str], today: dt.dat
         if commit is None:
             if name in refs:
                 raise ValueError(f"--ref {name}: no commit {refs[name]!r}")
+            if has_commits(repo):  # an empty clone has nothing to read; this one does
+                unreadable.append(name)
             continue
         for path in rule_documents(repo, commit):
             record = parse_document(repo, commit, path, git(repo, "show", f"{commit}:{path}") or "")
@@ -308,7 +329,7 @@ def collect(root: Path, refs: dict[str, str], expected: list[str], today: dt.dat
         "schema_version": "solo-empire.business-rules-index.v1", "generated_on": today.isoformat(),
         "totals": {"systems": len(systems), "rules": len(rules),
                    **{state: sum(r["state"] == state for r in rules) for state in STATES}},
-        "systems": systems, "missing": [pack for pack in expected if pack not in covered],
+        "systems": systems, "missing": [pack for pack in expected if pack not in covered], "unreadable": sorted(unreadable),
     }
 
 
@@ -393,6 +414,7 @@ def render_html(report: dict) -> str:
 {f'<ul class="problems">{problems}</ul>' if problems else ''}<div class="rules">{"".join(render_rule(s, r) for r in s["rules"])}</div></section>""")
     states = "".join(f'<option value="{k}">{v} ({t[k]})</option>' for k, v in STATES.items())
     missing = "".join(f"<li>{e(PurePosixPath(p).parent)}</li>" for p in report["missing"])
+    unreadable = "".join(f"<li>{e(name)}</li>" for name in report["unreadable"])
     return f"""<!doctype html>
 <html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ศูนย์รวมกฎธุรกิจ</title>
@@ -406,6 +428,7 @@ def render_html(report: dict) -> str:
 <select id="state" aria-label="สถานะ"><option value="">ทุกสถานะ</option>{states}</select><p id="count" role="status"></p></div>
 {"".join(groups)}
 {f'<section class="missing"><h2>ระบบหลักที่ยังไม่มีเอกสารกฎ</h2><ul>{missing}</ul></section>' if missing else ''}
+{f'<section class="missing"><h2>repo ที่อ่านไม่ได้ เพราะหา branch หลักของ origin ไม่พบ</h2><ul>{unreadable}</ul></section>' if unreadable else ''}
 </main><script>{SCRIPT}</script></body></html>
 """
 
@@ -444,7 +467,9 @@ def main(argv: list[str] | None = None) -> int:
     t = report["totals"]
     print(f"{t['rules']} rules in {t['systems']} systems: {t['ok']} ok, {t['no_test']} without test, "
           f"{t['no_code']} without code, {t['broken']} broken -> {args.out}")
-    bad = t["broken"] + sum(len(s["problems"]) for s in report["systems"]) + len(report["missing"])
+    bad = t["broken"] + sum(len(s["problems"]) for s in report["systems"]) + len(report["missing"]) + len(report["unreadable"])
+    for name in report["unreadable"]:
+        print(f"  {name}: {NO_DEFAULT_BRANCH}")
     for pack in report["missing"]:
         print(f"  {pack}: no business rules document")
     for system in report["systems"]:

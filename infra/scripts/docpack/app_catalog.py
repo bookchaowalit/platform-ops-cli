@@ -88,10 +88,33 @@ def route_path(folder: str | None) -> str:
     return "/" + "/".join(re.sub(r"^\[+(?:\.\.\.)?(.+?)\]+$", r"{\1}", p) for p in parts)
 
 
+def more_names(rest: str) -> list[str]:
+    """Names of the later variables of `export const GET = a, POST = b`; `rest` starts after the first name."""
+    names, depth, last = [], 0, ""
+    for place, char in enumerate(rest):
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth -= 1
+            if depth < 0:
+                break
+        elif depth == 0 and (char == ";" or (char == "\n" and last not in ("", ",", "=") and not re.match(r"\s*[,.=:?|&(]", rest[place:]))):
+            break
+        elif depth == 0 and char == "," and (found := re.match(r"\s*(\w+)\s*(?::[^=;]*)?=(?![=>])", rest[place + 1:])):
+            names.append(found.group(1))
+        if not char.isspace():
+            last = char
+    return names
+
+
 def next_operations(tree: Tree, path: str) -> list[str]:
     match = NEXT_ROUTE.search(path)
     names: list[str] = []
-    for direct, listed, unpacked in NEXT_EXPORT.findall(rules_report.without_comments(tree.text(path), path, strings=False)):
+    code = rules_report.without_comments(tree.text(path), path, strings=False)
+    for found in NEXT_EXPORT.finditer(code):
+        direct, listed, unpacked = (part or "" for part in found.groups())
+        if re.match(r"export\s+(?:const|let|var)\b", found.group()):
+            names += more_names(code[found.end():])
         unpacked = re.sub(r"=[^,{}]*(?:\{[^{}]*\}[^,{}]*)?", "", unpacked)  # default values are not exported
         names += [direct, *(re.split(r"\sas\s", item)[-1].strip() for item in listed.split(",")),
                   *re.findall(r"(\w+)\s*(?=[,}]|$)", unpacked)]  # a name before ":" is a key, not an export
@@ -153,7 +176,8 @@ def scan(tree: Tree) -> dict:
     for path in tree.matching(r"create +table", "*.sql", "*.py", "*.ts"):
         for name in TABLE.findall(tree.text(path)):
             tables.setdefault(name.replace('"', ""), path)
-    return {"screens": unique(screens), "api": unique(api), "jobs": unique(jobs, "schedule"),
+    # by file, not by address: parallel routes (`@slot/page.tsx`) and two apps of one repository share addresses
+    return {"screens": unique(screens, "path"), "api": unique(api), "jobs": unique(jobs, "schedule"),
             "tables": [{"name": n, "path": p} for n, p in sorted(tables.items())]}
 
 
@@ -440,7 +464,8 @@ def application(tree: Tree, name: str, ref: str, documents: list[dict], systems:
 def collect(root: Path, refs: dict[str, str], registry: Path | None, today: dt.date) -> dict:
     systems, jobs = registry_rows(registry, "online-systems.yaml", "systems"), registry_rows(registry, "scheduled-jobs.yaml", "jobs")
     documents: dict[str, list[dict]] = {}
-    for record in rules_report.collect(root, refs, [], today)["systems"]:
+    gathered = rules_report.collect(root, refs, [], today)
+    for record in gathered["systems"]:
         documents.setdefault(record["repo"], []).append(record)
     apps, seen = [], set()
     for repo in find_repos(root):
@@ -458,7 +483,7 @@ def collect(root: Path, refs: dict[str, str], registry: Path | None, today: dt.d
         "totals": {"apps": len(apps), **{level: sum(a["level"] == level for a in apps) for level in order},
                    "modules": sum(len(a["modules"]) for a in apps), "flows": len(flows), "rules": sum(len(a["rules"]) for a in apps),
                    **{key: sum(len(a[key]) for a in apps) for key in ("screens", "api", "jobs")}},
-        "apps": apps,
+        "apps": apps, "unreadable": gathered["unreadable"],
     }
 
 
@@ -488,7 +513,9 @@ def main(argv: list[str] | None = None) -> int:
     rules_report.write_private(args.out, "app-catalog.json", json.dumps(report, ensure_ascii=False, indent=1) + "\n")
     rules_report.write_private(args.out, "index.html", render_html(report))
     print(" ".join(f"{k}={v}" for k, v in report["totals"].items()), "->", args.out)
-    bad = 0
+    bad = len(report["unreadable"])
+    for name in report["unreadable"]:
+        print(f"  {name}: {rules_report.NO_DEFAULT_BRANCH}")
     for app in report["apps"]:
         left = app["unclaimed"]["screens"] + app["unclaimed"]["api"] if app["level"] == "read" else []
         bad += len(app["problems"]) + len(left)
