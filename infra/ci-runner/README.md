@@ -98,7 +98,8 @@ gets busy. The removed `local2-*` registrations stay offline until GitHub drops 
 **Memory limit below the VM's real memory (2026-12-25):** with the balloon the guest has 5033 MB and no
 swap, so the old 5 GB (5120 MB) limit never took effect: a big `next build` used up the whole VM, which then
 read the disk at 420 MB/s and answered neither SSH nor the guest agent. It hung three times that day. At
-4200 MB the kernel kills the job that is too big and the VM stays up. Keep `CI_RUNNER_MEMORY` at least
+4200 MB the VM should stay up. The limit is for the whole container: when its jobs together need more, the
+kernel kills a process of any one of them, so a small job can fail too; run it again. Keep `CI_RUNNER_MEMORY` at least
 800 MB below `free -m` in the guest. If it hangs all the same: `timeout 8 qm agent 210 ping` on asus-pve
 fails; read `pvenode task list --vmid 210 --source all` first (another session may be acting or have just
 acted), ping once more, then `qm reset 210`. To raise the limit again, first raise the VM's balloon
