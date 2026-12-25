@@ -23,6 +23,7 @@ import json
 import os
 import re
 import sys
+import tempfile
 import urllib.error
 from pathlib import Path
 from typing import Any, Mapping
@@ -37,10 +38,11 @@ import income_mail_sync as income  # noqa: E402
 STORE_DIR = "projects/money/finance/books"
 STATE_DIR = Path(os.environ.get("FINANCE_BOOKS_STATE") or Path.home() / ".local" / "state" / "finance-books")
 SYMBOLS = {"$": "USD", "US$": "USD", "฿": "THB", "€": "EUR", "£": "GBP"}
-NUMBER = r"(?P<amount>\d[\d,]*(?:\.\d{1,2})?)"
+NUMBER = income.AMOUNT  # 1,234.50, 12,50 and 1.234,56; income.money() decides which mark is the decimal one
+MAX_MESSAGES = 5000
 # Tried in order; the first one found is the amount charged (never a list price or a subtotal).
 AMOUNT_PATTERNS = (
-    r"Amount paid\s*:?\s*-?(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
+    r"Amount paid\s*:?\s*(?P<minus>[-−]\s?)?(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
     r"Invoice amount\s*:?\s*" + NUMBER + r"\s*(?P<code>[A-Z]{3})",
     r"\bTotal\s*:?\s*(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
     r"\bTOTAL\s*(?P<code>THB|USD)\s*" + NUMBER,
@@ -59,14 +61,30 @@ def receipt_amount(text: str, patterns: tuple[str, ...] = AMOUNT_PATTERNS) -> tu
         if found:
             groups = found.groupdict()
             currency = groups.get("code") or SYMBOLS.get(groups.get("symbol") or "")
+            if groups.get("minus"):
+                # "Total $25.00 Amount paid -$25.00" is a bill that was paid; without that total it may be a refund.
+                bill = re.search(r"\bTotal\s*:?\s*" + re.escape(groups["symbol"]) + r"\s?" + re.escape(groups["amount"])
+                                 + r"(?![\d.,]*\d)", flat)
+                if not bill:
+                    return None
             if currency:
-                return groups["amount"].replace(",", ""), currency
+                return plain(groups["amount"]), currency
     return None
+
+
+def plain(amount: str) -> str:
+    return f"{income.money(amount):.2f}"
 
 
 def exchange_of(text: str) -> tuple[str, str] | None:
     found = EXCHANGE.search(re.sub(r"\s+", " ", text))
-    return (found["amount"].replace(",", ""), found["code"].upper()) if found else None
+    return (plain(found["amount"]), found["code"].upper()) if found else None
+
+
+def whole(found: int, limit: int, what: str) -> None:
+    """Stop when a search may have been cut: books that miss the oldest mails still look right."""
+    if found >= limit:
+        raise SystemExit(f"finance-books: {what} has {limit} mails or more; run again with a higher --max-messages")
 
 
 def read_receipts(gmail: Any, vendors: list[Mapping[str, Any]], since: dt.date, until: dt.date, limit: int
@@ -75,7 +93,9 @@ def read_receipts(gmail: Any, vendors: list[Mapping[str, Any]], since: dt.date, 
     out: dict[str, dict[str, Any]] = {}
     for vendor in vendors:
         query = f"({vendor['query']}) after:{since - dt.timedelta(days=1):%Y/%m/%d} before:{until + dt.timedelta(days=2):%Y/%m/%d}"
-        for message_id in gmail.search(query, limit):
+        found = gmail.search(query, limit)
+        whole(len(found), limit, f"vendor {vendor['id']}")
+        for message_id in found:
             if message_id in out:
                 continue
             try:
@@ -93,6 +113,16 @@ def read_receipts(gmail: Any, vendors: list[Mapping[str, Any]], since: dt.date, 
     return sorted(out.values(), key=lambda r: (r["date"], r["mail_id"]))
 
 
+def distinct(orders: list[income.Order]) -> list[income.Order]:
+    """Give a repeated id (an Upwork milestone name used twice) its own: the first order keeps the id it had."""
+    seen: set[str] = set()
+    for order in sorted(orders, key=lambda o: (o.revenue_date or o.last_date, min((e.mail_id for e in o.events), default=""))):
+        if order.uid in seen:
+            order.id += "-" + (next((e.mail_id for e in order.events if e.stage == "approved"), "") or str(len(seen)))
+        seen.add(order.uid)
+    return orders
+
+
 def order_rows(orders: list[income.Order], matched: Mapping[str, tuple[dict[str, Any], str]]) -> list[dict[str, Any]]:
     out = []
     for order in orders:
@@ -100,32 +130,42 @@ def order_rows(orders: list[income.Order], matched: Mapping[str, tuple[dict[str,
             continue
         row = matched.get(order.uid) or matched.get(order.id)
         approved = [e.mail_id for e in order.events if e.stage == "approved" and e.mail_id]
+        paid = [e.mail_id for e in order.events if e.stage in ("paid", "sale") and e.mail_id]
         out.append({"uid": order.uid, "platform": order.platform, "ref": order.short_ref(), "work": order.work,
                     "gross": order.gross, "net": order.net, "currency": order.currency,
                     "stages": {k: v.isoformat() for k, v in order.stages.items()}, "payout_id": order.payout_id,
-                    "approved_mail": approved[-1] if approved else None, "ledger_row": int(row[0]["id"]) if row else None})
+                    "approved_mail": approved[-1] if approved else None, "money_mail": paid[-1] if paid else None,
+                    "gross_guessed": order.amount_guessed, "contested": bool(row and "contested" in row[1]),
+                    "ledger_row": int(row[0]["id"]) if row else None})
     return out
 
 
-def collect(gmail: Any, ledger: Any, config: Mapping[str, Any], year: int, today: dt.date, limit: int = 1000) -> dict[str, Any]:
+def collect(gmail: Any, ledger: Any, config: Mapping[str, Any], year: int, today: dt.date, limit: int = MAX_MESSAGES
+            ) -> dict[str, Any]:
     since, until = dt.date(year, 1, 1), min(today, dt.date(year, 12, 31))
     events, gaps, counts = income.read_events(gmail, since, until, limit)
-    orders, _, _ = income.build_orders(events, until)
+    for source in income.SOURCES:
+        whole(counts.get(source["platform"], 0), limit, source["platform"])
+    orders = distinct(income.build_orders(events, until)[0])
     rows, _ = ledger.revenue_all()
     matched = income.match_ledger(orders, rows)
     payouts = [e for e in events if e.stage == "payout" and e.amount is not None and since <= e.date <= until]
-    exchanges = []
+    exchanges, kinds = [], {}
     for event in payouts:
-        if event.currency != "THB":
-            found = exchange_of(income.message_text(gmail.message(event.mail_id)))
+        if event.currency != "THB" or event.platform in fb.WALLETS:
+            mail = income.mail_from_api(gmail.message(event.mail_id), event.platform)
+            if event.platform in fb.WALLETS:
+                kinds[event.mail_id] = "withdrawal" if re.search("withdrawal", mail.subject, re.IGNORECASE) else "wallet_credit"
+            found = exchange_of(mail.text)
             if found:
                 exchanges.append({"mail_id": event.mail_id, "to_amount": found[0], "to_currency": found[1]})
     keep = ("id", "source_name", "description", "notes", "client_id", "amount", "currency", "revenue_date", "received",
             "adjusts_revenue_id")
-    return {"schema": "finance-books-evidence.v1", "year": year, "as_of": until.isoformat(), "mails": counts,
+    return {"schema": "finance-books-evidence.v1", "year": year, "as_of": until.isoformat(), "closed": until < today,
+            "mails": counts,
             "parser_gaps": gaps, "ledger": [{k: r.get(k) for k in keep} for r in rows], "orders": order_rows(orders, matched),
             "payouts": [{"mail_id": e.mail_id, "platform": e.platform, "date": e.date.isoformat(), "amount": e.amount,
-                         "currency": e.currency} for e in payouts],
+                         "currency": e.currency, "kind": kinds.get(e.mail_id, "payout")} for e in payouts],
             "exchanges": exchanges, "receipts": read_receipts(gmail, list(config.get("vendors") or []), since, until, limit)}
 
 
@@ -145,13 +185,21 @@ def registry_ids(path: Path) -> set[str]:
     return found
 
 
+def years_to_build(year: int | None, today: dt.date) -> list[int]:
+    """This year; until April last year too, since late payouts and the tax pack still change what it says."""
+    return [year] if year else [today.year - 1, today.year] if today.month <= 4 else [today.year]
+
+
 def write_private(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temp = path.with_name(path.name + ".tmp")
-    descriptor = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    temp.replace(path)
+    descriptor, temp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")  # always a new file, mode 0600
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.replace(temp, path)
+    except BaseException:
+        Path(temp).unlink(missing_ok=True)
+        raise
 
 
 def load_config(path: Path | None, store: Any) -> dict[str, Any]:
@@ -188,9 +236,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--year", type=int)
     parser.add_argument("--config", type=Path, help="a local books.yaml instead of the stored one")
     parser.add_argument("--evidence", type=Path, help="build from this saved evidence file")
-    parser.add_argument("--out", type=Path, help=f"output folder (default {STATE_DIR}/<year>)")
+    parser.add_argument("--out", type=Path, help=f"output folder, one subfolder a year (default {STATE_DIR})")
     parser.add_argument("--registry", action="append", default=[], metavar="KIND=FILE",
                         help="check the business links against a registry file: streams=, products= or offers=")
+    parser.add_argument("--max-messages", type=int, default=MAX_MESSAGES,
+                        help=f"most mails read per platform and vendor (default {MAX_MESSAGES}); the run stops when it is reached")
     parser.add_argument("--publish", action="store_true", help="write the documents to the knowledge store")
     args = parser.parse_args(argv)
     today = dt.datetime.now(income.BANGKOK).date()
@@ -208,12 +258,23 @@ def main(argv: list[str] | None = None) -> int:
     if broken:
         raise SystemExit("finance-books: " + "; ".join(broken))
     if args.evidence:
-        evidence = json.loads(args.evidence.read_text(encoding="utf-8"))
+        sources = [json.loads(args.evidence.read_text(encoding="utf-8"))]
     else:
         from crm_ledger import open_crm_ledger  # noqa: PLC0415
-        evidence = collect(income.Gmail(), open_crm_ledger(), config, args.year or today.year, today)
-    books = fb.build(evidence, config)
-    out = args.out or STATE_DIR / str(books.year)
+        gmail, ledger = income.Gmail(), open_crm_ledger()
+        sources = (collect(gmail, ledger, config, year, today, args.max_messages) for year in years_to_build(args.year, today))
+    code, last = 0, None
+    for evidence in sources:
+        books = fb.build(evidence, config)
+        books.history = last
+        code = max(code, deliver(books, evidence, config, args, store))
+        last = books
+    return code
+
+
+def deliver(books: fb.Books, evidence: Mapping[str, Any], config: Mapping[str, Any], args: argparse.Namespace,
+            store: Any) -> int:
+    out = (args.out or STATE_DIR) / str(books.year)
     if not args.evidence:
         write_private(out / "evidence.json", json.dumps(evidence, ensure_ascii=False, indent=1) + "\n")
     documents = report.render_all(books, config)

@@ -26,7 +26,13 @@ KIND_TH = {
     "payout_difference": "ยอดโอนไม่ตรงกับงานที่รวมอยู่",
     "unmatched_payout": "มียอดโอนที่ไม่รู้ว่ามาจากงานไหน",
     "unassigned_business": "ยังไม่รู้ว่าเป็นรายได้ของธุรกิจไหน",
-    "receipt_without_amount": "มีใบเสร็จ แต่อีเมลไม่บอกยอด",
+    "unbooked_order": "ลูกค้าจ่ายแล้ว แต่ไม่มีในบัญชีรายได้",
+    "gross_difference": "ราคาในอีเมลไม่ตรงกับบัญชีรายได้",
+    "contested_match": "งานนี้ตรงกับบัญชีรายได้ได้มากกว่าหนึ่งแถว",
+    "old_correction": "แก้ยอดของปีก่อน แต่ไม่พบงานที่อ้างถึง",
+    "unread_mail": "มีอีเมลจากแพลตฟอร์มที่อ่านไม่ออก",
+    "wallet_short": "เงินออกจากกระเป๋ารับเงินมากกว่าที่เห็นเข้า",
+    "receipt_without_amount": "มีใบเสร็จ แต่อ่านยอดที่จ่ายจากอีเมลไม่ได้",
 }
 CHECK_TH = {
     "crm_ledger": "บัญชีรายได้ = รายได้ + เงินที่งานยังไม่อนุมัติ",
@@ -139,10 +145,10 @@ def render_summary(books: fb.Books, config: Mapping[str, Any]) -> str:
 
     out += ["## กระแสเงินสดที่เกิดขึ้นจริง", ""]
     for currency in fb.currencies(books):
-        rows = [[m, money(v["bank_in"], currency), money(v["owner_paid"], currency)]
-                for m, v in fb.cash_flow(books, currency).items() if v["bank_in"] or v["owner_paid"]]
+        rows = [[m, *(money(v[k], currency) for k in ("bank_in", "bank_out", "owner_paid"))]
+                for m, v in fb.cash_flow(books, currency).items() if any(v.values())]
         if rows:
-            out += [f"### {currency}", ""] + table(["เดือน", "เข้าธนาคาร", "เจ้าของจ่ายแทนธุรกิจ"], rows)
+            out += [f"### {currency}", ""] + table(["เดือน", "เข้าธนาคาร", "ออกจากธนาคาร", "เจ้าของจ่ายแทนธุรกิจ"], rows)
 
     out += ["## เงินรอรับ (AR)", ""]
     if books.held:
@@ -228,25 +234,42 @@ def render_tax_pack(books: fb.Books, config: Mapping[str, Any]) -> str:
             "ไม่มีการคำนวณภาษี และไม่มีการยื่นแบบ", "", "## 1. รายได้ธุรกิจ", ""]
     for currency in fb.currencies(books):
         rows = []
-        for item in [x for x in sorted(books.settled, key=lambda s: s["paid"]) if x["currency"] == currency]:
+        settled = [x for x in sorted(books.settled, key=lambda s: s["paid"]) if x["currency"] == currency and x["received"]]
+        for item in settled:
             payout = next((p for p in books.payouts if p["mail_id"] == item["payout_id"]), None)
             rows.append([f"crm-ledger:{item['row']}", item["paid"], payout["date"] if payout else "ยังไม่โอน",
                          label.get(item["business"], item["business"]), money(item["gross"], currency),
                          money(item["fee"], currency), money(item["net"], currency)])
+        # Every sale of the ledger is income, also one no platform mail settles (paid directly, or the mail is missing).
+        known = {x["row"] for x in settled}
+        direct = [x for x in books.sales if x["currency"] == currency and x["received"] and x["row"] not in known]
+        rows += [[f"crm-ledger:{x['row']}", x["date"], "ไม่มีอีเมลยืนยัน", label.get(x["business"], x["business"]),
+                  money(x["gross"], currency), "ไม่ทราบ", "ไม่ทราบ"] for x in direct]
+        income = {k: v for k, v in fb.income_statement(books, currency)["accounts"].items() if fb.CHART[k][2] == "income"}
+        gross = sum((x["gross"] for x in (*settled, *direct)), ZERO)
+        older = income.get("4000", ZERO) - gross
+        if older:
+            rows.append(["แก้ยอดขายของปีก่อน", "", "", "", money(older, currency), "", ""])
         if rows:
-            gross = sum((x["gross"] for x in books.settled if x["currency"] == currency), ZERO)
-            net = sum((x["net"] for x in books.settled if x["currency"] == currency), ZERO)
-            rows.append(["**รวม**", "", "", "", f"**{money(gross, currency)}**", f"**{money(gross - net, currency)}**",
+            fees = sum((x["fee"] for x in settled), ZERO)
+            net = sum((x["net"] for x in settled), ZERO)
+            rows.append(["**รวม**", "", "", "", f"**{money(gross + older, currency)}**", f"**{money(fees, currency)}**",
                          f"**{money(net, currency)}**"])
             out += [f"### {currency}", ""]
             out += table(["หลักฐาน", "ลูกค้าจ่าย", "เข้าธนาคาร", "ธุรกิจ", "ยอดเต็ม", "ค่าธรรมเนียม", "สุทธิ"], rows, right=4)
+        if any(k != "4000" for k in income):
+            out += ["รายได้ทั้งหมดในสมุดบัญชี: " + " + ".join(f"{fb.CHART[k][1]} {money(v, currency)}" for k, v in income.items())
+                    + f" = {money(sum(income.values(), ZERO), currency)}", ""]
     crossing = [e for e in books.entries if e.id.startswith("opening:")]
     out += ["## 2. รายการคาบปี (เลือกปีภาษีต้องให้ผู้เชี่ยวชาญตัดสิน)", ""]
     out += [f"- ลูกค้าจ่ายปีก่อน แต่เงินเข้าธนาคารปี {books.year}: {money(e.lines[0].debit, e.currency)} (`{e.id}`, {e.source})"
             for e in crossing]
     out += [f"- ลูกค้าจ่ายปี {books.year} แต่แพลตฟอร์มยังไม่ปล่อยเงิน: {money(h['gross'], h['currency'])} (crm-ledger:{h['row']})"
             for h in books.held]
-    if not crossing and not books.held:
+    unclear = [x for x in books.settled if not x["received"]]
+    out += [f"- แพลตฟอร์มปล่อยเงินแล้ว แต่บัญชีรายได้ยังไม่ยืนยันว่ารับ จึงไม่อยู่ในข้อ 1: {money(x['gross'], x['currency'])} "
+            f"(crm-ledger:{x['row']})" for x in unclear]
+    if not crossing and not books.held and not unclear:
         out += ["ไม่มี"]
     out += ["", "## 3. ยอดเงินเข้าธนาคารตามอีเมลแจ้งโอน", ""]
     rows = [[p["date"], p["platform"], money(p["amount"], p["currency"]), money(p["bank_amount"], p["bank_currency"]),

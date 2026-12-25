@@ -124,7 +124,157 @@ class Journal(unittest.TestCase):
         self.assertTrue(all(c["difference"] == 0 for c in fb.reconcile(books)))
 
 
+class YearEnd(unittest.TestCase):
+    """An order paid in December and approved in January is revenue once, in the year it was credited."""
+    LEDGER = [row(1, 1000, "2030-12-10")]
+    PAYOUT = {"mail_id": "p1", "platform": "fastwork", "date": "2031-01-12", "amount": 792, "currency": "THB"}
+
+    def old_year(self) -> fb.Books:
+        return fb.build({"year": 2030, "as_of": "2030-12-31", "closed": True, "ledger": self.LEDGER,
+                         "orders": [order("A1", None, None, 1, "2030-12-10")]}, CONFIG)
+
+    def new_year(self, **more) -> fb.Books:
+        return fb.build({"year": 2031, "as_of": "2031-01-20", "ledger": self.LEDGER, "payouts": [self.PAYOUT],
+                         "orders": [order("A1", 800, "p1", 1, "2030-12-10", "2031-01-05")], **more}, CONFIG)
+
+    def test_revenue_falls_in_exactly_one_year(self) -> None:
+        old, new = self.old_year(), self.new_year()
+        self.assertEqual(fb.income_statement(old, "THB")["income"], D("0"))
+        self.assertEqual([h["gross"] for h in old.held], [D("1000")])
+        statement = fb.income_statement(new, "THB")
+        self.assertEqual((statement["income"], statement["direct_costs"]), (D("1000"), D("208")))
+        self.assertEqual(fb.income_statement(new, "THB", month="2031-01")["income"], D("1000"))
+        for books in (old, new):
+            self.assertEqual(kinds(books), [])
+            self.assertTrue(all(c["difference"] == 0 for c in fb.reconcile(books)), fb.reconcile(books))
+
+    def test_still_open_in_the_new_year_is_still_a_deposit(self) -> None:
+        ledger = [{**self.LEDGER[0], "received": 0}]
+        books = self.new_year(ledger=ledger, payouts=[], orders=[order("A1", None, None, 1, "2030-12-10")])
+        self.assertEqual(-fb.balances(books, "THB")["2400"], D("1000"))
+        self.assertTrue(all(c["difference"] == 0 for c in fb.reconcile(books)))
+
+    def test_credited_last_year_paid_out_this_year_is_an_opening_balance(self) -> None:
+        books = self.new_year(orders=[order("A1", 800, "p1", 1, "2030-12-10", "2030-12-20")])
+        self.assertEqual(fb.income_statement(books, "THB")["income"], D("0"))
+        self.assertEqual(-fb.balances(books, "THB")["3900"], D("800"))
+        self.assertEqual(kinds(books), [])
+
+    def test_january_forecast_uses_last_year(self) -> None:
+        books = self.new_year(ledger=[], orders=[], payouts=[])
+        self.assertIsNone(fb.forecast(books)["share_low"])
+        books.history = fb.build(evidence(), CONFIG)
+        self.assertIsNotNone(fb.forecast(books)["share_low"])
+        self.assertEqual(sync.years_to_build(None, dt.date(2031, 1, 20)), [2030, 2031])
+        self.assertEqual(sync.years_to_build(None, dt.date(2031, 5, 1)), [2031])
+
+
+    def test_order_with_no_paid_mail_is_revenue_once(self) -> None:
+        """Upwork names no credit and sends no paid mail: approved in December, paid out in January."""
+        ledger = [row(1, 100, "2030-12-10", currency="USD")]
+        stages = {"platform": "upwork", "currency": "USD", "stages": {"approved": "2030-12-10"}}
+        old = fb.build({"year": 2030, "as_of": "2030-12-31", "closed": True, "ledger": ledger,
+                        "orders": [order("U1", None, None, 1, "", **stages)]}, CONFIG)
+        new = self.new_year(ledger=ledger, orders=[order("U1", None, "p1", 1, "", **stages)],
+                            payouts=[{**self.PAYOUT, "platform": "upwork", "amount": 90, "currency": "USD"}])
+        self.assertEqual([fb.income_statement(b, "USD")["income"] for b in (old, new)], [D("0"), D("100")])
+        for books in (old, new):
+            self.assertTrue(all(c["difference"] == 0 for c in fb.reconcile(books)), fb.reconcile(books))
+
+    def test_correction_of_a_sale_credited_last_year(self) -> None:
+        ledger = [*self.LEDGER, row(2, -100, "2031-01-08", adjusts_revenue_id=1)]
+        books = self.new_year(ledger=ledger, payouts=[{**self.PAYOUT, "amount": 891}],
+                              orders=[order("A1", 900, "p1", 1, "2030-12-10", "2030-12-20")])
+        accounts = fb.income_statement(books, "THB")["accounts"]
+        self.assertEqual((accounts["4000"], accounts["5410"]), (D("-100"), D("-100")))  # price and commission, no support
+        self.assertNotIn("4110", accounts)
+        self.assertEqual(kinds(books), [])
+        self.assertTrue(all(c["difference"] == 0 for c in fb.reconcile(books)), fb.reconcile(books))
+        books = self.new_year(ledger=[row(1, 1000, "2030-12-10", "alpha fastwork"), ledger[1]], payouts=[], orders=[])
+        self.assertEqual(kinds(books), ["old_correction"])
+
+    def test_credit_of_last_year_not_paid_out_yet_is_an_opening_balance(self) -> None:
+        books = self.new_year(payouts=[], orders=[order("A1", 900, None, 1, "2030-12-10", "2030-12-28")])
+        self.assertEqual(fb.balances(books, "THB")["1210"], D("900"))
+        self.assertTrue(all(c["difference"] == 0 for c in fb.reconcile(books)), fb.reconcile(books))
+        gone = order("A0", 500, "p0", None, "2030-11-10", "2030-11-20")
+        gone["stages"]["payout"] = "2030-11-25"
+        self.assertEqual(self.new_year(ledger=[], payouts=[], orders=[gone]).entries, [])
+
+    def test_paid_last_year_with_no_ledger_row_is_not_last_years_income(self) -> None:
+        books = self.new_year(ledger=[], orders=[order("A1", 800, "p1", None, "2030-12-20", "2031-01-05")])
+        self.assertEqual(kinds(books), ["unbooked_income"])
+        self.assertNotIn("3900", fb.balances(books, "THB"))
+
+
 class NeverGuess(unittest.TestCase):
+    def assert_reconciles(self, books: fb.Books) -> None:
+        self.assertTrue(all(c["difference"] == 0 for c in fb.reconcile(books)), fb.reconcile(books))
+
+    def test_paid_order_with_no_ledger_row_is_reported_before_it_is_approved(self) -> None:
+        data = evidence()
+        data["orders"].append(order("NEW", None, None, None, "2030-04-12", gross=1000))
+        books = fb.build(data, CONFIG)
+        self.assertEqual(kinds(books), ["unbooked_order"])
+        self.assertEqual(-fb.balances(books, "THB")["2900"], D("1000"))
+        self.assert_reconciles(books)
+
+    def test_credit_with_no_ledger_row_and_no_payout_still_reconciles(self) -> None:
+        data = evidence()
+        data["orders"].append(order("NEW", 900, None, None, "2030-04-12", "2030-04-15"))
+        books = fb.build(data, CONFIG)
+        self.assertEqual(kinds(books), ["unbooked_income"])
+        self.assert_reconciles(books)
+
+    def test_wallet_money_is_not_in_the_bank(self) -> None:
+        data = evidence()
+        before = fb.balances(fb.build(data, CONFIG), "USD").get("1100", D(0))
+        wallet = {"platform": "payoneer", "currency": "USD"}
+        data["payouts"].append({"mail_id": "w1", "date": "2030-04-01", "amount": 90, **wallet})
+        books = fb.build(data, CONFIG)
+        self.assertEqual(kinds(books), ["unmatched_payout"])
+        self.assertEqual((fb.balances(books, "USD").get("1100", D(0)), fb.balances(books, "USD")["1250"]), (before, D("90")))
+        data["payouts"].append({"mail_id": "w2", "date": "2030-04-05", "amount": 60, "kind": "withdrawal", **wallet})
+        books = fb.build(data, CONFIG)
+        self.assertEqual((fb.balances(books, "USD")["1100"], fb.balances(books, "USD")["1250"]), (before + 60, D("30")))
+        self.assert_reconciles(books)
+        data["payouts"][-1]["amount"] = 100
+        self.assertIn("wallet_short", kinds(fb.build(data, CONFIG)))
+
+    def test_unread_platform_mail_is_reported(self) -> None:
+        gaps = [{"platform": "fastwork", "date": "2030-04-02", "subject": "made up"}]
+        self.assertEqual(kinds(fb.build(evidence(parser_gaps=gaps), CONFIG)), ["unread_mail"])
+
+    def test_a_cent_of_rounding_does_not_stop_the_build(self) -> None:
+        data = evidence()
+        data["payouts"][0]["amount"] = 1100.01  # no payout fee yet in January
+        books = fb.build(data, CONFIG)
+        self.assertEqual(kinds(books), [])
+        self.assert_reconciles(books)
+
+    def test_mail_price_that_differs_from_the_ledger_is_reported(self) -> None:
+        data = evidence()
+        data["orders"][1]["gross"] = 2040  # the ledger has 2,000, the platform credited 1,700
+        books = fb.build(data, CONFIG)
+        self.assertEqual(kinds(books), ["gross_difference"])
+        self.assertEqual(fb.income_statement(books, "THB", business="beta")["accounts"]["5410"], D("340"))
+        self.assertEqual(-fb.balances(books, "THB")["2900"], D("40"))
+        self.assert_reconciles(books)
+        data["orders"][1]["gross_guessed"] = True
+        self.assertEqual(kinds(fb.build(data, CONFIG)), [])
+
+    def test_contested_match_is_reported(self) -> None:
+        data = evidence()
+        data["orders"][1]["contested"] = True
+        self.assertEqual(kinds(fb.build(data, CONFIG)), ["contested_match"])
+
+    def test_payout_that_skips_the_known_fee_is_not_matched(self) -> None:
+        data = evidence()
+        data["payouts"][1]["amount"] = 1700
+        books = fb.build(data, CONFIG)
+        self.assertEqual(kinds(books), ["payout_difference"])
+        self.assertFalse(next(p for p in books.payouts if p["mail_id"] == "p2")["matched"])
+
     def test_income_without_a_ledger_row_goes_to_suspense(self) -> None:
         data = evidence()
         data["ledger"] = [r for r in data["ledger"] if r["id"] != 3]
@@ -215,7 +365,10 @@ class Documents(unittest.TestCase):
                 ("Receipt $200.00 Subtotal $200.00 Unused time -$80.00 Total $120.00 Amount paid $120.00", ("120.00", "USD")),
                 ("Invoice amount 0.99 USD Due date", ("0.99", "USD")), ("Subtotal: $9.00 Invoice Total: $9.63", ("9.63", "USD")),
                 ("ยอดรวมย่อย: ฿100.00 ภาษี: ฿7.00 ยอดรวม: ฿1,107.00", ("1107.00", "THB")),
-                ("Price : 249 THB", ("249", "THB")), ("Your receipt is attached", None)):
+                ("Price : 249 THB", ("249.00", "THB")), ("Your receipt is attached", None),
+                ("Amount paid €12,50", ("12.50", "EUR")), ("Amount paid €1.234,56", ("1234.56", "EUR")),
+                ("Amount paid -$25.00", None), ("Refund Total $5.00 Amount paid -$25.00", None),
+                ("Total $25.00 Amount paid -$25.00 Amount due $0.00", ("25.00", "USD"))):
             self.assertEqual(sync.receipt_amount(text), expected, text)
         self.assertEqual(sync.exchange_of("Amount you should receive: 2,790.00 THB"), ("2790.00", "THB"))
 
@@ -241,11 +394,50 @@ class Documents(unittest.TestCase):
         rows = sync.order_rows([made], {made.uid: ({"id": 7}, "key")})
         self.assertEqual((rows[0]["ledger_row"], rows[0]["net"]), (7, 80.0))
 
+    def test_repeated_milestone_name_gives_two_orders(self) -> None:
+        made = []
+        for number in (2, 1):
+            item = ims.Order(platform="upwork", id="12345-abc", currency="USD")
+            item.add(ims.Event("upwork", "approved", dt.date(2030, number, 2), 100.0, "USD", mail_id=f"m{number}"))
+            made.append(item)
+        sync.distinct(made)
+        self.assertEqual([o.id for o in made], ["12345-abc-m2", "12345-abc"])  # the older one keeps its id
+
+    def test_contested_mark_reaches_the_evidence(self) -> None:
+        made = ims.Order(platform="fastwork", id="Z1", currency="THB")
+        made.gross, made.stages = 100.0, {"paid": dt.date(2030, 1, 2)}
+        self.assertTrue(sync.order_rows([made], {made.uid: ({"id": 7}, "amount (contested)")})[0]["contested"])
+
+    def test_a_search_that_may_be_cut_stops_the_run(self) -> None:
+        with self.assertRaises(SystemExit):
+            sync.whole(10, 10, "fastwork")
+        sync.whole(9, 10, "fastwork")
+
+    def test_tax_pack_counts_sales_no_mail_settles(self) -> None:
+        data = evidence()
+        data["ledger"].append(row(6, 500, "2030-04-01"))
+        books = fb.build(data, CONFIG)
+        pack = report.render_tax_pack(books, CONFIG)
+        self.assertIn("crm-ledger:6", pack)
+        self.assertEqual(fb.income_statement(books, "THB")["income"], D("3400"))
+        self.assertIn("**3,400 บาท**", pack)
+
+    def test_cash_flow_shows_money_leaving_the_bank(self) -> None:
+        entry = {"id": "x", "date": "2030-04-03", "currency": "THB", "memo": "hosting", "source": "statement:1", "lines": [
+            {"account": "5310", "debit": 77}, {"account": "1100", "credit": 77}]}
+        books = fb.build(evidence(), {**CONFIG, "entries": [entry]})
+        self.assertIn("| 2030-04 | 0 บาท | 77 บาท | 0 บาท |", report.render_summary(books, CONFIG))
+
     def test_local_files_are_private(self) -> None:
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "a" / "b.md"
             sync.write_private(path, "x")
             self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o600)
+            old = path.with_name("b.md.tmp")
+            old.write_text("left behind")
+            old.chmod(0o644)
+            sync.write_private(path, "y")
+            self.assertEqual((path.read_text(), stat.S_IMODE(os.stat(path).st_mode)), ("y", 0o600))
 
     def test_publish_writes_only_changes(self) -> None:
         class Store:

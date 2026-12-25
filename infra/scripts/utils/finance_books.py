@@ -10,6 +10,8 @@ Rules
 - One currency per entry. THB and USD never mix: a conversion is two entries that meet in 1290.
 - Revenue is the CRM ledger, row by row (corrections signed), on the row's own date. A row the ledger
   has not marked received (the buyer paid the platform, the work is not approved) is a customer deposit.
+- An order open at the end of a year is a deposit there and becomes revenue in the year the platform
+  credits it, so every order is revenue in exactly one year.
 - Commission is gross minus the amount the platform credited. A credit above gross is platform discount
   support (4110), not negative cost.
 - A payout must equal the credited orders it covers minus the platform's published payout fee, else the
@@ -43,6 +45,7 @@ CHART: dict[str, tuple[str, str, str]] = {
     "1220": ("Upwork clearing", "เงินที่ Upwork ถืออยู่", "asset"),  # added
     "1230": ("Stripe clearing", "เงินที่ Stripe ถืออยู่", "asset"),  # added
     "1240": ("Other platform clearing", "เงินที่แพลตฟอร์มอื่นถืออยู่", "asset"),  # added
+    "1250": ("Payment wallet", "เงินในกระเป๋ารับเงิน (Payoneer)", "asset"),  # added
     "1290": ("Currency exchange clearing", "บัญชีพักแลกเงิน", "asset"),  # added
     "1300": ("Withholding tax receivable", "ภาษีถูกหัก ณ ที่จ่าย", "asset"),
     "1400": ("Input VAT", "ภาษีซื้อ", "asset"),
@@ -75,6 +78,9 @@ CHART: dict[str, tuple[str, str, str]] = {
 }
 CLEARING = {"fastwork": "1210", "upwork": "1220", "stripe": "1230"}
 OTHER_CLEARING = "1240"
+WALLETS = ("payoneer",)  # "payment received" there is money in a wallet, not in the bank
+MONEY_STAGES = ("paid", "sale", "approved")
+TOLERANCE = Decimal("0.05")
 DIRECT_COSTS = ("5000", "5410", "5420")
 CASH_ACCOUNTS = ("1000", "1100")
 UNASSIGNED = "unassigned"
@@ -133,7 +139,10 @@ class Books:
     payouts: list[dict[str, Any]] = field(default_factory=list)   # one per bank payout
     review: list[dict[str, Any]] = field(default_factory=list)    # receipts waiting for the owner
     excluded: list[dict[str, Any]] = field(default_factory=list)
+    sales: list[dict[str, Any]] = field(default_factory=list)     # one per ledger sale of this year, corrections in
+    in_transit: list[dict[str, Any]] = field(default_factory=list)  # with the platform and not in ``held``
     revenue_check: dict[str, dict[str, Decimal]] = field(default_factory=dict)
+    history: "Books | None" = None  # last year's books, so that January still has a run rate and a forecast
 
     def post(self, entry_id: str, date: dt.date, currency: str, memo: str, source: str, lines: Iterable[Line]) -> None:
         kept = [x for x in lines if x.debit or x.credit]
@@ -228,6 +237,14 @@ def _payout_fee(rules: Mapping[str, Any], total: Decimal, date: dt.date) -> Deci
     return min(dec(total * Decimal(str(rules["rate"]))), dec(rules["cap"]))
 
 
+def _settled_on(order: Mapping[str, Any], payouts: Mapping[str, Mapping[str, Any]]) -> dt.date | None:
+    """The day the platform credited an order: its approval when the mail names the credit, else its payout."""
+    stages = order.get("stages") or {}
+    if order.get("net") is not None and stages.get("approved"):
+        return day(stages["approved"])
+    return day((payouts.get(order.get("payout_id")) or {}).get("date")) or day(stages.get("payout"))
+
+
 def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
     problems = check_config(config)
     if problems:
@@ -241,16 +258,25 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
     rows = {int(r["id"]): r for r in evidence.get("ledger") or []}
     orders = list(evidence.get("orders") or [])
     order_of_row = {int(o["ledger_row"]): o for o in orders if o.get("ledger_row")}
+    payouts = {p["mail_id"]: p for p in evidence.get("payouts") or []}
     row_info: dict[int, dict[str, Any]] = {}
 
     # 1. Revenue, one entry per ledger row.
     totals: dict[str, dict[str, Decimal]] = defaultdict(lambda: defaultdict(lambda: ZERO))
     for row_id, row in sorted(rows.items()):
         date = day(row["revenue_date"])
-        if not inside(date):
-            continue
         root = _root(row, rows)
         order = order_of_row.get(int(root["id"]))
+        settled = _settled_on(order, payouts) if order else None
+        past = day(root["revenue_date"]) < first
+        # Paid last year and not credited before this one: it comes in as a deposit. A mail of last year must show
+        # the money, else last year's books had no order to hold back and counted the row as revenue.
+        stages = (order or {}).get("stages") or {}
+        carried = bool(past and any(stages.get(s) and day(stages[s]) < first for s in MONEY_STAGES)
+                       and date <= books.as_of and (settled is None or settled >= first))
+        if not carried and not inside(date):
+            continue
+        date = max(date, first)
         text = f"{root.get('source_name') or ''} {root.get('description') or ''} {root.get('notes') or ''}"
         business = business_of(text, config)
         centre = centre_for(business, config)
@@ -258,24 +284,47 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
         platform = (order or {}).get("platform") or next((p for p in CLEARING if p in text.lower()), None)
         clearing = CLEARING.get(platform, OTHER_CLEARING) if platform else "1200"
         amount = dec(row["amount"])
-        received = bool(root.get("received"))
+        # The ledger says what is received today. In a closed year an order credited later was still open.
+        received = bool(root.get("received")) and not (evidence.get("closed") and order and settled is None)
         if business == UNASSIGNED:
             books.flag("unassigned_business", f"ledger:{row_id}", "no business rule matches this ledger row", amount, currency)
-        info = row_info.setdefault(int(root["id"]), {"gross": ZERO, "business": business, "centre": centre,
-                                                     "clearing": clearing, "currency": currency, "received": received,
-                                                     "client_id": root.get("client_id"), "date": day(root["revenue_date"])})
-        info["gross"] += amount
-        books.post(f"sale:{row_id}", date, currency,
-                   "revenue correction" if row is not root else "sale" if received else "paid by the buyer, not approved",
-                   f"crm-ledger:{row_id}",
-                   [signed(clearing, amount, business, centre, debit=True),
-                    signed("4000" if received else "2400", amount, business, centre, debit=False)])
         totals[currency]["ledger"] += amount
         totals[currency]["revenue" if received else "deposits"] += amount
+        if past and not carried and received and platform:
+            # The sale and its commission are in last year's books, so what the platform credited does not change:
+            # a corrected price corrects the commission. With no order to show that, it waits in suspense.
+            other = "5410" if order else "2900"
+            if not order:
+                books.flag("old_correction", f"ledger:{row_id}", "corrects a sale of an earlier year, no order found",
+                           amount, currency)
+            books.post(f"sale:{row_id}", date, currency, "correction of an earlier year", f"crm-ledger:{row_id}",
+                       [signed(other, amount, business, centre, debit=True),
+                        signed("4000", amount, business, centre, debit=False)])
+            continue
+        info = row_info.setdefault(int(root["id"]), {"row": int(root["id"]), "gross": ZERO, "business": business,
+                                                     "centre": centre, "clearing": clearing, "currency": currency,
+                                                     "received": received, "client_id": root.get("client_id"),
+                                                     "date": day(root["revenue_date"])})
+        info["gross"] += amount
+        if carried:
+            books.post(f"carry:{row_id}", date, currency, "paid by the buyer last year, not approved then",
+                       f"crm-ledger:{row_id}", [signed(clearing, amount, business, centre, debit=True),
+                                                signed("2400", amount, business, centre, debit=False)])
+            if received:
+                books.post(f"sale:{row_id}", max(settled or date, date), currency, "approved this year",
+                           f"crm-ledger:{row_id}", [signed("2400", amount, business, centre, debit=True),
+                                                    signed("4000", amount, business, centre, debit=False)])
+        else:
+            books.post(f"sale:{row_id}", date, currency, "revenue correction" if row is not root else
+                       "sale" if received else "paid by the buyer, not approved", f"crm-ledger:{row_id}",
+                       [signed(clearing, amount, business, centre, debit=True),
+                        signed("4000" if received else "2400", amount, business, centre, debit=False)])
     books.revenue_check = {c: dict(v) for c, v in totals.items()}
+    books.sales = [info for _, info in sorted(row_info.items())]
+    for gap in evidence.get("parser_gaps") or []:
+        books.flag("unread_mail", f"{gap.get('platform')} {gap.get('date')}", "a platform mail the parser cannot read")
 
     # 2. What the platform credited per order: commission, or an opening balance, or something unbooked.
-    payouts = {p["mail_id"]: p for p in evidence.get("payouts") or []}
     by_payout: dict[str, list[dict[str, Any]]] = defaultdict(list)
     for order in orders:
         if order.get("payout_id"):
@@ -289,8 +338,20 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
         net = order.get("net")
         if net is None and payout and len(by_payout[order["payout_id"]]) == 1:
             net = payout["amount"]  # the platform names no credit; the payout covers only this order
-        settled_on = day(stages.get("approved")) if order.get("net") is not None else day((payout or {}).get("date"))
-        settled_on = settled_on or day(stages.get("payout"))
+        settled_on = _settled_on(order, payouts)
+        paid_out = day((payout or {}).get("date")) or day(stages.get("payout"))
+        # The price in the buyer's payment mail against the ledger; an amount taken from an offer proves nothing.
+        gross = info["gross"] if info else None
+        if info and order.get("gross") is not None and not order.get("gross_guessed"):
+            gross = dec(order["gross"])
+            if abs(gross - info["gross"]) > TOLERANCE:
+                books.flag("gross_difference", order["uid"], f"mail says {gross}, ledger says {info['gross']}",
+                           gross - info["gross"], info["currency"])
+            else:
+                gross = info["gross"]
+        if info and order.get("contested"):
+            books.flag("contested_match", order["uid"], f"more than one ledger row fits, taken: {order['ledger_row']}",
+                       info["gross"], info["currency"])
         if net is None or settled_on is None:
             if info and not info["received"]:
                 books.held.append({"uid": order["uid"], "ref": order.get("ref"), "platform": order["platform"],
@@ -300,8 +361,24 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
             elif info:
                 books.flag("fee_unknown", order["uid"], "received in the ledger, but no mail says what was credited",
                            info["gross"], info["currency"])
+                books.in_transit.append({"uid": order["uid"], "amount": info["gross"], "currency": info["currency"]})
+            elif not order.get("ledger_row") and not (paid_out and paid_out < first):
+                seen = min((day(stages[s]) for s in MONEY_STAGES if stages.get(s)), default=None)
+                if seen is None or seen > books.as_of:
+                    continue
+                amount, currency = order.get("gross"), str(order["currency"])
+                books.flag("unbooked_order", order["uid"], "paid by the buyer, no ledger row", amount, currency)
+                if amount is not None:
+                    business = business_of(str(order.get("work") or ""), config)
+                    centre = centre_for(business, config)
+                    mail = order.get("money_mail") or order.get("approved_mail")
+                    books.post(f"unbooked:{order['uid']}", max(seen, first), currency, "paid by the buyer, no ledger row",
+                               f"mail:{mail}" if mail else f"order:{order['uid']}",
+                               [Line(CLEARING.get(order["platform"], OTHER_CLEARING), dec(amount), ZERO, business, centre),
+                                Line("2900", ZERO, dec(amount), business, centre)])
+                    books.in_transit.append({"uid": order["uid"], "amount": dec(amount), "currency": currency})
             continue
-        if settled_on > books.as_of or (settled_on < first and not (payout and inside(day(payout["date"])))):
+        if settled_on > books.as_of or (settled_on < first and paid_out and paid_out < first):
             continue
         net = dec(net)
         currency = str(order["currency"])
@@ -309,28 +386,25 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
         source = f"mail:{order.get('approved_mail') or order.get('payout_id')}"
         if info:
             business, centre = info["business"], info["centre"]
-            fee = info["gross"] - net
+            fee, short = gross - net, gross - info["gross"]  # short: the part of the price the ledger does not have
             if not info["received"]:
                 books.flag("ledger_not_received", order["uid"], "credited by the platform, still open in the ledger",
                            net, currency)
-            if fee > 0:
-                books.post(f"commission:{order['uid']}", max(settled_on, first), currency, "platform commission", source,
-                           [Line("5410", debit=fee, business=business, cost_centre=centre),
-                            Line(clearing, credit=fee, business=business, cost_centre=centre)])
-            elif fee < 0:
-                books.post(f"support:{order['uid']}", max(settled_on, first), currency,
-                           "credited above what the buyer paid", source,
-                           [Line(clearing, debit=-fee, business=business, cost_centre=centre),
-                            Line("4110", credit=-fee, business=business, cost_centre=centre)])
+            kind, memo = (("commission", "platform commission") if fee >= 0 else
+                          ("support", "credited above what the buyer paid"))
+            books.post(f"{kind}:{order['uid']}", max(settled_on, first), currency, memo, source,
+                       [signed("5410" if fee >= 0 else "4110", fee, business, centre, debit=True),
+                        signed(clearing, fee - short, business, centre, debit=False),
+                        signed("2900", short, business, centre, debit=False)])
             books.settled.append({"uid": order["uid"], "row": order["ledger_row"], "business": business, "date": settled_on,
-                                  "paid": info["date"], "gross": info["gross"], "net": net, "fee": fee, "currency": currency,
+                                  "paid": info["date"], "gross": info["gross"], "net": net, "fee": info["gross"] - net,
+                                  "currency": currency, "received": info["received"],
                                   "client_id": info["client_id"], "payout_id": order.get("payout_id")})
         else:
             business = business_of(str(order.get("work") or ""), config)
             centre = centre_for(business, config)
             opening = openings.get(str(order.get("ref"))) or openings.get(str(order["uid"]))
-            paid = day(stages.get("paid"))
-            if opening or (paid and paid < first):
+            if opening or order.get("ledger_row") or settled_on < first:
                 books.post(f"opening:{order['uid']}", first, currency, "earned in an earlier year, still with the platform",
                            str((opening or {}).get("source") or source),
                            [Line(clearing, debit=net, business=business, cost_centre=centre),
@@ -344,6 +418,7 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
 
     # 3. Payouts: the clearing account against the bank, fee checked against the published rule.
     exchanges = {x["mail_id"]: x for x in evidence.get("exchanges") or []}
+    wallet: dict[str, Decimal] = defaultdict(lambda: ZERO)
     for payout in sorted(payouts.values(), key=lambda p: (str(p["date"]), p["mail_id"])):
         date = day(payout["date"])
         if not inside(date):
@@ -353,37 +428,57 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
         total = sum((c[0] for c in covered), ZERO)
         clearing = CLEARING.get(payout["platform"], OTHER_CLEARING)
         exchange = exchanges.get(payout["mail_id"])
+        source = f"mail:{payout['mail_id']}"
+        kind = payout.get("kind") or ("wallet_credit" if payout["platform"] in WALLETS else "payout")
+        if kind == "wallet_credit":  # no bank account received anything yet
+            wallet[currency] += amount
+            books.flag("unmatched_payout", source, "money in a payment wallet no order explains", amount, currency)
+            books.post(f"wallet:{payout['mail_id']}", date, currency, "received in a payment wallet", source,
+                       [Line("1250", debit=amount), Line("2900", credit=amount)])
+            continue
         target = "1290" if exchange else "1100"
         lines = [Line(target, debit=amount)]
-        fee = ZERO
-        if covered:
+        fee, clean = ZERO, False
+        if kind == "withdrawal":
+            wallet[currency] -= amount
+            clean = wallet[currency] >= 0
+            if not clean:
+                books.flag("wallet_short", source, "more left the wallet than the mails show coming in", -wallet[currency], currency)
+            lines.append(Line("1250", credit=amount))
+        elif covered:
             expected = _payout_fee((config.get("payout_fees") or {}).get(payout["platform"]) or {}, total, date)
             gap = total - amount
-            if abs(gap - expected) <= Decimal("0.05"):
-                fee = gap
+            clean = abs(gap - expected) <= TOLERANCE
+            if clean:
+                fee = gap  # a cent below zero is rounding, and lands on the credit side
             else:
                 books.flag("payout_difference", f"mail:{payout['mail_id']}",
                            f"orders {total}, paid out {amount}, expected fee {expected}", gap, currency)
                 lines.append(signed("2900", gap, SHARED, SHARED, debit=True))
             left = fee
             for index, (net, business, centre, _) in enumerate(covered):
-                part = left if index == len(covered) - 1 else dec(fee * net / total)
+                part = left if index == len(covered) - 1 else dec(fee * net / total) if total else ZERO
                 left -= part
-                lines.append(Line("5420", debit=part, business=business, cost_centre=centre))
+                lines.append(signed("5420", part, business, centre, debit=True))
                 lines.append(Line(clearing, credit=net, business=business, cost_centre=centre))
         else:
             books.flag("unmatched_payout", f"mail:{payout['mail_id']}", "a payout no order explains", amount, currency)
             lines.append(Line("2900", credit=amount))
-        books.post(f"payout:{payout['mail_id']}", date, currency, "platform payout", f"mail:{payout['mail_id']}", lines)
+        books.post(f"payout:{payout['mail_id']}", date, currency, "platform payout", source, lines)
         if exchange:
             got = dec(exchange["to_amount"])
             books.post(f"exchange:{payout['mail_id']}", date, str(exchange["to_currency"]), "received after conversion",
-                       f"mail:{payout['mail_id']}", [Line("1100", debit=got), Line("1290", credit=got)])
+                       source, [Line("1100", debit=got), Line("1290", credit=got)])
         books.payouts.append({"mail_id": payout["mail_id"], "platform": payout["platform"], "date": date, "amount": amount,
                               "currency": currency, "orders": [o["uid"] for o in by_payout.get(payout["mail_id"], [])],
                               "credited": total, "fee": fee, "bank_amount": dec(exchange["to_amount"]) if exchange else amount,
                               "bank_currency": str(exchange["to_currency"]) if exchange else currency,
-                              "matched": bool(covered) and abs(total - amount - fee) <= Decimal("0.05")})
+                              "matched": clean})
+    sent = {p["mail_id"] for p in books.payouts}
+    payout_of = {o["uid"]: o.get("payout_id") for o in orders}
+    currency_of = {o["uid"]: str(o["currency"]) for o in orders}
+    books.in_transit += [{"uid": uid, "amount": item[0], "currency": currency_of[uid]} for uid, item in credited.items()
+                         if payout_of[uid] not in sent]
 
     # 4. Vendor receipts.
     vendors = {str(v["id"]): v for v in config.get("vendors") or []}
@@ -400,6 +495,9 @@ def build(evidence: Mapping[str, Any], config: Mapping[str, Any]) -> Books:
             books.flag("receipt_without_amount", f"mail:{receipt['mail_id']}", f"{vendor['id']}: no amount in the mail")
             continue
         amount, currency = dec(receipt["amount"]), str(receipt["currency"])
+        if amount < 0:
+            books.flag("receipt_without_amount", f"mail:{receipt['mail_id']}", f"{vendor['id']}: a negative amount", amount, currency)
+            continue
         if not amount:
             continue
         if vendor["treatment"] != "business":
@@ -497,11 +595,15 @@ def add_months(date: dt.date, months: int) -> dt.date:
     return dt.date(index // 12, index % 12 + 1, 1)
 
 
+def _with_history(books: Books, name: str) -> list[Any]:
+    return [*(getattr(books.history, name) if books.history else []), *getattr(books, name)]
+
+
 def cost_run_rate(books: Books, months: int = 3) -> dict[tuple[str, str], Decimal]:
     """Average monthly overhead per (account, currency) over the last ``months`` calendar months, this one included."""
     start = add_months(books.as_of, 1 - months)
     out: dict[tuple[str, str], Decimal] = defaultdict(lambda: ZERO)
-    for entry in books.entries:
+    for entry in _with_history(books, "entries"):
         if entry.date >= start:
             for line in entry.lines:
                 if CHART[line.account][2] == "expense" and line.account not in DIRECT_COSTS:
@@ -517,8 +619,9 @@ def forecast(books: Books, months: int = 6, currency: str = "THB") -> dict[str, 
     each of the last three months keeps paying at the median of what reached the bank for the last three
     settled orders. The first is money that exists, the second is an assumption and is kept apart.
     """
-    done = [s for s in sorted(books.settled, key=lambda s: s["date"]) if s["currency"] == currency and s["gross"] > 0]
-    fees = {p["mail_id"]: (p["fee"] / p["credited"] if p["credited"] else ZERO) for p in books.payouts}
+    done = [s for s in sorted(_with_history(books, "settled"), key=lambda s: s["date"]) if s["currency"] == currency and s["gross"] > 0]
+    fees = {p["mail_id"]: (p["fee"] / p["credited"] if p["credited"] else ZERO)
+            for p in _with_history(books, "payouts")}
     bank = [(s, s["net"] * (1 - fees.get(s["payout_id"], ZERO))) for s in done]
     shares = [min(amount / s["gross"], Decimal(1)) for s, amount in bank[-6:]]
     lags = [(s["date"] - s["paid"]).days for s, _ in bank[-6:]]
@@ -572,8 +675,7 @@ def reconcile(books: Books) -> list[dict[str, Any]]:
                     "difference": sheet["assets"] - sheet["liabilities"] - sheet["equity_total"]})
         waiting = sum((v for k, v in balances(books, currency).items() if k in (*CLEARING.values(), OTHER_CLEARING)), ZERO)
         held = sum((h["gross"] for h in books.held if h["currency"] == currency), ZERO)
-        sent = {p["mail_id"] for p in books.payouts}
-        transit = sum((s["net"] for s in books.settled if s["currency"] == currency and s["payout_id"] not in sent), ZERO)
+        transit = sum((t["amount"] for t in books.in_transit if t["currency"] == currency), ZERO)
         out.append({"name": "platform_clearing", "currency": currency, "left": waiting, "right": held + transit,
                     "difference": waiting - held - transit})
     return out
