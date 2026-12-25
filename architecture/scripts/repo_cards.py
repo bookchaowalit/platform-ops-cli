@@ -1426,10 +1426,16 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
     if len(rules) > 60:
         out.append(f"\n{len(rules) - 60} more rules are in " + (f"the [data dictionary](../data/{name}.md)." if facts.tables else "the repository's `cell.yaml`."))
     out += ["", "## Integrations", ""]
-    calls = [e for e in edges if e[0] == facts.full_name]
-    called = [e for e in edges if e[1] == facts.full_name]
+    calls = [e for e in edges if e[0] == facts.full_name and not e[2].startswith(OLD)]
+    called = [e for e in edges if e[1] == facts.full_name and not e[2].startswith(OLD)]
+    stale = [e[1] for e in edges if e[0] == facts.full_name and e[2].startswith(OLD)]
+    namers = [e[0] for e in edges if e[1] == facts.full_name and e[2].startswith(OLD)]
     out.append("- Calls: " + (", ".join(f"[{slug(t)}]({slug(t)}.md)" for t in dict.fromkeys(e[1] for e in calls)) or "no owned service found"))
     out.append("- Called by: " + (", ".join(f"[{slug(t)}]({slug(t)}.md)" for t in dict.fromkeys(e[0] for e in called)) or "no owned caller found"))
+    if stale:
+        out.append("- Still named in code or registry but switched off, so a call fails: " + ", ".join(f"[{slug(t)}]({slug(t)}.md)" for t in dict.fromkeys(stale)))
+    if namers:
+        out.append("- Switched off, but still named by: " + ", ".join(f"[{slug(t)}]({slug(t)}.md)" for t in dict.fromkeys(namers)))
     outside = sorted(h for h in facts.hosts if not h.endswith("bookchaowalit.com") and not re.search(r"\.(up\.railway\.app|workers\.dev|vercel\.app)$", h))
     if outside:
         out.append("- Outside hosts named in code: " + ", ".join(f"`{h}`" for h in outside[:40]) + (f" (+{len(outside) - 40} more)" if len(outside) > 40 else ""))
@@ -1491,6 +1497,18 @@ def named_system(key: str, systems: dict[str, str]) -> str:
     return next((systems[i] for i in (stem, f"platform-{stem}", f"{stem}-api") if i in systems), "")
 
 
+OLD = "switched off, old reference: "  # the code still names a system that no longer runs
+
+
+def switched_off(hub: Hub) -> set[str]:
+    """Repositories whose every registered system is archived."""
+    states: dict[str, set[str]] = defaultdict(set)
+    for row in hub.systems:
+        if isinstance(row.get("repo"), dict) and row["repo"].get("name"):
+            states[row["repo"]["name"]].add(str(row.get("status")))
+    return {name for name, found in states.items() if found == {"archived"}}
+
+
 def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, str]]:
     """(caller, callee, evidence): a registered host in code, an owned package, or a named service setting."""
     hosts: dict[str, str] = {}
@@ -1537,17 +1555,20 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
             owned = package if package in all_facts else names.get(package.split("/")[-1]) if package.startswith("@bookchaowalit") else None
             if owned and owned != full_name:
                 edges.setdefault((full_name, owned), "pinned package")
-    return sorted((a, b, why) for (a, b), why in edges.items() if b in all_facts)  # only a carded repository can be linked
+    off = switched_off(hub)
+    return sorted((a, b, OLD + why if b in off and why != "pinned package" else why)
+                  for (a, b), why in edges.items() if b in all_facts)  # only a carded repository can be linked
 
 
 def render_edges(edges: list[tuple[str, str, str]], hub: Hub) -> str:
     out = head("Dependency map", "Which owned repository calls or pins which, with the evidence for each edge.", ["kb", "dependencies", "generated"],
                ["README.md", "SYSTEMS.md"])
-    out += ["# Dependency map", "", "An edge means the caller's code names the other system's address or setting, or pins its package. Two kinds follow from a `cell.yaml` instead: every cell uses `platform-empire`, and a field with `references` is checked against the other cell. A few come from `depends_on` in the registry, where the code builds the address. An edge does not prove "
-            "traffic. A call whose address exists only in the host's settings under another name is missing.", ""]
+    out += ["# Dependency map", "", "An edge means the caller's code names the other system's address or setting, or pins its package. Two kinds follow from a `cell.yaml` instead: every cell uses `platform-empire`, and a field with `references` is checked against the other cell. A few come from `depends_on` in the registry, where the code builds the address. An edge marked "
+            "\"switched off\" is an old reference: the system it names is archived and does not answer. An edge does not prove traffic. A call whose address exists only in the host's settings under another name is missing.", ""]
     inbound: dict[str, set[str]] = defaultdict(set)
-    for a, b, _ in edges:
-        inbound[b].add(a)
+    for a, b, why in edges:
+        if not why.startswith(OLD):
+            inbound[b].add(a)
     out += ["## Most depended on", "", "| repository | callers |", "|---|---|"]
     out += [f"| [{slug(n)}](repos/{slug(n)}.md) | {len(c)} |" for n, c in sorted(inbound.items(), key=lambda i: (-len(i[1]), i[0]))[:15]]
     out += ["", "## Every edge", "", "| caller | uses | evidence |", "|---|---|---|"]
@@ -1578,7 +1599,7 @@ def render_systems(hub: Hub, carded: set[str]) -> str:
 UNBUILT = re.compile(r"contract[- ]only|gateway local pilot|no runtime|local scaffold|scaffold only|not (?:yet )?(?:deployed|implemented)|no production|implemented-local", re.I)
 
 
-def find_drift(all_facts: dict[str, Facts], hub: Hub, docs: Path) -> list[tuple[str, str, str]]:
+def find_drift(all_facts: dict[str, Facts], hub: Hub, docs: Path, edges: list[tuple[str, str, str]] | tuple[()] = ()) -> list[tuple[str, str, str]]:
     """(where, what the text says, what the code or registry shows): contradictions a machine can see."""
     out = []
     for row in hub.systems:
@@ -1596,6 +1617,13 @@ def find_drift(all_facts: dict[str, Facts], hub: Hub, docs: Path) -> list[tuple[
         runbook = str(row.get("runbook") or "")
         if runbook.startswith(("docs/", "operations/", "systems/")) and not (docs / runbook).is_file():
             out.append((f"registry `{ident}`", f"runbook `{runbook}`", "no such document"))
+    off, old = switched_off(hub), defaultdict(list)
+    for caller, target, why in edges:
+        if why.startswith(OLD) and caller not in off:
+            place = "registry `depends_on`" if why.startswith(OLD + "registry") else "`" + why.rstrip("`").split("`")[-1] + "`"
+            old[(caller, place)].append(slug(target))
+    for (caller, place), targets in old.items():
+        out.append((f"`{caller}` {place}", "names " + ", ".join(targets), "archived: nothing answers there"))
     return sorted(set(out))
 
 
@@ -1683,7 +1711,7 @@ def build(hub: Hub, docs: Path, update: bool = False) -> tuple[dict[str, str], l
         "SYSTEMS.md": render_systems(hub, set(all_facts)),
         "REPOSITORIES.md": render_repositories(hub, set(all_facts), missing),
         "DEPENDENCIES.md": render_edges(edges, hub),
-        "DRIFT.md": render_drift(find_drift(all_facts, hub, docs)),
+        "DRIFT.md": render_drift(find_drift(all_facts, hub, docs, edges)),
     }
     for name, facts in all_facts.items():
         pages[f"repos/{slug(name)}.md"] = render_card(facts, hub, edges, open_findings(docs), frozenset(map(slug, all_facts)))

@@ -513,6 +513,16 @@ def upgrade():
 """), "1.py", tables)
         self.assertEqual((tables["a"].columns[0][2], tables["a"].unique), ("", []))
 
+    def test_a_call_to_a_switched_off_system_is_marked(self) -> None:
+        def row(ident: str, status: str) -> dict:
+            return {"id": ident, "status": status, "repo": {"name": f"o/{ident}"}}
+        hub = rc.Hub(Path("/"), [row("caller", "online"), row("alive", "online"), row("gone", "archived")], {}, {})
+        facts = {n: rc.Facts(n) for n in ("o/caller", "o/alive", "o/gone")}
+        facts["o/caller"].through = {"alive": "w.toml", "gone": "w.toml"}
+        edges = rc.find_edges(facts, hub)
+        self.assertEqual([(b, why.startswith(rc.OLD)) for _, b, why in edges], [("o/alive", False), ("o/gone", True)])
+        self.assertIn(("`o/caller` `w.toml`", "names gone", "archived: nothing answers there"), rc.find_drift(facts, hub, Path("/"), edges))
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
