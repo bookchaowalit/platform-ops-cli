@@ -1487,7 +1487,7 @@ def render_data(facts: Facts) -> str:
     name = slug(facts.full_name)
     out = head(f"{name} data dictionary", f"Tables, columns, constraints and relationships of {facts.full_name}, read from its migrations.",
                ["kb", "data-dictionary", "erd", "generated"], [f"../repos/{name}.md"])
-    out += [f"# {name}: data dictionary", "", f"Read from the migrations and the table definitions in code of `{facts.full_name}` (the source file is named at each table); [its card](../repos/{name}.md) names the revision. The live database was not queried.", ""]
+    out += [f"# {name}: data dictionary", "", f"Read from the migrations and the table definitions in code of `{facts.full_name}` (the source file is named at each table); [its card](../repos/{name}.md) names the revision. This generator reads no live database; checks made by hand against production are under \"How the check was done\" in [CONTRADICTIONS.md](../CONTRADICTIONS.md).", ""]
     required = {(t.name, c) for t in facts.tables.values() for c, _, r in t.columns if c in t.primary or re.search(r"NOT\s+NULL|nullable=False", r, re.I)}
     links = sorted({(t.name, target, "||" if all((t.name, c.strip()) in required for c in column.split(",")) else "|o",
                      "o|" if t.one_at_most(column) else "o{", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
