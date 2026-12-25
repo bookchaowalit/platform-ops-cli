@@ -86,6 +86,7 @@ class Buyer:
     refs: list[tuple[dt.date, str, str]] = field(default_factory=list)  # (date, order code, kind of work)
     paid: list[tuple[dt.date, str]] = field(default_factory=list)
     returning: bool = False
+    unanswered: bool = True  # no payment after the newest enquiry
 
     @property
     def kind(self) -> str:
@@ -108,6 +109,7 @@ def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
     ordered = sorted((e for e in events if e.platform == "fastwork"), key=lambda e: (e.date, e.mail_id))
     payments: dict[str, list[tuple[int, dt.date, str]]] = defaultdict(list)
     first_at: dict[str, int] = {}  # place of the first enquiry in the mail order: a date alone cannot tell which came first
+    last_at: dict[str, int] = {}
     for at, event in enumerate(ordered):
         if event.stage == "paid" and event.buyer:
             payments[buyer_key(event.buyer)].append((at, event.date, ims.work_type("fastwork", event.work)[0]))
@@ -119,10 +121,12 @@ def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
         key = buyer_key(event.buyer) if event.buyer else f"ref:{event.ref}"
         buyer = found.setdefault(key, Buyer(key, event.date))
         first_at.setdefault(key, at)
+        last_at[key] = at
         buyer.refs.append((event.date, event.ref or "?", ims.work_type("fastwork", event.work)[0]))
     for buyer in found.values():
         history = payments.get(buyer.key, [])
         buyer.returning = any(at < first_at[buyer.key] for at, _, _ in history)
+        buyer.unanswered = all(at < last_at[buyer.key] for at, _, _ in history)
         buyer.paid = [(day, kind) for at, day, kind in history if at > first_at[buyer.key]]
     return sorted(found.values(), key=lambda b: b.first)
 
@@ -151,7 +155,8 @@ def funnel(buyers: list[Buyer], today: dt.date) -> dict[str, Any]:
                        "win_rate": won_of(mine)}
     waits = [(b.paid[0][0] - b.first).days for b in fresh if b.won]
     waiting = [{"date": b.refs[-1][0].isoformat(), "ref": b.refs[-1][1], "kind": b.refs[-1][2],
-                "days": (today - b.refs[-1][0]).days} for b in buyers if not settled(b)]  # a returning buyer waits for an answer too
+                "days": days} for b in buyers  # someone who paid before waits for an answer to a new enquiry too
+               if b.unanswered and (days := (today - b.refs[-1][0]).days) <= OPEN_DAYS]
     return {"enquiries": sum(len(b.refs) for b in buyers), "buyers": len(buyers), "new_buyers": len(fresh),
             "won": sum(b.won for b in fresh), "win_rate": won_of(fresh),
             "unpaid_closed": sum(settled(b) and not b.won for b in fresh),
@@ -273,11 +278,9 @@ def money(rows: list[dict[str, Any]], since: dt.date, today: dt.date) -> list[di
         if day is None or not since <= day <= today:
             continue
         corrected = corrected_row(row, by_id)  # it belongs to the work it corrects
-        kind = ims.row_work_type(corrected or row)
-        if kind == OTHER_WORK:  # a sale booked under its offer code
-            words = str((corrected or row).get("source_name") or "").split()
-            line = line_of_code(words[0]) if words else OTHER_LINE
-            kind = kind if line == OTHER_LINE else line
+        code = next(iter(str((corrected or row).get("source_name") or "").split()), "")
+        # A sale booked under its offer code says what it is; otherwise the income watcher reads the words.
+        kind = line_of_code(code) if code in OFFERS else ims.row_work_type(corrected or row)
         key = (kind, row.get("currency") or "THB")
         item = kinds.setdefault(key, {"kind": key[0], "currency": key[1], "sales": 0, "amount": 0.0})
         item["amount"] = round(item["amount"] + ims.signed_amount(row), 2)

@@ -81,6 +81,9 @@ class FunnelTest(unittest.TestCase):
     def test_a_returning_buyer_still_waits_for_an_answer(self) -> None:
         f = self.report(paid("2029-12-10", "buyer-one"), ordered("2030-03-20", "AAAAA111", "buyer-one"))
         self.assertEqual((f["new_buyers"], [w["ref"] for w in f["waiting"]]), (0, ["AAAAA111"]))
+        again = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one"), paid("2030-01-06", "buyer-one"),
+                            ordered("2030-03-20", "BBBBB222", "buyer-one"))
+        self.assertEqual((again["won"], [w["ref"] for w in again["waiting"]]), (1, ["BBBBB222"]))
 
     def test_two_unknown_kinds_of_work_are_not_the_same_work(self) -> None:
         f = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one", work="made-up review"),
@@ -191,7 +194,8 @@ class MoneyAndPageTest(unittest.TestCase):
         self.assertEqual([(k["kind"], k["sales"], k["amount"]) for k in sr.money(rows, SINCE, TODAY)], [("SEO รายเดือน", 1, 600.0)])
 
     def test_a_sale_booked_under_its_offer_code_reaches_its_line(self) -> None:
-        rows = sr.money([{"id": 1, "source_name": "AISEC", "amount": 12000, "revenue_date": "2030-01-02"}], SINCE, TODAY)
+        rows = sr.money([{"id": 1, "source_name": "AISEC", "description": "review of n8n workflows",
+                          "amount": 12000, "revenue_date": "2030-01-02"}], SINCE, TODAY)
         self.assertEqual([(line["line"], line["booked"]) for line in sr.by_line({}, [], rows)],
                          [(sr.line_of_code("AISEC"), {"THB": 12000.0})])
 
