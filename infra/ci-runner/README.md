@@ -100,8 +100,10 @@ swap, so the old 5 GB (5120 MB) limit never took effect: a big `next build` used
 read the disk at 420 MB/s and answered neither SSH nor the guest agent. It hung three times that day. At
 4200 MB the kernel kills the job that is too big and the VM stays up. Keep `CI_RUNNER_MEMORY` at least
 800 MB below `free -m` in the guest. If it hangs all the same: `timeout 8 qm agent 210 ping` on asus-pve
-fails; read `pvenode task list --vmid 210` first (another session may have just acted), then
-`qm reset 210`. Undo of the limit: `docker update --memory 5g --memory-swap 10g ci-runner-local-2`.
+fails; read `pvenode task list --vmid 210 --source all` first (another session may be acting or have just
+acted), ping once more, then `qm reset 210`. To raise the limit again, first give the guest at least
+800 MB more memory than the new limit, then in the guest (`ssh ci-s14`):
+`docker update --memory 5g --memory-swap 5g ci-runner-local-2`.
 
 **Work folder in RAM on VM 210 (2026-12-11):** `ci-runner-local-2` runs with
 `CI_RUNNER_WORK_TMPFS=2g`, so `/_work` is a 2 GB tmpfs. Each job checks out and installs its dependencies
