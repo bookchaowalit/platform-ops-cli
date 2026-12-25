@@ -995,10 +995,13 @@ URL = re.compile(r"https?://([a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,})", re.I
 def first_paragraph(text: str) -> str:
     text = re.sub(r"\A---\n.*?\n---\n", "", text, flags=re.S)
     text = re.sub(r"<!--.*?-->", "", text, flags=re.S)
-    for block in re.split(r"\n\s*\n", text):
+    blocks = re.split(r"\n\s*\n", text)
+    for at, block in enumerate(blocks):
         block = re.sub(r"\A(?:#+ .*(?:\n|\Z))+", "", block.strip()).strip()  # a heading glued to its text
         if not block or re.match(r"^(#|!\[|\[!\[|```|\||<|---|- |\* |> \[!)", block):
             continue
+        if re.search(r"[\w,:]\Z", block) and at + 1 < len(blocks) and re.match(r"[-*] ", blocks[at + 1]):  # the sentence goes on in a list
+            block += " " + re.sub(r"\s*\n\s*", " ", re.sub(r"(?m)^\s*[-*] ", "", blocks[at + 1]))
         block = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", block.lstrip("> "))
         return re.sub(r"(?<!\w)_(\S(?:[^_]*\S)?)_(?!\w)", r"\1", re.sub(r"[*`]", "", block))
     return ""

@@ -490,6 +490,10 @@ def upgrade():
         rules = " ".join(rc.table_rules(tables))
         self.assertTrue("p < 9" in rules and "p > 0" in rules)
 
+    def test_summary_goes_on_in_a_list(self) -> None:
+        self.assertEqual(rc.first_paragraph("# X\n\nIt sends a message for\n\n- a payment, and\n- a failed\n  intake.\n\nMore."),
+                         "It sends a message for a payment, and a failed intake.")
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
