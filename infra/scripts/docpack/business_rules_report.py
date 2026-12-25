@@ -118,7 +118,8 @@ def tables(text: str) -> list[tuple[str, list[str], list[list[str]]]]:
 
 
 COMMENT = re.compile(r"\s*(?:#|//|/\*|\*|<!--)")
-TEST_CALL = r"\b(?:it|test|describe|context|specify)(?:\.\w+)*\s*\(\s*([\"'`]){}\1"
+TEST_CALL = re.compile(r"\b(?:it|test|describe|context|specify)(?:\.\w+)*")
+EACH_ROWS = re.compile(r"\s*(?:<[^()`;]*>\s*)?(?=[(`])")  # after .each: perhaps a TypeScript type, then the rows
 
 
 def definition(symbol: str) -> re.Pattern[str]:
@@ -185,6 +186,29 @@ def string_spans(text: str, path: str) -> list[tuple[int, int]]:
     return [m.span() for m in COMMENTS.get(PurePosixPath(path).suffix.lower(), C_COMMENTS).finditer(text) if m["comment"] is None]
 
 
+def test_call(body: str, quoted: list[tuple[int, int]], title: str) -> int | None:
+    """Where it('title') starts, or it.each(rows)('title') and it.each`rows`('title')."""
+    ends = dict(quoted)
+    named = re.compile(rf"\s*\(\s*([\"'`]){re.escape(title)}\1")
+    for call in TEST_CALL.finditer(body):
+        if any(start < call.start() < end for start, end in quoted):
+            continue
+        at = call.end()
+        if call.group().endswith(".each"):
+            rows = EACH_ROWS.match(body, at)
+            if rows is None:
+                continue
+            at, depth = rows.end(), 0
+            while at < len(body):  # over the rows: one template, or everything up to the bracket that closes them
+                depth += {"(": 1, ")": -1}.get(body[at], 0)
+                at = ends.get(at, at + 1)
+                if depth == 0:
+                    break
+        if named.match(body, at):
+            return call.start()
+    return None
+
+
 def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, cache: dict[str, str | None]) -> dict:
     """One `path::symbol`; ok when that commit has the file and the file defines the symbol (or, for a test,
     calls it(...)/test(...) with that title). Text in a comment or a string does not count."""
@@ -202,10 +226,8 @@ def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, ca
             line = scoped_definition(code, parts) if found is False else found
         if line is None and test:  # a test title, quoted in it(...) / test(...), which may break the line
             body = "\n".join(lines)
-            quoted = string_spans(body, path)
-            match = next((m for m in re.finditer(TEST_CALL.format(re.escape(symbol)), body)
-                          if not any(start < m.start() < end for start, end in quoted)), None)
-            line = body[:match.start()].count("\n") + 1 if match else None
+            start = test_call(body, string_spans(body, path), symbol)
+            line = None if start is None else body[:start].count("\n") + 1
     return {"path": path, "symbol": symbol, "line": line, "ok": line is not None}
 
 
