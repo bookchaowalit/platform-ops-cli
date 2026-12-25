@@ -18,6 +18,7 @@ exceptions are listed, they do not fail the run.
 from __future__ import annotations
 
 import argparse
+import copy
 import datetime as dt
 import json
 import os
@@ -25,6 +26,7 @@ import re
 import sys
 import tempfile
 import urllib.error
+from collections import Counter
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -40,6 +42,9 @@ STATE_DIR = Path(os.environ.get("FINANCE_BOOKS_STATE") or Path.home() / ".local"
 SYMBOLS = {"$": "USD", "US$": "USD", "฿": "THB", "€": "EUR", "£": "GBP"}
 NUMBER = income.AMOUNT  # 1,234.50, 12,50 and 1.234,56; income.money() decides which mark is the decimal one
 MAX_MESSAGES = 5000
+# An order can be paid long before it is approved: mails this far before the year link its payment to its credit.
+LOOKBACK_DAYS = 200
+REFUND = re.compile(r"\brefund(?:ed)?\s+(?:total|amount|receipt)|\btotal refund|\bcredit note\b", re.IGNORECASE)
 # Tried in order; the first one found is the amount charged (never a list price or a subtotal).
 AMOUNT_PATTERNS = (
     r"Amount paid\s*:?\s*(?P<minus>[-−]\s?)?(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
@@ -55,12 +60,17 @@ EXCHANGE = re.compile(r"Amount you should receive\s*:?\s*" + NUMBER + r"\s*(?P<c
 
 def receipt_amount(text: str, patterns: tuple[str, ...] = AMOUNT_PATTERNS) -> tuple[str, str] | None:
     """(amount, currency) of a receipt mail, or None: an amount that cannot be read is reported, not guessed."""
+    text = re.sub(r"(?<=\d)[\u00a0\u2009\u202f](?=\d{3}(?!\d))", "", text)  # 1 234,56 grouped with a no-break space
     flat = re.sub(r"\s+", " ", text)
+    if REFUND.search(flat):
+        return None
     for pattern in patterns:
         found = re.search(pattern, flat)
         if found:
             groups = found.groupdict()
             currency = groups.get("code") or SYMBOLS.get(groups.get("symbol") or "")
+            if re.fullmatch(r"\d{1,3}", groups["amount"]) and re.match(r" \d{3}(?!\d)", flat[found.end("amount"):]):
+                return None  # "1 234": one number or two, the mail does not say
             if groups.get("minus"):
                 # "Total $25.00 Amount paid -$25.00" is a bill that was paid; without that total it may be a refund.
                 bill = re.search(r"\bTotal\s*:?\s*" + re.escape(groups["symbol"]) + r"\s?" + re.escape(groups["amount"])
@@ -114,13 +124,30 @@ def read_receipts(gmail: Any, vendors: list[Mapping[str, Any]], since: dt.date, 
 
 
 def distinct(orders: list[income.Order]) -> list[income.Order]:
-    """Give a repeated id (an Upwork milestone name used twice) its own: the first order keeps the id it had."""
-    seen: set[str] = set()
-    for order in sorted(orders, key=lambda o: (o.revenue_date or o.last_date, min((e.mail_id for e in o.events), default=""))):
-        if order.uid in seen:
-            order.id += "-" + (next((e.mail_id for e in order.events if e.stage == "approved"), "") or str(len(seen)))
-        seen.add(order.uid)
+    """Give orders that share an id (an Upwork milestone name used twice) one each.
+
+    Their shared ledger key cannot tell them apart either, so it goes too: the ledger row is then matched by date
+    and amount, and a match that could be another row is flagged."""
+    count = Counter(order.uid for order in orders)
+    for number, order in enumerate(orders):
+        if count[order.uid] > 1:
+            own = next((e.mail_id for e in order.events if e.stage == "approved" and e.mail_id), "") or str(number)
+            order.id += f"-{own}"
+            order.ref = f"{order.ref}-{own}" if order.ref else None
     return orders
+
+
+def near(events: list[income.Event], start: dt.date, until: dt.date) -> list[income.Event]:
+    """The events from ``start`` on, and older ones only of orders still open then.
+
+    Older orders that were already credited stay out: their payouts are matched by amount, and a pile of old
+    orders makes a payout fit more than one choice."""
+    keep: set[str] = set()
+    for order in income.build_orders(copy.deepcopy(events), until)[0]:
+        done = [order.stages[s] for s in ("approved", "payout") if s in order.stages]
+        if order.has_money and (not done or min(done) >= start):
+            keep |= {e.mail_id for e in order.events}
+    return [e for e in events if e.date >= start or e.mail_id in keep]
 
 
 def order_rows(orders: list[income.Order], matched: Mapping[str, tuple[dict[str, Any], str]]) -> list[dict[str, Any]]:
@@ -135,7 +162,7 @@ def order_rows(orders: list[income.Order], matched: Mapping[str, tuple[dict[str,
                     "gross": order.gross, "net": order.net, "currency": order.currency,
                     "stages": {k: v.isoformat() for k, v in order.stages.items()}, "payout_id": order.payout_id,
                     "approved_mail": approved[-1] if approved else None, "money_mail": paid[-1] if paid else None,
-                    "gross_guessed": order.amount_guessed, "contested": bool(row and "contested" in row[1]),
+                    "gross_guessed": order.amount_guessed, "rivals": sorted(order.plausible_rows) if row and "contested" in row[1] else [],
                     "ledger_row": int(row[0]["id"]) if row else None})
     return out
 
@@ -143,20 +170,28 @@ def order_rows(orders: list[income.Order], matched: Mapping[str, tuple[dict[str,
 def collect(gmail: Any, ledger: Any, config: Mapping[str, Any], year: int, today: dt.date, limit: int = MAX_MESSAGES
             ) -> dict[str, Any]:
     since, until = dt.date(year, 1, 1), min(today, dt.date(year, 12, 31))
-    events, gaps, counts = income.read_events(gmail, since, until, limit)
+    events, gaps, counts = income.read_events(gmail, since - dt.timedelta(days=LOOKBACK_DAYS), until, limit)
+    gaps = [g for g in gaps if g["date"] >= since.isoformat()]
+    events = near(events, since - dt.timedelta(days=income.CONTEXT_DAYS), until)
     for source in income.SOURCES:
         whole(counts.get(source["platform"], 0), limit, source["platform"])
     orders = distinct(income.build_orders(events, until)[0])
     rows, _ = ledger.revenue_all()
     matched = income.match_ledger(orders, rows)
-    payouts = [e for e in events if e.stage == "payout" and e.amount is not None and since <= e.date <= until]
-    exchanges, kinds = [], {}
-    for event in payouts:
-        if event.currency != "THB" or event.platform in fb.WALLETS:
-            mail = income.mail_from_api(gmail.message(event.mail_id), event.platform)
-            if event.platform in fb.WALLETS:
-                kinds[event.mail_id] = "withdrawal" if re.search("withdrawal", mail.subject, re.IGNORECASE) else "wallet_credit"
-            found = exchange_of(mail.text)
+    payouts, exchanges = [], []
+    for event in events:
+        if event.stage != "payout" or event.amount is None or not since <= event.date <= until:
+            continue
+        payouts.append(event)
+        if event.currency != "THB" and event.platform not in fb.WALLETS:
+            try:
+                found = exchange_of(income.message_text(gmail.message(event.mail_id)))
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    raise
+                exc.close()
+                payouts.pop()  # deleted since the search: the same as a mail that was never there
+                continue
             if found:
                 exchanges.append({"mail_id": event.mail_id, "to_amount": found[0], "to_currency": found[1]})
     keep = ("id", "source_name", "description", "notes", "client_id", "amount", "currency", "revenue_date", "received",
@@ -165,7 +200,7 @@ def collect(gmail: Any, ledger: Any, config: Mapping[str, Any], year: int, today
             "mails": counts,
             "parser_gaps": gaps, "ledger": [{k: r.get(k) for k in keep} for r in rows], "orders": order_rows(orders, matched),
             "payouts": [{"mail_id": e.mail_id, "platform": e.platform, "date": e.date.isoformat(), "amount": e.amount,
-                         "currency": e.currency, "kind": kinds.get(e.mail_id, "payout")} for e in payouts],
+                         "currency": e.currency} for e in payouts],
             "exchanges": exchanges, "receipts": read_receipts(gmail, list(config.get("vendors") or []), since, until, limit)}
 
 

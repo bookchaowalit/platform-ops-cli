@@ -13,8 +13,10 @@ import stat
 import sys
 import tempfile
 import unittest
+import urllib.error
 from decimal import Decimal
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT / "infra/scripts/sync"), str(ROOT / "infra/scripts/utils")]
@@ -193,6 +195,20 @@ class YearEnd(unittest.TestCase):
         books = self.new_year(ledger=[row(1, 1000, "2030-12-10", "alpha fastwork"), ledger[1]], payouts=[], orders=[])
         self.assertEqual(kinds(books), ["old_correction"])
 
+    def test_correction_of_a_price_the_mail_already_named(self) -> None:
+        """Ledger 1,000, mail 900, credited 810: last year took 90 commission, so the correction changes no commission."""
+        ledger = [*self.LEDGER, row(2, -100, "2031-01-08", adjusts_revenue_id=1)]
+        priced = order("A1", 810, None, 1, "2030-12-10", "2030-12-20", gross=900)
+        old = fb.build({"year": 2030, "as_of": "2030-12-31", "closed": True, "ledger": ledger, "orders": [priced]}, CONFIG)
+        new = self.new_year(ledger=ledger, payouts=[], orders=[priced])
+        self.assertEqual(kinds(old), ["gross_difference"])
+        self.assertEqual(old.settled[0]["fee"], D("90"))
+        self.assertIn("90 บาท (ราคายังไม่ตรงกัน 100 บาท)", report.render_tax_pack(old, CONFIG))
+        self.assertEqual(kinds(new), [])
+        self.assertNotIn("5410", fb.balances(new, "THB"))
+        self.assertEqual(fb.income_statement(new, "THB")["income"], D("-100"))
+        self.assertIn("แพลตฟอร์มยังไม่โอน", report.render_tax_pack(new, CONFIG))
+
     def test_credit_of_last_year_not_paid_out_yet_is_an_opening_balance(self) -> None:
         books = self.new_year(payouts=[], orders=[order("A1", 900, None, 1, "2030-12-10", "2030-12-28")])
         self.assertEqual(fb.balances(books, "THB")["1210"], D("900"))
@@ -226,20 +242,42 @@ class NeverGuess(unittest.TestCase):
         self.assertEqual(kinds(books), ["unbooked_income"])
         self.assert_reconciles(books)
 
-    def test_wallet_money_is_not_in_the_bank(self) -> None:
+    def test_wallet_mails_are_listed_and_never_posted(self) -> None:
         data = evidence()
-        before = fb.balances(fb.build(data, CONFIG), "USD").get("1100", D(0))
-        wallet = {"platform": "payoneer", "currency": "USD"}
-        data["payouts"].append({"mail_id": "w1", "date": "2030-04-01", "amount": 90, **wallet})
+        before = fb.balances(fb.build(data, CONFIG), "USD")
+        for mail_id in ("w1", "w2"):
+            data["payouts"].append({"mail_id": mail_id, "platform": "payoneer", "date": "2030-04-01", "amount": 90, "currency": "USD"})
         books = fb.build(data, CONFIG)
-        self.assertEqual(kinds(books), ["unmatched_payout"])
-        self.assertEqual((fb.balances(books, "USD").get("1100", D(0)), fb.balances(books, "USD")["1250"]), (before, D("90")))
-        data["payouts"].append({"mail_id": "w2", "date": "2030-04-05", "amount": 60, "kind": "withdrawal", **wallet})
+        self.assertEqual(kinds(books), ["wallet_mail", "wallet_mail"])
+        self.assertEqual(fb.balances(books, "USD"), before)
+
+    def test_a_payout_of_two_orders_is_split_by_price(self) -> None:
+        data = evidence()
+        data["ledger"].append(row(6, 200, "2030-03-02", "alpha work", currency="USD"))
+        data["orders"][3]["gross"] = 100
+        data["orders"].append(order("U2", None, "p3", 6, "2030-03-02", platform="upwork", currency="USD", gross=200))
+        data["payouts"][2]["amount"] = 270
         books = fb.build(data, CONFIG)
-        self.assertEqual((fb.balances(books, "USD")["1100"], fb.balances(books, "USD")["1250"]), (before + 60, D("30")))
+        self.assertEqual(kinds(books), [])
+        self.assertEqual({s["row"]: s["net"] for s in books.settled if s["currency"] == "USD"}, {5: D("90"), 6: D("180")})
+        self.assertEqual(fb.balances(books, "USD")["1220"], D("0"))
         self.assert_reconciles(books)
-        data["payouts"][-1]["amount"] = 100
-        self.assertIn("wallet_short", kinds(fb.build(data, CONFIG)))
+
+    def test_platform_sale_with_no_mail_is_reported_and_does_not_block_the_rest(self) -> None:
+        data = evidence()
+        data["ledger"].append(row(6, 100, "2030-04-01", "alpha Stripe charge", currency="USD"))
+        books = fb.build(data, CONFIG)
+        self.assertEqual(kinds(books), ["no_platform_mail"])
+        self.assert_reconciles(books)
+        entry = {"id": "x", "date": "2030-04-03", "currency": "USD", "memo": "stripe payout", "source": "statement:1", "lines": [
+            {"account": "1100", "debit": 100}, {"account": "1230", "credit": 100}]}
+        books = fb.build(data, {**CONFIG, "entries": [entry]})
+        self.assertEqual(kinds(books), [])
+        self.assert_reconciles(books)
+
+    def test_receipt_of_a_vendor_no_longer_in_the_config(self) -> None:
+        books = fb.build(evidence(), {**CONFIG, "vendors": CONFIG["vendors"][1:]})
+        self.assertEqual((kinds(books), len(books.excluded)), (["unknown_vendor"], 1))
 
     def test_unread_platform_mail_is_reported(self) -> None:
         gaps = [{"platform": "fastwork", "date": "2030-04-02", "subject": "made up"}]
@@ -265,8 +303,13 @@ class NeverGuess(unittest.TestCase):
 
     def test_contested_match_is_reported(self) -> None:
         data = evidence()
-        data["orders"][1]["contested"] = True
+        data["orders"][1]["rivals"] = [3, 1]  # row 1 is another business
         self.assertEqual(kinds(fb.build(data, CONFIG)), ["contested_match"])
+        data["orders"][1]["gross"] = 2000  # the mail names the price of row 3, and row 1 is 900
+        self.assertEqual(kinds(fb.build(data, CONFIG)), [])
+        data["ledger"].append(row(6, 2000, "2030-02-06", "beta work", received=0))
+        data["orders"][1]["rivals"] = [3, 6]  # same business and price: either choice gives the same books
+        self.assertNotIn("contested_match", kinds(fb.build(data, CONFIG)))
 
     def test_payout_that_skips_the_known_fee_is_not_matched(self) -> None:
         data = evidence()
@@ -368,7 +411,10 @@ class Documents(unittest.TestCase):
                 ("Price : 249 THB", ("249.00", "THB")), ("Your receipt is attached", None),
                 ("Amount paid €12,50", ("12.50", "EUR")), ("Amount paid €1.234,56", ("1234.56", "EUR")),
                 ("Amount paid -$25.00", None), ("Refund Total $5.00 Amount paid -$25.00", None),
-                ("Total $25.00 Amount paid -$25.00 Amount due $0.00", ("25.00", "USD"))):
+                ("Total $25.00 Amount paid -$25.00 Amount due $0.00", ("25.00", "USD")),
+                ("Refund Total: $25.00 Amount paid: -$25.00", None), ("Refund Total $25.00", None),
+                ("Amount paid €1\u202f234,56", ("1234.56", "EUR")), ("Amount paid €1 234,56", None),
+                ("Amount paid $20.00 123 Main Street", ("20.00", "USD"))):
             self.assertEqual(sync.receipt_amount(text), expected, text)
         self.assertEqual(sync.exchange_of("Amount you should receive: 2,790.00 THB"), ("2790.00", "THB"))
 
@@ -401,12 +447,31 @@ class Documents(unittest.TestCase):
             item.add(ims.Event("upwork", "approved", dt.date(2030, number, 2), 100.0, "USD", mail_id=f"m{number}"))
             made.append(item)
         sync.distinct(made)
-        self.assertEqual([o.id for o in made], ["12345-abc-m2", "12345-abc"])  # the older one keeps its id
+        self.assertEqual([o.id for o in made], ["12345-abc-m2", "12345-abc-m1"])
+        ledger = {"id": 5, "amount": 100, "currency": "USD", "revenue_date": "2030-02-03", "idempotency_key":
+                  "upwork-mail-v1:12345-abc", "source_name": "Upwork", "description": ""}
+        matched = ims.match_ledger(made, [ledger])
+        self.assertEqual([k for k in matched], ["upwork:12345-abc-m2"])  # the closest date, not the oldest order
+
+    def test_only_open_orders_reach_back_further_than_the_context(self) -> None:
+        def mail(stage, day, mail_id, amount=None, **more):
+            return ims.Event("fastwork", stage, dt.date.fromisoformat(day), amount, "THB", mail_id=mail_id, **more)
+
+        events = [mail("paid", "2029-08-01", "paid-done", 500.0, buyer="Ann"),
+                  mail("approved", "2029-08-10", "ok-done", 400.0, ref="DONE01", buyer="Ann", net=True),
+                  mail("paid", "2029-10-10", "paid-open", 1000.0, buyer="Bee"),
+                  mail("approved", "2030-01-05", "ok-open", 900.0, ref="OPEN01", buyer="Bee", net=True)]
+        kept = sync.near(events, dt.date(2029, 11, 17), dt.date(2030, 2, 1))
+        self.assertEqual([e.mail_id for e in kept], ["paid-open", "ok-open"])
+        orders = ims.build_orders(kept, dt.date(2030, 2, 1))[0]
+        self.assertEqual([(o.gross, o.net) for o in orders], [(1000.0, 900.0)])
 
     def test_contested_mark_reaches_the_evidence(self) -> None:
         made = ims.Order(platform="fastwork", id="Z1", currency="THB")
         made.gross, made.stages = 100.0, {"paid": dt.date(2030, 1, 2)}
-        self.assertTrue(sync.order_rows([made], {made.uid: ({"id": 7}, "amount (contested)")})[0]["contested"])
+        made.plausible_rows = {9, 7}
+        self.assertEqual(sync.order_rows([made], {made.uid: ({"id": 7}, "amount (contested)")})[0]["rivals"], [7, 9])
+        self.assertEqual(sync.order_rows([made], {made.uid: ({"id": 7}, "key")})[0]["rivals"], [])
 
     def test_a_search_that_may_be_cut_stops_the_run(self) -> None:
         with self.assertRaises(SystemExit):
@@ -427,6 +492,30 @@ class Documents(unittest.TestCase):
             {"account": "5310", "debit": 77}, {"account": "1100", "credit": 77}]}
         books = fb.build(evidence(), {**CONFIG, "entries": [entry]})
         self.assertIn("| 2030-04 | 0 บาท | 77 บาท | 0 บาท |", report.render_summary(books, CONFIG))
+        entry["lines"][0]["account"] = "1000"  # into the cash box: the money did not leave
+        books = fb.build(evidence(), {**CONFIG, "entries": [entry]})
+        self.assertNotIn("2030-04", [m for m, v in fb.cash_flow(books, "THB").items() if any(v.values())])
+
+    def test_collect_reaches_back_for_a_payment_mail_and_survives_a_deleted_one(self) -> None:
+        asked = {}
+
+        def events(gmail, since, until, limit):
+            asked["since"] = since
+            return ([ims.Event("upwork", "payout", dt.date(2030, 1, 5), 90.0, "USD", net=True, mail_id="gone")],
+                    [{"platform": "fastwork", "date": "2029-12-01"}, {"platform": "fastwork", "date": "2030-01-02"}], {})
+
+        class Gmail:
+            def message(self, message_id):
+                raise urllib.error.HTTPError("x", 404, "gone", None, None)
+
+        class Ledger:
+            def revenue_all(self):
+                return [], None
+
+        with mock.patch.object(ims, "read_events", events):
+            data = sync.collect(Gmail(), Ledger(), {}, 2030, dt.date(2030, 2, 1))
+        self.assertLess(asked["since"], dt.date(2029, 7, 1))
+        self.assertEqual((data["payouts"], len(data["parser_gaps"])), ([], 1))
 
     def test_local_files_are_private(self) -> None:
         with tempfile.TemporaryDirectory() as folder:

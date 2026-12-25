@@ -31,7 +31,9 @@ KIND_TH = {
     "contested_match": "งานนี้ตรงกับบัญชีรายได้ได้มากกว่าหนึ่งแถว",
     "old_correction": "แก้ยอดของปีก่อน แต่ไม่พบงานที่อ้างถึง",
     "unread_mail": "มีอีเมลจากแพลตฟอร์มที่อ่านไม่ออก",
-    "wallet_short": "เงินออกจากกระเป๋ารับเงินมากกว่าที่เห็นเข้า",
+    "wallet_mail": "มีเงินเคลื่อนไหวใน Payoneer ยังไม่ลงบัญชี ต้องดูเอง",
+    "unknown_vendor": "มีใบเสร็จของผู้ขายที่ไม่อยู่ในการตั้งค่าแล้ว",
+    "no_platform_mail": "มีในบัญชีรายได้ แต่ไม่พบอีเมลจากแพลตฟอร์ม",
     "receipt_without_amount": "มีใบเสร็จ แต่อ่านยอดที่จ่ายจากอีเมลไม่ได้",
 }
 CHECK_TH = {
@@ -239,7 +241,8 @@ def render_tax_pack(books: fb.Books, config: Mapping[str, Any]) -> str:
             payout = next((p for p in books.payouts if p["mail_id"] == item["payout_id"]), None)
             rows.append([f"crm-ledger:{item['row']}", item["paid"], payout["date"] if payout else "ยังไม่โอน",
                          label.get(item["business"], item["business"]), money(item["gross"], currency),
-                         money(item["fee"], currency), money(item["net"], currency)])
+                         money(item["fee"], currency) + (f" (ราคายังไม่ตรงกัน {money(item['unexplained'], currency)})"
+                                                         if item["unexplained"] else ""), money(item["net"], currency)])
         # Every sale of the ledger is income, also one no platform mail settles (paid directly, or the mail is missing).
         known = {x["row"] for x in settled}
         direct = [x for x in books.sales if x["currency"] == currency and x["received"] and x["row"] not in known]
@@ -262,8 +265,10 @@ def render_tax_pack(books: fb.Books, config: Mapping[str, Any]) -> str:
                     + f" = {money(sum(income.values(), ZERO), currency)}", ""]
     crossing = [e for e in books.entries if e.id.startswith("opening:")]
     out += ["## 2. รายการคาบปี (เลือกปีภาษีต้องให้ผู้เชี่ยวชาญตัดสิน)", ""]
-    out += [f"- ลูกค้าจ่ายปีก่อน แต่เงินเข้าธนาคารปี {books.year}: {money(e.lines[0].debit, e.currency)} (`{e.id}`, {e.source})"
-            for e in crossing]
+    waiting = {x["uid"] for x in books.in_transit}
+    out += [f"- ลูกค้าจ่ายปีก่อน " + ("และแพลตฟอร์มยังไม่โอน" if e.id.split(":", 1)[1] in waiting else
+                                     f"แต่เงินเข้าธนาคารปี {books.year}")
+            + f": {money(e.lines[0].debit, e.currency)} (`{e.id}`, {e.source})" for e in crossing]
     out += [f"- ลูกค้าจ่ายปี {books.year} แต่แพลตฟอร์มยังไม่ปล่อยเงิน: {money(h['gross'], h['currency'])} (crm-ledger:{h['row']})"
             for h in books.held]
     unclear = [x for x in books.settled if not x["received"]]

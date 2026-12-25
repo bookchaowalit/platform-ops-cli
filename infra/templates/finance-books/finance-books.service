@@ -17,7 +17,7 @@ WorkingDirectory=%h/code/bookchaowalit-empire
 Environment=SECRETS_PROVIDER=infisical INFISICAL_CLI_ENABLED=1
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/bin/bash -c '[ -r "$HOME/.config/solo-empire/environment.sh" ] && . "$HOME/.config/solo-empire/environment.sh"; exec python3 "$HOME/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/scripts/sync/finance_books_sync.py" --publish'
-TimeoutStartSec=20min
+TimeoutStartSec=45min
 UMask=0077
 NoNewPrivileges=true
 StandardInput=null
