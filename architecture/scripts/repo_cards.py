@@ -925,6 +925,10 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                 for key in re.findall(r"^\s*#?\s*([A-Z][A-Z0-9_]{2,})=", (root / path).read_text(errors="replace"), re.M):
                     facts.env.setdefault(key, path)
                 continue
+            if path == "routes.json":  # the gateway's table: system id -> address
+                for host in URL.findall((root / path).read_text(errors="replace")):
+                    facts.hosts.setdefault(host.lower(), path)
+                continue
             if suffix not in CODE or (root / path).stat().st_size > MAX_FILE:
                 continue
             text = (root / path).read_text(errors="replace")
@@ -1201,7 +1205,7 @@ def render_data(facts: Facts) -> str:
     name = slug(facts.full_name)
     out = head(f"{name} data dictionary", f"Tables, columns, constraints and relationships of {facts.full_name}, read from its migrations.",
                ["kb", "data-dictionary", "erd", "generated"], [f"../repos/{name}.md"])
-    out += [f"# {name}: data dictionary", "", f"Read from the migrations of `{facts.full_name}` at `{facts.commit[:10]}`; the live database was not queried.", ""]
+    out += [f"# {name}: data dictionary", "", f"Read from the migrations and the table definitions in code of `{facts.full_name}` (the source file is named at each table) at `{facts.commit[:10]}`; the live database was not queried.", ""]
     required = {(t.name, c) for t in facts.tables.values() for c, _, r in t.columns if c in t.primary or re.search(r"NOT\s+NULL|nullable=False", r, re.I)}
     links = sorted({(t.name, target, "||" if all((t.name, c.strip()) in required for c in column.split(",")) else "|o",
                      "o|" if t.one_at_most(column) else "o{", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
@@ -1353,16 +1357,22 @@ def render_drift(drift: list[tuple[str, str, str]]) -> str:
 
 def render_repositories(hub: Hub, carded: set[str], missing: list[str]) -> str:
     out = head("Repositories", "Every registered repository in one line, grouped by owner.", ["kb", "repositories", "inventory", "generated"], ["README.md"])
-    out += ["# Repositories", "", f"{len(hub.roadmap)} repositories in the hub roadmaps, {len(carded)} with a card. Search this page; do not load it whole.", ""]
+    out += ["# Repositories", "", f"{len(hub.roadmap)} repositories in the hub roadmaps, {len(carded)} with a card. Search this page; do not load it whole.", "",
+            "**Lifecycle** is the repository's (is its code still worked on), **system** the status of what runs from it, as in [SYSTEMS.md](SYSTEMS.md): "
+            "an active repository can hold a stopped system.", ""]
+    runs: dict[str, set[str]] = defaultdict(set)
+    for system in hub.systems:
+        repo = system.get("repo")
+        runs[(repo.get("name") if isinstance(repo, dict) else None) or ""].add(str(system.get("status")))
     groups: dict[str, list[str]] = defaultdict(list)
     for name in set(hub.roadmap) | carded:
         groups[name.split("/")[0]].append(name)
     for owner in sorted(groups):
-        out += [f"## {owner}", "", "| repository | lifecycle | purpose |", "|---|---|---|"]
+        out += [f"## {owner}", "", "| repository | lifecycle | system | purpose |", "|---|---|---|---|"]
         for name in sorted(groups[owner]):
             row = hub.roadmap.get(name) or {}
             label = f"[{slug(name)}](repos/{slug(name)}.md)" if name in carded else slug(name)
-            out.append(f"| {label} | {cell(row.get('lifecycle'))} | {cell(row.get('purpose'), 130)} |")
+            out.append(f"| {label} | {cell(row.get('lifecycle'))} | {', '.join(sorted(runs.get(name, ()))) or '—'} | {cell(row.get('purpose'), 130)} |")
         out.append("")
     if missing:
         out += ["## No clone found", "", ", ".join(f"`{m}`" for m in missing), ""]

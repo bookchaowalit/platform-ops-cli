@@ -290,6 +290,11 @@ def upgrade():
         rc.read_sql("CREATE TABLE a (b int); CREATE UNIQUE INDEX one_b ON a (b); DROP INDEX IF EXISTS one_b;", "1.sql", tables)
         self.assertFalse(tables["a"].one_at_most("b"))
 
+    def test_repository_list_shows_a_stopped_system(self) -> None:
+        hub = rc.Hub(root=Path("."), systems=[{"id": "x", "status": "archived", "repo": {"name": "acme/x"}}],
+                     roadmap={"acme/x": {"purpose": "P", "lifecycle": "active"}}, shared={})
+        self.assertIn("| x | active | archived | P |", rc.render_repositories(hub, set(), []))
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
