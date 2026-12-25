@@ -346,7 +346,7 @@ def upgrade():
         rc.read_sql("CREATE TABLE projects (project_id int PRIMARY KEY, name text); CREATE TABLE files (p int REFERENCES projects(project_id));",
                     "services/hub/b.sql", tables)
         rc.read_sql("CREATE TABLE projects (id int PRIMARY KEY, name text, extra int);", "services/copy/c.sql", tables)
-        self.assertEqual(sorted(tables), ["files", "hub.projects", "projects"])
+        self.assertEqual(sorted(tables), ["copy.projects", "files", "hub.projects", "projects"])
         self.assertEqual(tables["files"].refs, [("p", "hub.projects")])
 
     def test_second_service_changes_its_own_table(self) -> None:
@@ -598,6 +598,44 @@ app.include_router(second, prefix="/v2")
         self.assertEqual([r[:2] for r in rc.script_routes("""if (path === '/healthz') {
             if (method !== 'GET' && method !== 'HEAD') return no();
         }\n""", "a.ts")], [("GET", "/healthz")])
+
+    def test_batches_and_public_after_another_schema(self) -> None:
+        tables: dict = {}
+        rc.alembic(rc.ast.parse("""def upgrade():
+    op.create_table("events", sa.Column("a", sa.Text()), schema="audit")
+    op.create_table("events", sa.Column("p", sa.Text()))
+    with op.batch_alter_table("events", schema="audit") as b:
+        b.add_column(sa.Column("batched", sa.Text()))
+"""), "v.py", tables)
+        self.assertEqual({n: [c[0] for c in t.columns] for n, t in tables.items()}, {"audit.events": ["a", "batched"], "events": ["p"]})
+
+    def test_the_same_table_in_two_services(self) -> None:
+        tables: dict = {}
+        for service in "ab":
+            rc.read_sql("CREATE TABLE jobs (id int PRIMARY KEY, n int);", f"services/{service}/1.sql", tables)
+        rc.read_sql("ALTER TABLE jobs ADD COLUMN extra int;", "services/b/2.sql", tables)
+        self.assertEqual({n: len(t.columns) for n, t in tables.items()}, {"jobs": 2, "b.jobs": 3})
+
+    def test_a_renamed_key_is_followed_by_its_references(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE parent (id int PRIMARY KEY); CREATE TABLE child (p int REFERENCES parent(id), id int);
+            ALTER TABLE parent RENAME COLUMN id TO pk;""", "1.sql", tables)
+        self.assertEqual(tables["child"].columns, [("p", "int", "REFERENCES parent(pk)"), ("id", "int", "")])
+
+    def test_a_router_under_another_name(self) -> None:
+        self.assertEqual(rc.mounts(rc.ast.parse("from routes.items import api as items_api\napp.include_router(items_api, prefix='/v1')")), {"routes.items": ["/v1"]})
+
+    def test_a_route_in_a_trailing_comment(self) -> None:
+        self.assertEqual([r[1] for r in rc.script_routes("app.get('/a//b', h); // app.get('/gone', h)\nx = 'http://y'; app.get('/c', h)", "a.ts")], ["/a//b", "/c"])
+
+    def test_a_link_inside_code_is_no_link(self) -> None:
+        spec = importlib.util.spec_from_file_location("link_check_guard", SCRIPT.with_name("link_check_guard.py"))
+        guard = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(guard)
+        with tempfile.TemporaryDirectory() as folder:
+            page = Path(folder) / "p.md"
+            page.write_text("- `word ~ '[A-Z]([a-z])+'` and [`x`](x.md), [y](y.md)\n")
+            self.assertEqual([link[2] for link in guard.extract_links(page)], ["x.md", "y.md"])
 
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")

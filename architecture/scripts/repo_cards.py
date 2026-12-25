@@ -307,11 +307,9 @@ def service_of(source: str) -> str:
 
 
 def other_table(one: Table, two: Table) -> bool:
-    """Two services may each have a "projects": another key, or mostly other columns."""
+    """Two services may each have a "projects", even one that starts out the same."""
     services = {service_of(one.source), service_of(two.source)}
-    names = [{c[0] for c in t.columns} for t in (one, two)]
-    return len(services) == 2 and "" not in services and (
-        set(one.primary) != set(two.primary) or len(names[0] & names[1]) * 2 < min(map(len, names)))
+    return len(services) == 2 and "" not in services
 
 
 def drop_unique(table: Table, columns: str) -> None:
@@ -326,6 +324,15 @@ def other_schema(known: Table, table: Table) -> bool:
     return (known.schema or "public") != (table.schema or "public")
 
 
+def make_room(tables: dict[str, Table], name: str) -> None:
+    """audit.events came first: it keeps its schema in the name, the public one gets the plain name."""
+    known = tables.pop(name)
+    known.name = f"{known.schema}.{name}"
+    tables[known.name] = known
+    for other in tables.values():
+        other.refs = [(c, known.name if target == name else target) for c, target in other.refs]
+
+
 def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
     """Apply CREATE, ALTER and DROP TABLE in the order they appear."""
     text = re.sub(r"'(?:[^']|'')*'|/\*.*?\*/|--[^\n]*", lambda m: m.group(0) if m.group(0)[0] == "'" else " ", text, flags=re.S)
@@ -338,11 +345,7 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
         if not name or "{" in name:
             continue
         if kind == "create" and schema in {"", "public"} and name in tables and tables[name].schema not in {"", "public"}:
-            known = tables.pop(name)  # audit.events came first: it keeps its schema in the name, the public one gets the plain name
-            known.name = f"{known.schema}.{name}"
-            tables[known.name] = known
-            for other in tables.values():
-                other.refs = [(c, known.name if target == name else target) for c, target in other.refs]
+            make_room(tables, name)
         if schema and (f"{schema}.{name}" in tables or name in tables and tables[name].schema not in {"", schema}):
             name = f"{schema}.{name}"  # the same table name in a second schema
         if f"{service_of(source)}.{name}" in tables:
@@ -515,6 +518,12 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
             table.constraints = [renamed(c) for c in table.constraints]
             table.primary = [new if c == old else c for c in table.primary]
             table.refs = [(re.sub(rf"\b{old}\b", new, columns), target) for columns, target in table.refs]
+            pointing = re.compile(rf"(\bREFERENCES\s+(?:[\w\"`]+\.)?[\"`]?{re.escape(table.name.split('.')[-1])}[\"`]?\s*\(\s*[\"`]?){re.escape(old)}\b", re.I)
+            here = next((key for key, known in tables.items() if known is table), table.name)
+            for other in tables.values():  # their foreign keys follow the new name
+                if any(target == here for _, target in other.refs):
+                    other.columns = [(c, k, pointing.sub(lambda m: m.group(1) + new, r)) for c, k, r in other.columns]
+                    other.constraints = [pointing.sub(lambda m: m.group(1) + new, c) for c in other.constraints]
             table.unique = [frozenset(new if c == old else c for c in key) for key in table.unique]
             table.named = {title: re.sub(rf"\b{old}\b", new, columns) for title, columns in table.named.items()}
         elif m := re.match(r'RENAME\s+TO\s+("?\w+"?)', action, re.I):
@@ -669,7 +678,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
 
     upgrades = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "upgrade"]
     calls: dict[int, tuple[ast.Call, str, list[ast.expr]]] = {}
-    batched: set[int] = set()
+    batched: dict[int, ast.Call] = {}
     for scope in upgrades or [tree]:
         batches = {id(n): (item.optional_vars.id, item.context_expr) for w in ast.walk(scope) if isinstance(w, ast.With) for item in w.items
                    if isinstance(item.optional_vars, ast.Name) and isinstance(item.context_expr, ast.Call) and item.context_expr.args
@@ -685,7 +694,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                     calls[id(n)] = (n, verb, [owned, n.args[0]])
             elif id(n) in batches and batches[id(n)][0] == owner:  # with op.batch_alter_table("t") as owner: the table is implied
                 batch = batches[id(n)][1].args[0]
-                batched.add(id(n))
+                batched[id(n)] = batches[id(n)][1]
                 named = verb.startswith("create_")
                 calls[id(n)] = (n, verb, [n.args[0], batch, *n.args[1:]] if named else [batch, *n.args])
     for node, verb, args in sorted(calls.values(), key=lambda c: (c[0].lineno, c[0].col_offset)):
@@ -693,7 +702,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
             if sql := next((v for n in ast.walk(args[0]) if (v := constants.get(n.id) if isinstance(n, ast.Name) else literal(n))), None):
                 read_sql(sql, source, tables)
             continue
-        options = {k.arg: k.value for k in node.keywords if k.arg}
+        options = {k.arg: k.value for call in (batched.get(id(node)), node) if call for k in call.keywords if k.arg}  # a batch names the schema once
         schema = (words(options.get("schema") or options.get("source_schema")) or [""])[0]
         name = (words(args[0]) or [""])[0]
         if verb not in {"create_table", "create_foreign_key", "create_index", "create_unique_constraint"}:
@@ -716,7 +725,9 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                         table.primary = [w for a in arg.args for w in words(a)]
                     elif arg.func.attr == "UniqueConstraint":
                         table.unique.append(frozenset(w for a in arg.args for w in words(a)))
-            if table.columns and schema and name in tables and other_schema(tables[name], table):
+            if table.columns and schema in {"", "public"} and name in tables and tables[name].schema not in {"", "public"}:
+                make_room(tables, name)
+            elif table.columns and schema and name in tables and other_schema(tables[name], table):
                 table.name = name = f"{schema}.{name}"
             elif table.columns and name in tables and other_table(tables[name], table):
                 table.name = name = f"{service_of(source)}.{name}"
@@ -888,14 +899,13 @@ def python_routes(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
 
 def mounts(tree: ast.AST) -> dict[str, list[str]]:
     """Module name -> prefixes, from ``app.include_router(orders.router, prefix="/v1")``."""
-    origin = {}
     whole = {}  # router.router: the imported name is itself a module
+    holder = {}  # items_api: the imported name is a router, so its module is the one it comes from
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 whole[alias.asname or alias.name] = ".".join([*(node.module or "").split("."), alias.name]).strip(".")
-                own = ".".join([*(node.module or "").split("."), *([] if "router" in alias.name.lower() and node.module else [alias.name])]).strip(".")
-                origin[alias.asname or alias.name] = own
+                holder[alias.asname or alias.name] = node.module or alias.name
     def prefix_of(call: ast.Call) -> str:
         prefix = next((k.value for k in call.keywords if k.arg == "prefix"), None)
         return "" if prefix is None else str(literal(prefix)) if literal(prefix) is not None else "/{…}"
@@ -913,7 +923,7 @@ def mounts(tree: ast.AST) -> dict[str, list[str]]:
     for node in calls:
         if ast.unparse(node.args[0]) not in routers:
             first = ast.unparse(node.args[0]).split(".")
-            module = (whole if len(first) == 2 else origin).get(first[0], first[0]) if len(first) <= 2 else first[-2]
+            module = (whole if len(first) == 2 else holder).get(first[0], first[0]) if len(first) <= 2 else first[-2]
             out.setdefault(module, []).extend(up + prefix_of(node) for up in above(ast.unparse(node.func.value)))
     return out
 
@@ -995,6 +1005,7 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
     # Whole comment lines only: "/*" also occurs inside route strings.
     text = re.sub(r"^[ \t]*/\*.*?\*/", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S | re.M)
     text = re.sub(r"^[ \t]*//.*$", "", text, flags=re.M)
+    text = re.sub(r"""^((?:[^'"`\n]|'[^'\n]*'|"[^"\n]*"|`[^`\n]*`)*?[;{}),]\s*)//.*$""", r"\1", text, flags=re.M)  # and one after a statement, outside a string
     if match := NEXT_ROUTE.search(source):
         path = "/" + "/".join(p for p in match.group(1).split("/") if p and not re.match(r"^\(.*\)$", p))
         found = [(m.group(1), m.start()) for m in NEXT_METHOD.finditer(text)]
@@ -1500,7 +1511,7 @@ def render_data(facts: Facts) -> str:
     required = {(t.name, c) for t in facts.tables.values() for c, _, r in t.columns if c in t.primary or re.search(r"NOT\s+NULL|nullable=False", r, re.I)}
     links = sorted({(t.name, target, "||" if all((t.name, c.strip()) in required for c in column.split(",")) else "|o",
                      "o|" if t.one_at_most(column) else "o{",
-                     "--" if t.primary and {c.strip() for c in column.split(",")} <= set(t.primary) else "..", re.sub(r"\bworkspace_id\s*,\s*|\s*,\s*workspace_id\b", "", column)) for t in facts.tables.values() for column, target in t.refs})
+                     "--" if t.primary and {c.strip() for c in column.split(",")} <= set(t.primary) else "..", column) for t in facts.tables.values() for column, target in t.refs})
     if links:
         out += ["## Entity relationships", "", "```mermaid", "erDiagram"]
         label = re.compile(r"[^\w ,]")  # outside the f-string: Python 3.11 takes no backslash in one
