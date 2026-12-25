@@ -204,6 +204,20 @@ def upgrade():
             dump.write_text("-- mine\n")
             self.assertEqual(rc.retired_schema(Path(tmp)), "")
 
+    def test_routes_registered_per_kind_are_written_out(self) -> None:
+        source = """HABIT = Kind(name="habit")
+def create_app():
+    def register(kind, plural):
+        @app.get(f"/v1/{plural}/{{record_id}}")
+        def one(): ...
+        @app.get(f"/v1/{kind.name}-logs")
+        def logs(): ...
+    register(HABIT, "habits")
+    register(OTHER, plural="routines")
+"""
+        self.assertEqual([p for _, p, _ in rc.python_routes(rc.ast.parse(source), "a.py")],
+                         ["/v1/habits/{record_id}", "/v1/habit-logs", "/v1/routines/{record_id}", "/v1/{…}-logs"])
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 

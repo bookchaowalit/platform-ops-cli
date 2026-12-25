@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import copy
 import json
 import os
 import re
@@ -552,7 +553,46 @@ def literal(node: ast.AST | None) -> str | None:
     return None
 
 
+class Filled(ast.NodeTransformer):
+    """A registering function's body with the arguments of one call put in."""
+
+    def __init__(self, given: dict[str, ast.AST], known: dict[str, ast.Call]) -> None:
+        self.given, self.known = given, known
+
+    def visit_Name(self, node: ast.Name) -> ast.AST:
+        value = self.given.get(node.id)
+        return value if isinstance(value, ast.Constant) else node
+
+    def visit_Attribute(self, node: ast.Attribute) -> ast.AST:
+        value = self.given.get(node.value.id) if isinstance(node.value, ast.Name) else None
+        made = self.known.get(value.id) if isinstance(value, ast.Name) else None
+        found = next((k.value for k in made.keywords if k.arg == node.attr), None) if made else None
+        return found if isinstance(found, ast.Constant) else node
+
+    def visit_FormattedValue(self, node: ast.FormattedValue) -> ast.AST:
+        value = self.visit(node.value)
+        return value if isinstance(value, ast.Constant) else node
+
+
+def registered(tree: ast.AST) -> ast.AST:
+    """``def register(kind, plural): @app.get(f"/v1/{plural}")`` written out once per ``register(HABIT, "habits")``."""
+    known = {n.targets[0].id: n.value for n in ast.walk(tree)
+             if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Call)}
+    calls: dict[str, list[ast.Call]] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
+            calls.setdefault(node.value.func.id, []).append(node.value)
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.FunctionDef) and node.name in calls and any(getattr(s, "decorator_list", None) for s in node.body)):
+            continue
+        names, body = [a.arg for a in node.args.args], node.body
+        node.body = [Filled(dict(zip(names, call.args)) | {k.arg: k.value for k in call.keywords if k.arg}, known).visit(copy.deepcopy(part))
+                     for call in calls[node.name] for part in body]
+    return tree
+
+
 def python_routes(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
+    tree = registered(copy.deepcopy(tree))
     prefixes: dict[str, str] = {}
     constants: dict[str, str] = {}
     out = []
@@ -1054,6 +1094,8 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
     if facts.routes:
         out += ["Routes declared in code:" if not resources else "Extra routes declared in code:", "", "| method | path | declared in |", "|---|---|---|"]
         out += [f"| {m} | `{code(p, 120)}` | `{s}` |" for m, p, s in facts.routes[:MAX_ROUTES]]
+        if any("{…}" in p for _, p, _ in facts.routes[:MAX_ROUTES]):
+            out.append("\n`{…}` is a name the code fills in when it runs; the line named beside it shows where the names come from.")
         if len(facts.routes) > MAX_ROUTES:
             out.append(f"\n{len(facts.routes) - MAX_ROUTES} more routes are in the code.")
     elif not resources:
@@ -1157,6 +1199,11 @@ def find_edges(all_facts: dict[str, Facts], hub: Hub) -> list[tuple[str, str, st
             target = settings.get(key) or named_system(key, systems)
             if target and target != full_name:
                 edges.setdefault((full_name, target), f"setting `{key}` in `{source}`")
+        for name, _, _, raw in cell_resources(facts.cell_spec):
+            for key, info in (raw.get("fields") or {}).items():
+                target = systems.get(str(info.get("references") or "").split(".")[0])
+                if target and target != full_name:
+                    edges.setdefault((full_name, target), f"`{name}.{key}` is checked against it on write")
         if facts.cell_spec and platform in all_facts:
             edges.setdefault((full_name, platform), "a cell: authorization, execution records and the graph")
         for package in sorted(facts.packages):
