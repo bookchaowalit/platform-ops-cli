@@ -218,6 +218,36 @@ def create_app():
         self.assertEqual([p for _, p, _ in rc.python_routes(rc.ast.parse(source), "a.py")],
                          ["/v1/habits/{record_id}", "/v1/habit-logs", "/v1/routines/{record_id}", "/v1/{…}-logs"])
 
+    def test_long_text_is_cut_between_words_and_sentences(self) -> None:
+        self.assertEqual(rc.cell("Deploys are railway up", 16), "Deploys are…")
+        cut = rc.note("Runs on Railway. " * 100)
+        self.assertIn("Runs on Railway. (Longer:", cut)
+        self.assertEqual(rc.note("Short. Whole."), "Short. Whole.")
+
+    def test_two_factories_keep_their_own_arguments(self) -> None:
+        source = """def public():
+    def register(plural):
+        @app.get(f"/v1/{plural}")
+        def one(): ...
+    register("a")
+def admin():
+    def register(plural):
+        @app.get(f"/admin/{plural}")
+        def one(): ...
+    register("b")
+"""
+        self.assertEqual([p for _, p, _ in rc.python_routes(rc.ast.parse(source), "a.py")], ["/v1/a", "/admin/b"])
+        self.assertEqual(rc.mounts(rc.ast.parse('app.include_router(orders.router, prefix="/v1")\napp.include_router(orders.router, prefix="/v2")')),
+                         {"orders": ["/v1", "/v2"]})
+
+    def test_schema_twin_after_rename_and_dropped_primary_key(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE sales.events (id int PRIMARY KEY); CREATE TABLE audit.events (id int);
+            ALTER TABLE sales.events RENAME TO orders; ALTER TABLE audit.events ADD COLUMN seen date;
+            ALTER TABLE orders DROP CONSTRAINT orders_pkey;""", "1.sql", tables)
+        self.assertEqual([c[0] for c in tables["audit.events"].columns], ["id", "seen"])
+        self.assertEqual((tables["orders"].primary, tables["orders"].columns[0][2]), ([], ""))
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 

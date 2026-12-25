@@ -88,10 +88,19 @@ def cell(text: Any, limit: int = 160) -> str:
     if SECRETISH.search(out):
         return "(withheld: looks like a credential)"
     if len(out) > limit:
-        out = out[: limit - 1].rstrip() + "…"
+        out = (out[: limit - 1].rpartition(" ")[0] or out[: limit - 1]).rstrip() + "…"
     # "<" would open an HTML tag in running text, but shows literally inside a code span
     spans = re.split(r"(`[^`]*`)", out.replace("|", "\\|"))
     return "".join(p if p.startswith("`") else p.replace("<", "&lt;") for p in spans) or "—"
+
+
+def note(text: str, limit: int = 1200) -> str:
+    """A registry note, cut only after a whole sentence, and saying so."""
+    text = re.sub(r"\s+", " ", str(text)).strip()
+    if len(text) <= limit:
+        return cell(text, limit)
+    ends = [m.end() for m in re.finditer(r"[.;)](?= )", text[:limit])]
+    return cell(text[: ends[-1] if ends else limit], limit) + " (Longer: the rest is in the hub's `registries/online-systems.yaml`.)"
 
 
 def code(text: Any, limit: int = 160) -> str:
@@ -288,7 +297,7 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
         name, schema = clean(match.group(1)), schema_of(match.group(1))
         if not name or "{" in name:
             continue
-        if schema and name in tables and tables[name].schema not in {"", schema}:
+        if schema and (f"{schema}.{name}" in tables or name in tables and tables[name].schema not in {"", schema}):
             name = f"{schema}.{name}"  # the same table name in a second schema
         if kind == "drop":
             tables.pop(name, None)
@@ -410,6 +419,9 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
             for rule in table.constraints:
                 if re.match(rf'CONSTRAINT\s+"?{named}\b', rule, re.I) and (key := re.search(r"FOREIGN\s+KEY\s*\(([^)]*)\)", rule, re.I)):
                     table.refs = [r for r in table.refs if r[0] != names_in(key.group(1))]
+            if named == f"{table.name}_pkey" or any(re.match(rf'CONSTRAINT\s+"?{named}"?\s+PRIMARY', c, re.I) for c in table.constraints):
+                table.primary = []
+                table.columns = [(c, k, re.sub(r"\bPRIMARY\s+KEY\b\s*", "", r, flags=re.I).strip()) for c, k, r in table.columns]
             table.constraints = [c for c in table.constraints if not re.match(rf'CONSTRAINT\s+"?{named}\b', c, re.I)]
             for i, (column, kind, rules) in enumerate(table.columns):  # PostgreSQL's own names for inline rules
                 if named == f"{table.name}_{column}_check":
@@ -578,16 +590,16 @@ def registered(tree: ast.AST) -> ast.AST:
     """``def register(kind, plural): @app.get(f"/v1/{plural}")`` written out once per ``register(HABIT, "habits")``."""
     known = {n.targets[0].id: n.value for n in ast.walk(tree)
              if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name) and isinstance(n.value, ast.Call)}
-    calls: dict[str, list[ast.Call]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call) and isinstance(node.value.func, ast.Name):
-            calls.setdefault(node.value.func.id, []).append(node.value)
-    for node in ast.walk(tree):
-        if not (isinstance(node, ast.FunctionDef) and node.name in calls and any(getattr(s, "decorator_list", None) for s in node.body)):
-            continue
-        names, body = [a.arg for a in node.args.args], node.body
-        node.body = [Filled(dict(zip(names, call.args)) | {k.arg: k.value for k in call.keywords if k.arg}, known).visit(copy.deepcopy(part))
-                     for call in calls[node.name] for part in body]
+    for scope in ast.walk(tree):  # two factories may each have their own register()
+        for node in getattr(scope, "body", None) or [] if isinstance(scope, (ast.Module, ast.FunctionDef)) else []:
+            if not (isinstance(node, ast.FunctionDef) and any(getattr(s, "decorator_list", None) for s in node.body)):
+                continue
+            calls = [c.value for c in ast.walk(scope) if isinstance(c, ast.Expr) and isinstance(c.value, ast.Call)
+                     and isinstance(c.value.func, ast.Name) and c.value.func.id == node.name]
+            names, body = [a.arg for a in node.args.args], node.body
+            if calls:
+                node.body = [Filled(dict(zip(names, call.args)) | {k.arg: k.value for k in call.keywords if k.arg}, known).visit(copy.deepcopy(part))
+                             for call in calls for part in body]
     return tree
 
 
@@ -627,22 +639,22 @@ def python_routes(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
     return out
 
 
-def mounts(tree: ast.AST) -> dict[str, str]:
-    """Module name -> prefix, from ``app.include_router(orders.router, prefix="/v1")``."""
+def mounts(tree: ast.AST) -> dict[str, list[str]]:
+    """Module name -> prefixes, from ``app.include_router(orders.router, prefix="/v1")``."""
     origin = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             for alias in node.names:
                 own = alias.name if "router" not in alias.name.lower() else (node.module or "").split(".")[-1]
                 origin[alias.asname or alias.name] = own
-    out = {}
+    out: dict[str, list[str]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "include_router" and node.args:
             prefix = next((k.value for k in node.keywords if k.arg == "prefix"), None)
             if prefix is not None:
                 first = ast.unparse(node.args[0]).split(".")
                 module = origin.get(first[0], first[0]) if len(first) <= 2 else first[-2]
-                out[module] = literal(prefix) if literal(prefix) is not None else "/{…}"
+                out.setdefault(module, []).append(literal(prefix) if literal(prefix) is not None else "/{…}")
     return out
 
 
@@ -683,7 +695,7 @@ def compared_paths(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
 # Build scripts, browser fixtures and service workers handle paths, but not as this repository's server.
 NOT_SERVED = re.compile(r"(^|/)(scripts|public|static|fixtures|mocks|e2e|\.storybook)/|(^|/)(sw|service-worker|sitemap)\.[cm]?[jt]s$")
 JS_ROUTE = re.compile(r"\b(\w*(?:app|router|api|server|routes?))\.(get|post|put|patch|delete)\(\s*[`'\"](/[^`'\"\s]*)[`'\"]", re.I)
-JS_PATH = re.compile(r"(?:pathname|path|url\.pathname)\s*===?\s*[`'\"](/[^`'\"\s]*)[`'\"]")
+JS_PATH = re.compile(r"(?:pathname|path|url\.pathname)\s*===?\s*[`'\"](/[^`'\"\s]*)(?<!\.php)[`'\"]")  # .php: a link of another site
 GO_GROUP = re.compile(r"\b(\w+)\s*:?=\s*(\w+)\.Group\(\s*\"([^\"]*)\"")
 GO_ROUTE = re.compile(r"(?:\b(\w+))?\.(?:HandleFunc|Handle|Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE)\(\s*\"(?:(GET|POST|PUT|PATCH|DELETE)\s+)?(/[^\"]*|)\"\s*,")
 NEXT_ROUTE = re.compile(r"(?:^|/)app/(.*?)/?route\.(?:ts|js)$")
@@ -845,7 +857,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
         read_deploy(root, facts)
         if (root / "cell.yaml").is_file():
             facts.cell_spec = yaml.safe_load((root / "cell.yaml").read_text()) or {}
-        mounted: dict[str, str] = {}
+        mounted: dict[str, list[str]] = {}
         embedded: list[tuple[str, str]] = []
         revisions: list[tuple[ast.Module, str]] = []
         postgres = any(f.endswith(".sql") and "postgres" in f and usable(f) for f in facts.files)
@@ -898,10 +910,14 @@ def read_repo(full_name: str, repo: Path) -> Facts:
         read_embedded(embedded, facts.tables)
     seen: set[tuple[str, str]] = set()
     unique = []
-    for method, path, source in facts.routes:
+    routes, placed = list(facts.routes), set()
+    for method, path, source in routes:  # grows while it is read: a router mounted twice serves each route twice
         file = Path(source.rsplit(":", 1)[0])
-        if file.suffix == ".py":
-            path = mounted.get(file.parent.name if file.stem == "__init__" else file.stem, "") + path
+        if file.suffix == ".py" and not (method, path, source) in placed:
+            where = mounted.get(file.parent.name if file.stem == "__init__" else file.stem) or [""]
+            routes += [(method, prefix + path, source) for prefix in where[1:]]
+            placed.update((method, prefix + path, source) for prefix in where[1:])
+            path = where[0] + path
         if (method, path) not in seen and not (method == "ANY" and any(p == path for _, p in seen)):
             seen.add((method, path))
             unique.append((method, path, source))
@@ -1002,7 +1018,7 @@ def table_rules(tables: dict[str, Table]) -> list[str]:
                 rules.append(f"- `{table.name}.{name}`: `{code(m.group(1)[1: end - 1] if end > 0 else m.group(1), 220)}`")
         for text in table.constraints:
             if re.search(r"\b(CHECK|UNIQUE|EXCLUDE)\b", text, re.I):
-                rules.append(f"- `{table.name}`: `{code(text, 260)}`")
+                rules.append(f"- `{table.name}`: `{code(text, 2000)}`")
     return rules
 
 
@@ -1064,7 +1080,7 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
                 (extra.get("security") or {}).get("auth"), (extra.get("backup") or {}).get("status"))) + " |")
         for row in rows:
             if row.get("notes"):
-                out.append(f"\nRegistry note on `{row['id']}`: {cell(row['notes'], 500)}")
+                out.append(f"\nRegistry note on `{row['id']}`: {note(row['notes'])}")
             if row.get("runbook"):
                 out.append(f"\nRunbook of `{row['id']}`: `{row['runbook']}`")
     if f"`{name}`" in findings:
@@ -1150,12 +1166,12 @@ def render_data(facts: Facts) -> str:
     for table in sorted(facts.tables.values(), key=lambda t: t.name):
         out += [f"## {table.name}", "", f"Source `{table.source}`" + (f"; key ({', '.join(dict.fromkeys(table.primary))})" if table.primary else "") + ".", "",
                 "| column | type | rules |", "|---|---|---|"]
-        out += [f"| `{c}` | {cell(k, 80)} | {cell(defaults(r), 260)} |" for c, k, r in table.columns]
+        out += [f"| `{c}` | {cell(k, 80)} | {cell(defaults(r), 2000)} |" for c, k, r in table.columns]
         extra = [c for c in table.constraints if not re.match(r"PRIMARY\s+KEY", c, re.I)]
         if table.partial:
             out += ["", "**Incomplete:** the code computes some of these columns (key columns included); read the source."]
         if extra:
-            out += [""] + [f"- `{code(c, 320)}`" for c in extra]
+            out += [""] + [f"- `{code(c, 2000)}`" for c in extra]
         out.append("")
     return "\n".join(out).rstrip() + "\n"
 
@@ -1309,6 +1325,8 @@ def fetch(clones: list[Path]) -> list[str]:
         try:
             done = subprocess.run(["git", "-C", str(path), "fetch", "--quiet", "--no-write-fetch-head", "origin"], capture_output=True, check=False,
                                   timeout=180, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+            subprocess.run(["git", "-C", str(path), "remote", "set-head", "origin", "--auto"], capture_output=True, check=False,
+                           timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})  # the default branch may have moved
         except subprocess.TimeoutExpired:
             return path.name
         return "" if done.returncode == 0 else path.name
@@ -1387,6 +1405,11 @@ def apply(pages: dict[str, str], out: Path, check: bool, keep: frozenset[str] = 
     if not check:
         for rel in gone:
             (out / rel).unlink()
+        for page in sorted((out / "repos").glob("*.md")) if gone else []:  # a card kept for a missing clone may still link to one
+            if str(page.relative_to(out)) not in pages and MARKER in (text := page.read_text()):
+                for rel in gone:
+                    text = re.sub(rf"\[([^\]]*)\]\((?:\.\./)?(?:repos/|data/)?{re.escape(Path(rel).name)}\)", r"\1", text)
+                page.write_text(text)
     return changed, gone
 
 
