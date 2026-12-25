@@ -206,9 +206,9 @@ def split_top(body: str) -> list[str]:
                 quote = ""
         elif ch in "'\"":
             quote = ch
-        elif ch == "(":
+        elif ch in "([":
             depth += 1
-        elif ch == ")":
+        elif ch in ")]":
             depth -= 1
         elif ch == "," and depth == 0:
             out.append(body[start:i])
@@ -647,7 +647,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
             table.unique.append(frozenset([column]))
         table.constraints += [re.sub(r"\bsa\.", "", ast.unparse(a)) for a in arg.args[1:] if isinstance(a, ast.Call) and ast.unparse(a.func).endswith("CheckConstraint")]
         for target in re.findall(r"ForeignKey\('([\w.]+)\.\w+'", ast.unparse(arg)):
-            table.refs.append((column, target.split(".")[-1]))
+            table.refs.append((column, own(target.split(".")[-1], target.rpartition(".")[0])))
 
     upgrades = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "upgrade"]
     calls: dict[int, tuple[ast.Call, str, list[ast.expr]]] = {}
@@ -738,6 +738,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                 table.refs = [r for r in table.refs if r[0] != columns]
             if columns and kind != "foreignkey" and not title.endswith("_fkey"):
                 table.unique = [key for key in table.unique if key != frozenset(columns.split(", "))]
+                table.columns = [(c, k, ", ".join(r for r in rules.split(", ") if r != "unique=True") if c == columns else rules) for c, k, rules in table.columns]
         elif verb == "rename_table" and len(args) > 1:
             if new_name := words(args[1]):
                 rename(tables, tables[name], new_name[0])
@@ -879,12 +880,19 @@ def mounts(tree: ast.AST) -> dict[str, list[str]]:
 
     routers = {n.targets[0].id: prefix_of(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
                and isinstance(n.value, ast.Call) and ast.unparse(n.value.func).endswith("APIRouter")}
+    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "include_router" and n.args]
+
+    def above(router: str, seen: tuple[str, ...] = ()) -> list[str]:
+        """What a router of this file is served under, with its own prefix."""
+        inside = [c for c in calls if ast.unparse(c.args[0]) == router and router in routers and router not in seen]
+        return [up + prefix_of(c) + routers.get(router, "") for c in inside for up in above(ast.unparse(c.func.value), (*seen, router))] or [routers.get(router, "")]
+
     out: dict[str, list[str]] = {}
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "include_router" and node.args:
+    for node in calls:
+        if ast.unparse(node.args[0]) not in routers:
             first = ast.unparse(node.args[0]).split(".")
             module = origin.get(first[0], first[0]) if len(first) <= 2 else first[-2]
-            out.setdefault(module, []).append(routers.get(ast.unparse(node.func.value), "") + prefix_of(node))
+            out.setdefault(module, []).extend(up + prefix_of(node) for up in above(ast.unparse(node.func.value)))
     return out
 
 
@@ -963,7 +971,8 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
             found += [(name, block.start()) for part in block.group(1).split(",")
                       if (name := part.split(" as ")[-1].strip()) in {"HEAD", "OPTIONS"} or name.lower() in HTTP and name.isupper()]
         return [(verb, path, f"{source}:{line(at)}") for verb, at in found]
-    out = [(m.group(2).upper(), m.group(3), f"{source}:{line(m.start())}") for m in JS_ROUTE.finditer(text)]
+    out = [(m.group(2).upper(), m.group(3), f"{source}:{line(m.start())}") for m in JS_ROUTE.finditer(text)
+           if not re.search(r"\b(?:await|return)\s*\Z", text[max(0, m.start() - 20): m.start()])]  # a request going out
     if source.endswith(".go"):
         out, groups = [], {}
         for m in sorted([*GO_GROUP.finditer(text), *GO_ROUTE.finditer(text)], key=lambda m: m.start()):
@@ -1163,7 +1172,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                 for module, prefixes in mounts(tree).items():
                     if module != module_of(path):  # python_routes reads a mount in the router's own file
                         included.setdefault(service_of(path), {}).setdefault(module, []).extend((module_of(path), prefix) for prefix in prefixes)
-                if "op." in text:
+                if "op." in text or re.search(r"^down_revision\b", text, re.M):  # a merge revision has no op. but keeps the order
                     revisions.append((tree, path))
                 undo = {id(n) for d in ast.walk(tree) if isinstance(d, ast.FunctionDef) and d.name == "downgrade" for n in ast.walk(d)}
                 if "op." in text:  # read with the revision, in its order

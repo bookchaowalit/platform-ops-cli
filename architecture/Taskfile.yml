@@ -123,7 +123,8 @@ tasks:
         trap 'if [ $? -eq 0 ]; then rm -rf "$work"; else echo "kb: stopped; copy and review kept in $work/docs" >&2; fi' EXIT
         {{.PY}} "{{.TASKFILE_DIR}}/scripts/arch_store.py" pull --dir "$work/docs"
         {{.PY}} "{{.TASKFILE_DIR}}/scripts/repo_cards.py" --out "$work/docs" --fetch {{.CLI_ARGS}}
-        if [ -z "$(git -C "$work/docs" status --porcelain --untracked-files=all -- docs/kb)" ]; then echo "kb: up to date"; exit 0; fi
+        changed=$(git -C "$work/docs" status --porcelain --untracked-files=all -- docs/kb)
+        if [ -z "$changed" ]; then echo "kb: up to date"; exit 0; fi
         SOLO_ARCHITECTURE_ROOT="$work/docs" {{.PY}} "{{.TASKFILE_DIR}}/scripts/document_catalog.py" --write
         SOLO_ARCHITECTURE_ROOT="$work/docs" {{.PY}} "{{.TASKFILE_DIR}}/scripts/arch_store.py" push "$work/docs"
 

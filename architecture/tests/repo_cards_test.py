@@ -494,6 +494,25 @@ def upgrade():
         self.assertEqual(rc.first_paragraph("# X\n\nIt sends a message for\n\n- a payment, and\n- a failed\n  intake.\n\nMore."),
                          "It sends a message for a payment, and a failed intake.")
 
+    def test_a_router_mounted_two_levels_up_and_a_request_going_out(self) -> None:
+        source = """from .items import router as items_router
+outer = APIRouter(prefix="/outer")
+outer.include_router(items_router, prefix="/child")
+app.include_router(outer, prefix="/api")
+"""
+        self.assertEqual(rc.mounts(rc.ast.parse(source)), {"items": ["/api/outer/child"]})
+        self.assertEqual([r[:2] for r in rc.script_routes("const p = await backendApi.get('/v1/people', o)\nrouter.get('/v1/x', h)", "a.ts")], [("GET", "/v1/x")])
+
+    def test_array_default_and_dropped_inline_unique(self) -> None:
+        self.assertEqual(rc.split_top("a text[] DEFAULT ARRAY['r', 'e'], b int"), ["a text[] DEFAULT ARRAY['r', 'e']", "b int"])
+        tables: dict = {}
+        rc.alembic(rc.ast.parse("""
+def upgrade():
+    op.create_table("a", sa.Column("x", sa.Integer(), unique=True))
+    op.drop_constraint("a_x_key", "a", type_="unique")
+"""), "1.py", tables)
+        self.assertEqual((tables["a"].columns[0][2], tables["a"].unique), ("", []))
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
