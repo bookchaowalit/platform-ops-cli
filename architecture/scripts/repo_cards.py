@@ -313,9 +313,18 @@ def other_table(one: Table, two: Table) -> bool:
         set(one.primary) != set(two.primary) or len(names[0] & names[1]) * 2 < min(map(len, names)))
 
 
+def drop_unique(table: Table, columns: str) -> None:
+    """One unique index less; a second one on the same columns stays."""
+    key = frozenset(c.strip() for c in columns.split(","))
+    if key in table.unique:
+        table.unique.remove(key)
+
+
 def other_schema(known: Table, table: Table) -> bool:
-    """``audit.a`` after a plain ``a`` with other columns; ``public`` is where a plain name usually goes."""
-    return table.schema not in {"", "public", known.schema} and {c[0] for c in known.columns} != {c[0] for c in table.columns}
+    """``audit.a`` beside ``public.a``, or after a plain ``a`` with other columns; ``public`` is where a plain name usually goes."""
+    if known.schema and table.schema:
+        return known.schema != table.schema
+    return table.schema not in {"", "public"} and {c[0] for c in known.columns} != {c[0] for c in table.columns}
 
 
 def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
@@ -346,7 +355,7 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
         elif kind == "unindex":
             for table in tables.values():
                 if columns := table.named.pop(clean(match.group(1)), ""):
-                    table.unique = [key for key in table.unique if key != frozenset(c.strip() for c in columns.split(","))]
+                    drop_unique(table, columns)
         elif kind == "uncheck":
             if name in tables:
                 table, column = tables[name], match.group(2).lower()
@@ -483,8 +492,13 @@ def alter(tables: dict[str, Table], table: Table, body: str) -> None:
             if old == "to":
                 continue
             word = re.compile(rf"(?<!['\w]){old}(?!['\w])")
-            table.columns = [(new if c[0] == old else c[0], c[1], word.sub(new, c[2])) for c in table.columns]
-            table.constraints = [word.sub(new, c) for c in table.constraints]
+            target = re.compile(rf"(\bREFERENCES\s+(?!(?:\w+\.)?{re.escape(table.name)}\b){NAME}\s*(?:\([^)]*\))?)", re.I)  # the other table's column is not renamed
+
+            def renamed(rule: str) -> str:
+                return "".join(part if i % 2 else word.sub(new, part) for i, part in enumerate(target.split(rule)))
+
+            table.columns = [(new if c[0] == old else c[0], c[1], renamed(c[2])) for c in table.columns]
+            table.constraints = [renamed(c) for c in table.constraints]
             table.primary = [new if c == old else c for c in table.primary]
             table.refs = [(re.sub(rf"\b{old}\b", new, columns), target) for columns, target in table.refs]
             table.unique = [frozenset(new if c == old else c for c in key) for key in table.unique]
@@ -693,7 +707,7 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
             title = (words(args[-1] if id(node) in batched else args[0]) or [""])[0]
             for table in tables.values():
                 if columns := table.named.pop(title, ""):
-                    table.unique = [key for key in table.unique if key != frozenset(columns.split(", "))]
+                    drop_unique(table, columns)
         elif name not in tables:
             continue
         elif verb == "add_column" and len(args) > 1 and isinstance(args[1], ast.Call) and args[1].args and isinstance(args[1].args[0], ast.Constant):
@@ -835,15 +849,31 @@ def mounts(tree: ast.AST) -> dict[str, list[str]]:
             for alias in node.names:
                 own = alias.name if "router" not in alias.name.lower() else (node.module or "").split(".")[-1]
                 origin[alias.asname or alias.name] = own
+    def prefix_of(call: ast.Call) -> str:
+        prefix = next((k.value for k in call.keywords if k.arg == "prefix"), None)
+        return "" if prefix is None else str(literal(prefix)) if literal(prefix) is not None else "/{…}"
+
+    routers = {n.targets[0].id: prefix_of(n.value) for n in ast.walk(tree) if isinstance(n, ast.Assign) and isinstance(n.targets[0], ast.Name)
+               and isinstance(n.value, ast.Call) and ast.unparse(n.value.func).endswith("APIRouter")}
     out: dict[str, list[str]] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "include_router" and node.args:
-            prefix = next((k.value for k in node.keywords if k.arg == "prefix"), None)
-            if prefix is not None:
-                first = ast.unparse(node.args[0]).split(".")
-                module = origin.get(first[0], first[0]) if len(first) <= 2 else first[-2]
-                out.setdefault(module, []).append(literal(prefix) if literal(prefix) is not None else "/{…}")
+            first = ast.unparse(node.args[0]).split(".")
+            module = origin.get(first[0], first[0]) if len(first) <= 2 else first[-2]
+            out.setdefault(module, []).append(routers.get(ast.unparse(node.func.value), "") + prefix_of(node))
     return out
+
+
+def module_of(path: str) -> str:
+    file = Path(path)
+    return file.parent.name if file.stem == "__init__" else file.stem
+
+
+def places(module: str, included: dict[str, list[tuple[str, str]]], seen: tuple[str, ...] = ()) -> list[str]:
+    """Every prefix a module's routes are served under: a router may be mounted inside a mounted router."""
+    if module in seen or module not in included:
+        return [""]
+    return list(dict.fromkeys(above + prefix for parent, prefix in included[module] for above in places(parent, included, (*seen, module))))
 
 
 SERVED = re.compile(r"^/(api|v\d+|health|healthz|ready|readyz|livez|metrics|mcp|webhooks?|hooks?|internal|events|jobs|store)(/|$)")
@@ -1054,7 +1084,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
         read_deploy(root, facts)
         if (root / "cell.yaml").is_file():
             facts.cell_spec = yaml.safe_load((root / "cell.yaml").read_text()) or {}
-        mounted: dict[tuple[str, str], list[str]] = {}
+        included: dict[str, dict[str, list[tuple[str, str]]]] = {}  # service -> module -> (module that mounts it, prefix)
         embedded: list[tuple[str, str]] = []
         revisions: list[tuple[ast.Module, str]] = []
         postgres = any(f.endswith(".sql") and "postgres" in f and usable(f) for f in facts.files)
@@ -1094,8 +1124,9 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                 except SyntaxError:
                     continue
                 facts.routes += python_routes(tree, path)
-                for module, places in mounts(tree).items():
-                    mounted[service_of(path), module] = list(dict.fromkeys(mounted.get((service_of(path), module), []) + places))
+                for module, prefixes in mounts(tree).items():
+                    if module != module_of(path):  # python_routes reads a mount in the router's own file
+                        included.setdefault(service_of(path), {}).setdefault(module, []).extend((module_of(path), prefix) for prefix in prefixes)
                 if "op." in text:
                     revisions.append((tree, path))
                 undo = {id(n) for d in ast.walk(tree) if isinstance(d, ast.FunctionDef) and d.name == "downgrade" for n in ast.walk(d)}
@@ -1124,7 +1155,7 @@ def read_repo(full_name: str, repo: Path) -> Facts:
     for method, path, source in routes:  # grows while it is read: a router mounted twice serves each route twice
         file = Path(source.rsplit(":", 1)[0])
         if file.suffix == ".py" and not (method, path, source) in placed:
-            where = mounted.get((service_of(str(file)), file.parent.name if file.stem == "__init__" else file.stem)) or [""]
+            where = places(module_of(str(file)), included.get(service_of(str(file)), {}))
             routes += [(method, prefix + path, source) for prefix in where[1:]]
             placed.update((method, prefix + path, source) for prefix in where[1:])
             path = where[0] + path
@@ -1267,7 +1298,7 @@ def open_findings(docs: Path) -> str:
     return found.group(1) if found else ""
 
 
-def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findings: str = "") -> str:
+def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findings: str = "", cards: frozenset[str] = frozenset()) -> str:
     name = slug(facts.full_name)
     road = hub.roadmap.get(facts.full_name) or {}
     rows = [s for s in hub.systems if isinstance(s.get("repo"), dict) and s["repo"].get("name") == facts.full_name]
@@ -1296,7 +1327,7 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
     for served in hub.systems:  # an app whose data another system holds: its own tables may be the old ones
         if served.get("status") == "online" and re.match(rf"{re.escape(name)}(?![\w-])", str(served.get("client") or "")) and served not in rows:
             own = slug(served["repo"]["name"]) if isinstance(served.get("repo"), dict) else ""
-            link = f" ([{own}]({own}.md))" if own else ""
+            link = f" ([{own}]({own}.md))" if own in cards else ""
             out.append(f"\n**Uses system `{served['id']}`**{link}. Registry note there: {note(served.get('notes') or 'none')}")
     if f"`{name}`" in findings:
         out.append("\n**An open finding names this repository: see [CONTRADICTIONS.md](../CONTRADICTIONS.md#open).**")
@@ -1325,7 +1356,8 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
             out.append(f"\nThrough the gateway: `https://gateway.bookchaowalit.com/v1/{live}/v1/{resources[0][1]}`.")
         out.append("")
     if facts.routes:
-        out += ["Routes declared in code:" if not resources else "Extra routes declared in code:", "", "| method | path | declared in |", "|---|---|---|"]
+        unknown = " (`ANY`: the accepted methods were not found beside the path; read that line)" if any(r[0] == "ANY" for r in facts.routes) else ""
+        out += [("Extra routes" if resources else "Routes") + f" declared in code{unknown}:", "", "| method | path | declared in |", "|---|---|---|"]
         out += [f"| {m} | `{code(p, 120)}` | `{s}` |" for m, p, s in facts.routes[:MAX_ROUTES]]
         if any("{…}" in p for _, p, _ in facts.routes[:MAX_ROUTES]):
             out.append("\n`{…}` is a name the code fills in when it runs; the line named beside it shows where the names come from.")
@@ -1598,7 +1630,7 @@ def build(hub: Hub, docs: Path, update: bool = False) -> tuple[dict[str, str], l
         "DRIFT.md": render_drift(find_drift(all_facts, hub, docs)),
     }
     for name, facts in all_facts.items():
-        pages[f"repos/{slug(name)}.md"] = render_card(facts, hub, edges, open_findings(docs))
+        pages[f"repos/{slug(name)}.md"] = render_card(facts, hub, edges, open_findings(docs), frozenset(map(slug, all_facts)))
         if facts.tables:
             pages[f"data/{slug(name)}.md"] = render_data(facts)
     return pages, missing

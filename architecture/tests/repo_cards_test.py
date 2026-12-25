@@ -409,6 +409,25 @@ def upgrade():
 """
         self.assertEqual([r[:2] for r in rc.python_routes(rc.ast.parse(source), "server.py")], [("GET", "/healthz")])
 
+    def test_router_mounted_inside_a_mounted_router(self) -> None:
+        shop = rc.mounts(rc.ast.parse('from app import orders\nrouter = APIRouter(prefix="/shop")\nrouter.include_router(orders.router)\n'))
+        self.assertEqual(shop, {"orders": ["/shop"]})
+        included = {"orders": [("shop", "/shop")], "shop": [("main", "/v1"), ("main", "/v2")], "loop": [("loop", "/x")]}
+        self.assertEqual(rc.places("orders", included), ["/v1/shop", "/v2/shop"])
+        self.assertEqual(rc.places("loop", included), ["/x"])
+
+    def test_second_unique_index_and_renamed_key(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE p (id int PRIMARY KEY); CREATE TABLE c (id int REFERENCES p(id)); CREATE UNIQUE INDEX u1 ON c (id);
+            CREATE UNIQUE INDEX u2 ON c (id); DROP INDEX u1; ALTER TABLE c RENAME COLUMN id TO parent_id;""", "1.sql", tables)
+        self.assertTrue(tables["c"].one_at_most("parent_id"))
+        self.assertEqual(tables["c"].columns, [("parent_id", "int", "REFERENCES p(id)")])
+
+    def test_same_columns_in_two_named_schemas(self) -> None:
+        tables: dict = {}
+        rc.read_sql("CREATE TABLE public.e (id int); CREATE TABLE audit.e (id int);", "1.sql", tables)
+        self.assertEqual(sorted(tables), ["audit.e", "e"])
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 
