@@ -16,6 +16,8 @@ Rules
   support (4110), not negative cost.
 - A payout must equal the credited orders it covers minus the platform's published payout fee, else the
   difference is suspense and an exception.
+- Money in a payment wallet (Payoneer) is listed for the owner and not carried into the next year: state what is
+  there with an entry in the config.
 - Vendor receipts count as cost only when the config says ``business``; ``review`` ones are listed.
 - 1100 holds business money that reached the bank account. It is not the bank balance: that needs a
   statement.
@@ -254,8 +256,8 @@ def _payout_shares(group: list[Mapping[str, Any]], amount: Decimal, sold: Mappin
     named = sum((dec(o["net"]) for o in group if o.get("net") is not None), ZERO)
     open_orders = [o for o in group if o.get("net") is None]
     rest = amount - named
-    prices = [sold[int(o["ledger_row"])]["gross"] if o.get("ledger_row") and int(o["ledger_row"]) in sold
-              else dec(o.get("gross")) for o in open_orders]
+    booked = [sold.get(int(o["ledger_row"] or 0), {}).get("gross", ZERO) for o in open_orders]
+    prices = [b if b > 0 else dec(o.get("gross")) for b, o in zip(booked, open_orders)]  # a sale refunded later is 0
     if not open_orders or rest <= 0 or (len(open_orders) > 1 and not all(prices)):
         return {}
     out, left = {}, rest

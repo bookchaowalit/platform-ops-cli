@@ -239,7 +239,7 @@ def render_tax_pack(books: fb.Books, config: Mapping[str, Any]) -> str:
         settled = [x for x in sorted(books.settled, key=lambda s: s["paid"]) if x["currency"] == currency and x["received"]]
         for item in settled:
             payout = next((p for p in books.payouts if p["mail_id"] == item["payout_id"]), None)
-            rows.append([f"crm-ledger:{item['row']}", item["paid"], payout["date"] if payout else "ยังไม่โอน",
+            rows.append([f"crm-ledger:{item['row']}", item["paid"], payout["date"] if payout and payout["bank_amount"] else "ยังไม่เข้าธนาคาร",
                          label.get(item["business"], item["business"]), money(item["gross"], currency),
                          money(item["fee"], currency) + (f" (ราคายังไม่ตรงกัน {money(item['unexplained'], currency)})"
                                                          if item["unexplained"] else ""), money(item["net"], currency)])

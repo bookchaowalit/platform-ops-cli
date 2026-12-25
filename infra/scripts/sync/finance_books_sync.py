@@ -44,13 +44,14 @@ NUMBER = income.AMOUNT  # 1,234.50, 12,50 and 1.234,56; income.money() decides w
 MAX_MESSAGES = 5000
 # An order can be paid long before it is approved: mails this far before the year link its payment to its credit.
 LOOKBACK_DAYS = 200
-REFUND = re.compile(r"\brefund(?:ed)?\s+(?:total|amount|receipt)|\btotal refund|\bcredit note\b", re.IGNORECASE)
+REFUND = re.compile(r"\brefund(?:ed)?\s+(?:total|amount|receipt)|\btotal refund|\bcredit note\b"
+                    r"|\b(?:was|been|is) refunded|\byour refund\b", re.IGNORECASE)
 # Tried in order; the first one found is the amount charged (never a list price or a subtotal).
 AMOUNT_PATTERNS = (
     r"Amount paid\s*:?\s*(?P<minus>[-−]\s?)?(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
     r"Invoice amount\s*:?\s*" + NUMBER + r"\s*(?P<code>[A-Z]{3})",
     r"(?<!Sub )(?<!Tax )(?<!VAT )(?<!GST )(?<!Discount )(?<!Shipping )\bTotal\s*:?\s*(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
-    r"\bTOTAL\s*(?P<code>THB|USD)\s*" + NUMBER,
+    r"(?<!SUB )(?<!TAX )(?<!VAT )(?<!GST )\bTOTAL\s*(?P<code>THB|USD)\s*" + NUMBER,
     r"ยอดรวม\s*:?\s*(?P<symbol>฿)\s?" + NUMBER,
     r"\bAmount\s*:\s*(?P<symbol>US\$|\$|฿|€|£)\s?" + NUMBER,
     r"\bPrice\s*:\s*" + NUMBER + r"\s*(?P<code>[A-Z]{3})",
@@ -144,8 +145,9 @@ def near(events: list[income.Event], start: dt.date, until: dt.date) -> list[inc
     orders makes a payout fit more than one choice."""
     keep: set[str] = set()
     for order in income.build_orders(copy.deepcopy(events), until)[0]:
-        # Upwork names no credit: its money can wait there for months, so only a payout closes the order.
-        closing = ("payout",) if order.net is None else ("approved", "payout")
+        # Upwork names no credit: its money can wait there for months, so only a payout closes the order. One with
+        # no price either cannot be told from an old payout that was not matched, and would block the new ones.
+        closing = ("payout",) if order.net is None and order.gross is not None else ("approved", "payout")
         done = [order.stages[s] for s in closing if s in order.stages]
         if order.has_money and (not done or min(done) >= start):
             keep |= {e.mail_id for e in order.events}
@@ -195,8 +197,9 @@ def collect(gmail: Any, ledger: Any, config: Mapping[str, Any], year: int, today
                 payouts.pop()  # deleted since the search: the same as a mail that was never there
                 continue
             found = exchange_of(text)
-            if not found and re.search(r"payoneer", text, re.IGNORECASE):
+            if re.search(r"(?:method|to)\s*:?\s*payoneer" if found else "payoneer", text, re.IGNORECASE):
                 to_wallet.add(event.mail_id)
+                found = None
             if found:
                 exchanges.append({"mail_id": event.mail_id, "to_amount": found[0], "to_currency": found[1]})
     keep = ("id", "source_name", "description", "notes", "client_id", "amount", "currency", "revenue_date", "received",

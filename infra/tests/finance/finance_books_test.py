@@ -280,6 +280,11 @@ class NeverGuess(unittest.TestCase):
         self.assertEqual(fb.balances(books, "USD")["1220"], D("0"))
         self.assert_reconciles(books)
 
+    def test_a_sale_refunded_later_keeps_its_share_of_the_payout(self) -> None:
+        group = [order("U1", None, "p3", 5, "", gross=100), order("U2", None, "p3", 6, "", gross=200)]
+        sold = {5: {"gross": D("0")}, 6: {"gross": D("200")}}
+        self.assertEqual(list(fb._payout_shares(group, D("270"), sold).values()), [D("90"), D("180")])
+
     def test_platform_sale_with_no_mail_is_reported_and_does_not_block_the_rest(self) -> None:
         data = evidence()
         data["ledger"].append(row(6, 100, "2030-04-01", "alpha Stripe charge", currency="USD"))
@@ -432,6 +437,8 @@ class Documents(unittest.TestCase):
                 ("Refund Total: $25.00 Amount paid: -$25.00", None), ("Refund Total $25.00", None),
                 ("Amount paid €1\u202f234,56", ("1234.56", "EUR")), ("Amount paid €1 234,56", None),
                 ("Subtotal: $100.00 Tax Total: $7.00 Invoice Total: $107.00", ("107.00", "USD")),
+                ("TAX TOTAL USD 7.00 INVOICE TOTAL USD 107.00", ("107.00", "USD")),
+                ("Your payment was refunded. Amount paid: $20.00", None),
                 ("Amount paid $20.00 123 Main Street", ("20.00", "USD"))):
             self.assertEqual(sync.receipt_amount(text), expected, text)
         self.assertEqual(sync.exchange_of("Amount you should receive: 2,790.00 THB"), ("2790.00", "THB"))
@@ -476,6 +483,25 @@ class Documents(unittest.TestCase):
         matched = ims.match_ledger(made, [ledger])
         self.assertEqual([k for k in matched], ["upwork:12345-abc-m2"])  # the closest date, not the oldest order
 
+    def test_payout_mail_that_names_a_wallet(self) -> None:
+        bodies = {"bank": "Amount you should receive: 2,790.00 THB", "wallet": "Payment method: Payoneer "
+                  "Amount you should receive: 90.00 USD"}
+        events = [ims.Event("upwork", "payout", dt.date(2030, 1, 5), 90.0, "USD", net=True, mail_id=k) for k in bodies]
+
+        class Gmail:
+            def message(self, message_id):
+                return message_id
+
+        class Ledger:
+            def revenue_all(self):
+                return [], None
+
+        with mock.patch.object(ims, "read_events", lambda *a: (events, [], {})), \
+                mock.patch.object(ims, "message_text", bodies.get):
+            data = sync.collect(Gmail(), Ledger(), {}, 2030, dt.date(2030, 2, 1))
+        self.assertEqual({p["mail_id"]: p["to_wallet"] for p in data["payouts"]}, {"bank": False, "wallet": True})
+        self.assertEqual([x["mail_id"] for x in data["exchanges"]], ["bank"])
+
     def test_only_open_orders_reach_back_further_than_the_context(self) -> None:
         def mail(stage, day, mail_id, amount=None, **more):
             return ims.Event("fastwork", stage, dt.date.fromisoformat(day), amount, "THB", mail_id=mail_id, **more)
@@ -488,6 +514,8 @@ class Documents(unittest.TestCase):
         self.assertEqual([e.mail_id for e in kept], ["paid-open", "ok-open"])
         waiting = ims.Event("upwork", "approved", dt.date(2029, 9, 5), 100.0, "USD", mail_id="waits", ref="123456", work="x")
         self.assertIn("waits", [e.mail_id for e in sync.near([*events, waiting], dt.date(2029, 11, 17), dt.date(2030, 2, 1))])
+        waiting.amount = None
+        self.assertNotIn("waits", [e.mail_id for e in sync.near([*events, waiting], dt.date(2029, 11, 17), dt.date(2030, 2, 1))])
         orders = ims.build_orders(kept, dt.date(2030, 2, 1))[0]
         self.assertEqual([(o.gross, o.net) for o in orders], [(1000.0, 900.0)])
 
