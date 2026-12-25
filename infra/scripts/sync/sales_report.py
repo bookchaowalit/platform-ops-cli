@@ -86,7 +86,7 @@ class Buyer:
     refs: list[tuple[dt.date, str, str]] = field(default_factory=list)  # (date, order code, kind of work)
     paid: list[tuple[dt.date, str]] = field(default_factory=list)
     returning: bool = False
-    unanswered: bool = True  # no payment after the newest enquiry
+    unanswered: bool = True  # the work last asked for was not paid after that enquiry
 
     @property
     def kind(self) -> str:
@@ -126,7 +126,7 @@ def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
     for buyer in found.values():
         history = payments.get(buyer.key, [])
         buyer.returning = any(at < first_at[buyer.key] for at, _, _ in history)
-        buyer.unanswered = all(at < last_at[buyer.key] for at, _, _ in history)
+        buyer.unanswered = not any(at > last_at[buyer.key] and kind == buyer.refs[-1][2] for at, _, kind in history)
         buyer.paid = [(day, kind) for at, day, kind in history if at > first_at[buyer.key]]
     return sorted(found.values(), key=lambda b: b.first)
 
@@ -278,9 +278,10 @@ def money(rows: list[dict[str, Any]], since: dt.date, today: dt.date) -> list[di
         if day is None or not since <= day <= today:
             continue
         corrected = corrected_row(row, by_id)  # it belongs to the work it corrects
-        code = next(iter(str((corrected or row).get("source_name") or "").split()), "")
-        # A sale booked under its offer code says what it is; otherwise the income watcher reads the words.
-        kind = line_of_code(code) if code in OFFERS else ims.row_work_type(corrected or row)
+        code = next(iter(str((corrected or row).get("source_name") or "").upper().split()), "")
+        kind = ims.row_work_type(corrected or row)
+        if code in OFFERS and line_of_kind(kind) != line_of_code(code):
+            kind = line_of_code(code)  # the offer code says what was sold, whatever the other words suggest
         key = (kind, row.get("currency") or "THB")
         item = kinds.setdefault(key, {"kind": key[0], "currency": key[1], "sales": 0, "amount": 0.0})
         item["amount"] = round(item["amount"] + ims.signed_amount(row), 2)

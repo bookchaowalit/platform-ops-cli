@@ -84,6 +84,10 @@ class FunnelTest(unittest.TestCase):
         again = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one"), paid("2030-01-06", "buyer-one"),
                             ordered("2030-03-20", "BBBBB222", "buyer-one"))
         self.assertEqual((again["won"], [w["ref"] for w in again["waiting"]]), (1, ["BBBBB222"]))
+        older = self.report(ordered("2030-03-10", "AAAAA111", "buyer-one", work="SEO Monthly Service"),
+                            ordered("2030-03-20", "BBBBB222", "buyer-one"),
+                            paid("2030-03-21", "buyer-one", work="SEO Monthly Service"))
+        self.assertEqual([w["ref"] for w in older["waiting"]], ["BBBBB222"])
 
     def test_two_unknown_kinds_of_work_are_not_the_same_work(self) -> None:
         f = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one", work="made-up review"),
@@ -193,8 +197,13 @@ class MoneyAndPageTest(unittest.TestCase):
                  "entry_type": "adjustment", "adjusts_revenue_id": 1}]
         self.assertEqual([(k["kind"], k["sales"], k["amount"]) for k in sr.money(rows, SINCE, TODAY)], [("SEO รายเดือน", 1, 600.0)])
 
+    def test_a_code_and_a_name_of_the_same_work_share_a_row(self) -> None:
+        rows = [{"id": n, "source_name": name, "amount": 1000, "revenue_date": "2030-01-02"}
+                for n, name in enumerate(("SEO-MONTHLY", "SEO Monthly Service"), 1)]
+        self.assertEqual([(m["kind"], m["sales"]) for m in sr.money(rows, SINCE, TODAY)], [("SEO รายเดือน", 2)])
+
     def test_a_sale_booked_under_its_offer_code_reaches_its_line(self) -> None:
-        rows = sr.money([{"id": 1, "source_name": "AISEC", "description": "review of n8n workflows",
+        rows = sr.money([{"id": 1, "source_name": "aisec", "description": "review of n8n workflows",
                           "amount": 12000, "revenue_date": "2030-01-02"}], SINCE, TODAY)
         self.assertEqual([(line["line"], line["booked"]) for line in sr.by_line({}, [], rows)],
                          [(sr.line_of_code("AISEC"), {"THB": 12000.0})])
