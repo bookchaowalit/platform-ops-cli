@@ -1362,14 +1362,19 @@ def table_rules(tables: dict[str, Table]) -> list[str]:
     def shown(text: str) -> str:
         return code(text, 2000).replace("\\|", "|")  # only a table cell needs its pipes escaped
 
+    def limit(text: str) -> str:
+        """x IN ('A', NULL) is unknown for any other value, and a CHECK lets unknown pass."""
+        listed = re.search(r"\bIN\s*\(([^()]*)\)", re.sub(r"'(?:[^']|'')*'", "''", text), re.I)
+        return " (does not limit the value: with `NULL` in the list the database accepts anything)" if listed and re.search(r"\bNULL\b", listed.group(1), re.I) else ""
+
     for table in sorted(tables.values(), key=lambda t: t.name):
         for name, _, text in table.columns:
             if m := re.search(r"\bCHECK\s*(\(.*)$", text, re.I):
                 end = balanced(m.group(1), 0)
-                rules.append(f"- `{table.name}.{name}`: `{shown(m.group(1)[1: end - 1] if end > 0 else m.group(1))}`")
+                rules.append(f"- `{table.name}.{name}`: `{shown(m.group(1)[1: end - 1] if end > 0 else m.group(1))}`{limit(text)}")
         for text in table.constraints:
             if re.search(r"\b(CHECK|UNIQUE|EXCLUDE)(Constraint)?\b", text, re.I):
-                rules.append(f"- `{table.name}`: `{shown(text)}`")
+                rules.append(f"- `{table.name}`: `{shown(text)}`{limit(text)}")
     return rules
 
 
