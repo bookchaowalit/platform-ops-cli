@@ -295,6 +295,34 @@ def upgrade():
                      roadmap={"acme/x": {"purpose": "P", "lifecycle": "active"}}, shared={})
         self.assertIn("| x | active | archived | P |", rc.render_repositories(hub, set(), []))
 
+    def test_worker_that_refuses_every_other_path(self) -> None:
+        source = """const route = url.pathname === '/' ? '' : url.pathname;
+  if (url.pathname !== '/mcp') return jsonError(404, 'not_found');
+  if (request.method !== 'POST') return jsonError(405, 'no');
+"""
+        self.assertEqual([r[:2] for r in rc.script_routes(source, "src/worker.ts")], [("POST", "/mcp")])
+
+    def test_router_mounted_in_its_own_file(self) -> None:
+        source = 'router = APIRouter()\n@router.get("/items")\ndef items(): ...\napp.include_router(router, prefix="/api")\n'
+        self.assertEqual([r[:2] for r in rc.python_routes(rc.ast.parse(source), "main.py")], [("GET", "/api/items")])
+
+    def test_sql_inside_a_revision_keeps_its_place(self) -> None:
+        tables: dict = {}
+        rc.alembic(rc.ast.parse("""
+def upgrade():
+    op.execute("CREATE TABLE a (id int PRIMARY KEY)")
+    op.add_column("a", sa.Column("b", sa.Integer()))
+"""), "1.py", tables)
+        self.assertEqual([c[0] for c in tables["a"].columns], ["id", "b"])
+
+    def test_cascade_plain_like_and_unique_index(self) -> None:
+        tables: dict = {}
+        rc.read_sql("""CREATE TABLE a (id int PRIMARY KEY); CREATE TABLE b (a int REFERENCES a, n int DEFAULT 1 CHECK (n > 0));
+            CREATE TABLE c (LIKE b); DROP TABLE a CASCADE; CREATE UNIQUE INDEX u ON b (n);""", "1.sql", tables)
+        self.assertEqual(tables["b"].refs, [])
+        self.assertEqual([c[2] for c in tables["c"].columns], ["", ""])
+        self.assertIn("UNIQUE INDEX (n)", rc.render_data(rc.Facts("o/x", tables=tables)))
+
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")
 

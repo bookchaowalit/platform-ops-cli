@@ -303,6 +303,9 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
             name = f"{schema}.{name}"  # the same table name in a second schema
         if kind == "drop":
             tables.pop(name, None)
+            if re.match(r"[^;]*\bCASCADE\b", text[match.end():], re.I):
+                for table in tables.values():
+                    table.refs = [r for r in table.refs if r[1] != name]
         elif kind == "unique":  # a partial index (WHERE) or an expression does not match the pattern
             if name in tables:
                 tables[name].unique.append(frozenset(c.strip() for c in names_in(match.group(2)).split(",")))
@@ -331,7 +334,12 @@ def read_sql(text: str, source: str, tables: dict[str, Table]) -> None:
                     continue
                 if (like := re.match(rf"LIKE\s+({NAME})", part, re.I)) and clean(like.group(1)) in tables:
                     keys = re.search(r"INCLUDING\s+(?:ALL|INDEXES)", part, re.I)  # without it PostgreSQL copies NOT NULL but no key; never a foreign key
+                    asked = {w.upper() for w in re.findall(r"INCLUDING\s+(\w+)", part, re.I)}
                     for column, kind, rules in tables[clean(like.group(1))].columns:
+                        if not asked & {"ALL", "DEFAULTS"}:
+                            rules = re.sub(r"\bDEFAULT\s+(?:'(?:[^']|'')*'|[\w.]+(?:\([^)]*\))?)(?:::\w+)?", "", rules, flags=re.I)
+                        if not asked & {"ALL", "CONSTRAINTS"}:
+                            rules = without_check(rules)
                         rules = re.sub(rf"\bREFERENCES\s+{NAME}\s*(?:\([^)]*\))?", "", rules, flags=re.I)
                         if not keys:
                             rules = re.sub(r"\bUNIQUE\b", "", re.sub(r"\bPRIMARY\s+KEY\b", "NOT NULL", rules, flags=re.I), flags=re.I)
@@ -523,6 +531,10 @@ def alembic(tree: ast.AST, source: str, tables: dict[str, Table]) -> None:
                 named = verb.startswith("create_")
                 calls[id(n)] = (n, verb, [n.args[0], batch, *n.args[1:]] if named else [batch, *n.args])
     for node, verb, args in sorted(calls.values(), key=lambda c: (c[0].lineno, c[0].col_offset)):
+        if verb == "execute":
+            if sql := next((v for n in ast.walk(args[0]) if (v := constants.get(n.id) if isinstance(n, ast.Name) else literal(n))), None):
+                read_sql(sql, source, tables)
+            continue
         name = (words(args[0]) or [""])[0]
         options = {k.arg: k.value for k in node.keywords if k.arg}
         if verb == "create_table" and name:
@@ -660,6 +672,12 @@ def python_routes(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
             if isinstance(node.value, ast.Call) and ast.unparse(node.value.func).endswith("APIRouter"):
                 prefix = next((literal(k.value) for k in node.value.keywords if k.arg == "prefix"), "")
                 prefixes[node.targets[0].id] = prefix or ""
+    here: dict[str, list[str]] = {}
+    for node in ast.walk(tree):  # app.include_router(router, prefix="/api") beside the router itself
+        if (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "include_router" and node.args
+                and isinstance(node.args[0], ast.Name) and node.args[0].id in prefixes):
+            given = next((k.value for k in node.keywords if k.arg == "prefix"), None)
+            here.setdefault(node.args[0].id, []).append("" if given is None else literal(given) if literal(given) is not None else "/{…}")
     out += compared_paths(tree, source)
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.args):
@@ -679,7 +697,7 @@ def python_routes(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
             listed = next((k.value for k in node.keywords if k.arg == "methods"), None)
             methods = [str(literal(e)) for e in listed.elts] if isinstance(listed, (ast.List, ast.Tuple)) else ["GET"]
         for method in methods:
-            out.append((method, prefixes.get(owner, "") + path, f"{source}:{node.lineno}"))
+            out += [(method, place + prefixes.get(owner, "") + path, f"{source}:{node.lineno}") for place in here.get(owner, [""])]
     return out
 
 
@@ -739,7 +757,8 @@ def compared_paths(tree: ast.AST, source: str) -> list[tuple[str, str, str]]:
 # Build scripts, browser fixtures and service workers handle paths, but not as this repository's server.
 NOT_SERVED = re.compile(r"(^|/)(scripts|public|static|fixtures|mocks|e2e|\.storybook)/|(^|/)(sw|service-worker|sitemap)\.[cm]?[jt]s$")
 JS_ROUTE = re.compile(r"\b(\w*(?:app|router|api|server|routes?))\.(get|post|put|patch|delete)\(\s*[`'\"](/[^`'\"\s]*)[`'\"]", re.I)
-JS_PATH = re.compile(r"(?:pathname|path|url\.pathname)\s*===?\s*[`'\"](/[^`'\"\s]*)(?<!\.php)[`'\"]")  # .php: a link of another site
+JS_PATH = re.compile(r"(?:pathname|path|url\.pathname)\s*===?\s*[`'\"](/[^`'\"\s]*)(?<!\.php)[`'\"](?!\s*\?)")  # .php: a link of another site; "?": a value chosen, not a request served
+JS_ONLY = re.compile(r"(?:pathname|path)\s*!==?\s*[`'\"](/[^`'\"\s]*)[`'\"]\s*\)\s*\{?\s*return\b[^;\n]*(?:404|not[_ ]?found)", re.I)  # everything else is refused
 GO_GROUP = re.compile(r"\b(\w+)\s*:?=\s*(\w+)\.Group\(\s*\"([^\"]*)\"")
 GO_ROUTE = re.compile(r"(?:\b(\w+))?\.(?:HandleFunc|Handle|Get|Post|Put|Patch|Delete|GET|POST|PUT|PATCH|DELETE)\(\s*\"(?:(GET|POST|PUT|PATCH|DELETE)\s+)?(/[^\"]*|)\"\s*,")
 NEXT_ROUTE = re.compile(r"(?:^|/)app/(.*?)/?route\.(?:ts|js)$")
@@ -771,7 +790,7 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
             if path := groups.get(m.group(1) or "", "") + m.group(3):
                 out.append((verb if verb.lower() in HTTP else "ANY", path, f"{source}:{line(m.start())}"))
     elif not source.endswith((".tsx", ".jsx")):
-        found = list(JS_PATH.finditer(text))
+        found = sorted([*JS_PATH.finditer(text), *JS_ONLY.finditer(text)], key=lambda m: m.start())
         for m, after in zip(found, [n.start() for n in found[1:]] + [len(text)]):  # the method is tested beside the path or first in its block
             near = text[text.rfind("\n", 0, m.start()) + 1: min(after, m.end() + 200)]
             verbs = set(re.findall(r"\bmethod\s*[!=]==?\s*[\"'](GET|POST|PUT|PATCH|DELETE)[\"']", near))
@@ -950,6 +969,12 @@ def read_repo(full_name: str, repo: Path) -> Facts:
                 if "op." in text:
                     revisions.append((tree, path))
                 undo = {id(n) for d in ast.walk(tree) if isinstance(d, ast.FunctionDef) and d.name == "downgrade" for n in ast.walk(d)}
+                if "op." in text:  # read with the revision, in its order
+                    ran = [n for c in ast.walk(tree) if isinstance(c, ast.Call) and ast.unparse(c.func) == "op.execute" for n in ast.walk(c)]
+                    named = {n.id for n in ran if isinstance(n, ast.Name)}
+                    undo |= {id(n) for n in ran}
+                    undo |= {id(n) for a in ast.walk(tree) if isinstance(a, ast.Assign) and isinstance(a.targets[0], ast.Name) and a.targets[0].id in named
+                             for n in ast.walk(a)}
                 found = [(node.lineno, value) for node in ast.walk(tree)
                          if id(node) not in undo and (value := literal(node)) and re.search(r"\b(CREATE|ALTER)\s+TABLE\b", value, re.I)]
                 embedded += [(value.replace("{…}.", ""), path) for _, value in sorted(found)]
@@ -1225,6 +1250,10 @@ def render_data(facts: Facts) -> str:
                 "| column | type | rules |", "|---|---|---|"]
         out += [f"| `{c}` | {cell(k, 80)} | {cell(defaults(r), 2000)} |" for c, k, r in table.columns]
         extra = [c for c in table.constraints if not re.match(r"PRIMARY\s+KEY", c, re.I)]
+        said = {frozenset(c.strip() for c in names_in(m.group(1)).split(",")) for c in extra if (m := re.search(r"\bUNIQUE\w*\s*\(([^)]*)\)", c, re.I))}
+        inline = {frozenset([c]) for c, _, r in table.columns if re.search(r"\bUNIQUE\b|unique=True", r, re.I)}
+        extra += [f"UNIQUE INDEX ({', '.join(sorted(key))})" for key in dict.fromkeys(table.unique)
+                  if key not in inline | said and not any("UniqueConstraint" in c and all(f"'{k}'" in c for k in key) for c in extra)]
         if table.partial:
             out += ["", "**Incomplete:** the code computes some of these columns (key columns included); read the source."]
         if extra:
@@ -1388,11 +1417,11 @@ def fetch(clones: list[Path]) -> list[str]:
         try:
             done = subprocess.run(["git", "-C", str(path), "fetch", "--quiet", "--no-write-fetch-head", "origin"], capture_output=True, check=False,
                                   timeout=180, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
-            subprocess.run(["git", "-C", str(path), "remote", "set-head", "origin", "--auto"], capture_output=True, check=False,
-                           timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})  # the default branch may have moved
+            head = subprocess.run(["git", "-C", str(path), "remote", "set-head", "origin", "--auto"], capture_output=True, check=False,
+                                  timeout=60, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})  # the default branch may have moved
         except subprocess.TimeoutExpired:
             return path.name
-        return "" if done.returncode == 0 else path.name
+        return "" if done.returncode == head.returncode == 0 else path.name
 
     with ThreadPoolExecutor(max_workers=8) as pool:
         return [name for name in pool.map(one, clones) if name]
