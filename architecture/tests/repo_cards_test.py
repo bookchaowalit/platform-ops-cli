@@ -220,7 +220,7 @@ def create_app():
 
     def test_long_text_is_cut_between_words_and_sentences(self) -> None:
         self.assertEqual(rc.cell("Deploys are railway up", 16), "Deploys are…")
-        cut = rc.note("Runs on Railway. " * 100)
+        cut = rc.note("Runs on Railway. " * 200)
         self.assertIn("Runs on Railway. (Longer:", cut)
         self.assertEqual(rc.note("Short. Whole."), "Short. Whole.")
 
@@ -584,6 +584,20 @@ app.include_router(second, prefix="/v2")
             rc.read_commands(root, facts)
         self.assertIn("--python 3.12", str(facts.commands))
         self.assertNotIn("3.11", str(facts.commands))
+
+    def test_a_changed_dictionary_renews_the_commit_on_its_card(self) -> None:
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder)
+            card = rc.MARKER + "\n- Repository: x, read at `%s`\n"
+            rc.apply({"repos/x.md": card % ("a" * 10), "data/x.md": rc.MARKER + " int"}, out, False)
+            self.assertEqual(rc.apply({"repos/x.md": card % ("b" * 10), "data/x.md": rc.MARKER + " int"}, out, False)[0], [])
+            self.assertEqual(rc.apply({"repos/x.md": card % ("b" * 10), "data/x.md": rc.MARKER + " text"}, out, False)[0], ["data/x.md", "repos/x.md"])
+
+    def test_not_post_before_the_path(self) -> None:
+        self.assertEqual([r[:2] for r in rc.script_routes('if (request.method !== "POST" && url.pathname === "/health") return ok()', "a.ts")], [("ANY", "/health")])
+        self.assertEqual([r[:2] for r in rc.script_routes("""if (path === '/healthz') {
+            if (method !== 'GET' && method !== 'HEAD') return no();
+        }\n""", "a.ts")], [("GET", "/healthz")])
 
     def test_summary_keeps_setting_names(self) -> None:
         self.assertEqual(rc.first_paragraph("Set `SOLO_DOCS_ROOT` for the _whole_ **tool**."), "Set SOLO_DOCS_ROOT for the whole tool.")

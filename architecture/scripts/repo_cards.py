@@ -105,7 +105,7 @@ def sign_in(security: dict[str, Any]) -> str:
     return ": ".join(str(security[k]) for k in ("auth", "notes") if security.get(k))
 
 
-def note(text: str, limit: int = 1200) -> str:
+def note(text: str, limit: int = 2400) -> str:
     """A registry note, cut only after a whole sentence, and saying so."""
     text = re.sub(r"\s+", " ", str(text)).strip()
     if len(text) <= limit:
@@ -1018,7 +1018,7 @@ def script_routes(text: str, source: str) -> list[tuple[str, str, str]]:
         for m, after in zip(found, [n.start() for n in found[1:]] + [len(text)]):  # the method is tested beside the path or first in its block
             after = max(m.end(), text.rfind("\n", 0, after) + 1) if "\n" in text[m.end(): after] else after  # not the line that tests the next path
             near = text[text.rfind("\n", 0, m.start()) + 1: min(after, m.end() + 200)]
-            near = re.sub(r"&&\s*[\w.]*\bmethod\s*!==?\s*[\"']\w+[\"']", "", near)  # "and not POST" answers every other method
+            near = re.sub(r"&&\s*[\w.]*\bmethod\s*!==?\s*[\"']\w+[\"']|[\w.]*\bmethod\s*!==?\s*[\"']\w+[\"']\s*&&(?=[^&|;{]*\bpath)", "", near)  # "and not POST" answers every other method
             verbs = set(re.findall(r"\bmethod\s*[!=]==?\s*[\"'](GET|POST|PUT|PATCH|DELETE)[\"']", near))
             out.append((verbs.pop() if len(verbs) == 1 else "ANY", m.group(1), f"{source}:{line(m.start())}"))
     return out
@@ -1781,14 +1781,15 @@ def apply(pages: dict[str, str], out: Path, check: bool, keep: frozenset[str] = 
     for folder in (out.parent, out, out / "repos", out / "data"):
         if folder.is_symlink():
             raise SystemExit(f"repo_cards: {folder} is a link; refusing to write through it")
-    changed = []
-    for rel, text in sorted(pages.items()):
+    changed: list[str] = []
+    for rel, text in sorted(pages.items()):  # data/ sorts before repos/
         target = out / rel
         if target.is_symlink():
             raise SystemExit(f"repo_cards: {target} is a link; refusing to write through it")
         if target.is_file() and MARKER not in target.read_text():
             raise SystemExit(f"repo_cards: {target} was written by hand; move it before generating")
-        if target.is_file() and same(target.read_text(), text):
+        if target.is_file() and same(target.read_text(), text) and (
+                target.read_text() == text or rel.replace("repos/", "data/", 1) not in changed):  # a new dictionary takes its commit from the card
             continue
         changed.append(rel)
         if not check:
