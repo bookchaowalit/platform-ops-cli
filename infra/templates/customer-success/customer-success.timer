@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh the customer status page every morning, after the income watcher
+
+[Timer]
+OnCalendar=*-*-* 09:13:00 Asia/Bangkok
+# WSL sleeps with Windows: run at wake-up when a day was missed.
+Persistent=true
+RandomizedDelaySec=5min
+Unit=customer-success.service
+
+[Install]
+WantedBy=timers.target

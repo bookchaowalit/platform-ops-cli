@@ -1,0 +1,33 @@
+# The shape of the private customer register (knowledge store: clients/customer-register.yaml).
+# Everything here is made up. Never put a real customer in this public repository, and never put a phone
+# number, address, password or message text in the real one: it holds ids, dates, services and scores only.
+schema: customer-register.v1
+holidays: [2030-01-01]            # days that do not count toward the SLA
+customers:
+  - id: demo-shop                 # small letters, digits, dashes; used by `record --customer`
+    name: Demo Shop
+    crm_client: 101               # CRM client id; leave out when the CRM has none
+    match: ["buyer demo"]         # finds ledger rows that carry no client id (at least 4 characters)
+    line: freelance-seo           # business line, as in the support flow
+    product: seo-monthly          # product id of the product registry; feedback is grouped by it
+    status: active                # active | past | trial
+    services: [SEO-2]             # codes of the service and price list
+    cycle_months: 1               # 0 or missing: not a recurring service
+    one_off: [12]                 # ledger rows that are not the monthly fee, e.g. a set-up fee
+    term_end: 2030-03-31          # end of the agreed term; without it, one cycle after the last payment
+    offer: drafted                # renewal offer: none | drafted | sent | accepted | declined
+    ratings:
+      - {date: 2030-01-15, stars: 5, source: marketplace}
+    results: {trend: flat, as_of: 2030-02-20, note: "clicks level with last month"}
+    last_contact: 2030-02-25
+    risks:
+      - {severity: medium, note: "one contact person"}
+    next_step: {what: "send the renewal offer", due: 2030-03-24, owner: owner}
+  - id: demo-learner
+    name: Demo Learner
+    match: ["buyer learner"]
+    line: training
+    product: ai-web-course
+    status: past
+    services: [EDU-1]
+    follow_up: "a care plan for the site built in the course"
