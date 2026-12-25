@@ -118,7 +118,10 @@ def tables(text: str) -> list[tuple[str, list[str], list[list[str]]]]:
 
 
 COMMENT = re.compile(r"\s*(?:#|//|/\*|\*|<!--)")
-TEST_CALL = r"\b(?:it|test|describe|context|specify)(?:\.\w+)*\s*\(\s*([\"'`]){}\1"
+TEST_NAME = r"\b(?:it|test|describe|context|specify)"
+# it.each(rows)('title') and it.each`table`('title'): the rows may hold anything but another test call.
+EACH_ROWS = rf"\.each\s*(?:\((?:(?!{TEST_NAME}\s*[.(])[\s\S])*?\)|`[^`]*`)"
+TEST_CALL = rf"{TEST_NAME}(?:\.\w+)*?(?:{EACH_ROWS})?\s*\(\s*([\"'`])TITLE\1"
 
 
 def definition(symbol: str) -> re.Pattern[str]:
@@ -203,7 +206,7 @@ def reference(repo: Path, commit: str, path: str, symbol: str, *, test: bool, ca
         if line is None and test:  # a test title, quoted in it(...) / test(...), which may break the line
             body = "\n".join(lines)
             quoted = string_spans(body, path)
-            match = next((m for m in re.finditer(TEST_CALL.format(re.escape(symbol)), body)
+            match = next((m for m in re.finditer(TEST_CALL.replace("TITLE", re.escape(symbol)), body)
                           if not any(start < m.start() < end for start, end in quoted)), None)
             line = body[:match.start()].count("\n") + 1 if match else None
     return {"path": path, "symbol": symbol, "line": line, "ok": line is not None}
