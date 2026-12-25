@@ -1829,6 +1829,13 @@ class NewSenderTest(unittest.TestCase):
                 events, gaps, _counts = self.read((subject, text, self.DAY, sender))
                 self.assertEqual((events, [g["subject"] for g in gaps]), ([], [subject]), sender)
 
+    def test_new_domain_found_by_the_old_search_is_not_booked(self):
+        gmail = FakeGmail({"fastwork": [(self.PAID, self.BODY, self.DAY, "noreply@fastwork.com")]})
+        gmail.search = lambda query, limit: ["fastwork:0"]
+        events, gaps, _counts = ims.read_events(gmail, dt.date(2030, 3, 1), None, 100,
+                                                sources=[SOURCE["fastwork"]])
+        self.assertEqual((len(events), len(gaps)), (0, 1))
+
     def test_payment_told_by_both_domains_is_booked_once(self):
         old = (self.PAID, self.BODY, self.DAY)
         events, gaps, _counts = self.read((*old, "noreply@fastwork.com"), old)
@@ -1838,13 +1845,13 @@ class NewSenderTest(unittest.TestCase):
         for sender in ("a@fastwork.com.example.org", "a@notfastwork.com", "news@fastwork.co", "",
                        '"noreply@fastwork.com" <a@example.org>', "fastwork.com@example.org"):
             events, gaps, counts = self.read((self.PAID, self.BODY, self.DAY, sender))
-            self.assertEqual((events, gaps, counts["fastwork"]), ([], [], 0), sender)
+            self.assertEqual((events, gaps, counts["fastwork"]), ([], [], 1), sender)
 
     def test_new_domain_never_uses_up_the_room_of_booked_mail(self):
         news = [("News", "x", self.DAY, "news@fastwork.com")] * 5
         gmail = FakeGmail({"fastwork": [*news, (self.PAID, self.BODY, self.DAY)]})
-        events, _gaps, _counts = ims.read_events(gmail, dt.date(2030, 3, 1), None, 2)
-        self.assertEqual(len(events), 1)
+        events, _gaps, counts = ims.read_events(gmail, dt.date(2030, 3, 1), None, 2)
+        self.assertEqual((len(events), counts["fastwork"]), (1, 2))  # 2 = the limit: that search was cut
 
 
 if __name__ == "__main__":

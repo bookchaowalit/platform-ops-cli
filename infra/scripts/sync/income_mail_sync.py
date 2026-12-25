@@ -1654,10 +1654,10 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
         if until:
             window += f" before:{until + dt.timedelta(days=2):%Y/%m/%d}"
         ids = gmail.search(source["query"] + window, limit)
-        counts[source["platform"]] = len(ids)
         # A search of its own, so its mails never use up the room of the ones that are booked.
         listed = gmail.search(source["report_query"] + window, limit) if "report_query" in source else []
-        for message_id, report_only in [(i, False) for i in ids] + [(i, True) for i in listed]:
+        counts[source["platform"]] = max(len(ids), len(listed))  # callers compare it with limit: a cut search shows
+        for message_id in dict.fromkeys([*ids, *listed]):
             try:
                 message = gmail.message(message_id)
             except urllib.error.HTTPError as exc:
@@ -1667,8 +1667,9 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
                 counts["skipped_gone"] = counts.get("skipped_gone", 0) + 1  # deleted after the search
                 continue
             mail = mail_from_api(message, source["platform"])
-            if report_only and not sent_by(mail, source["report_only"]):
-                continue
+            report_only = sent_by(mail, source.get("report_only", ()))
+            if not report_only and message_id not in ids:
+                continue  # a lookalike
             if mail.date < start or (until and mail.date > until):
                 continue
             parsed = parse_mail(mail, source)
