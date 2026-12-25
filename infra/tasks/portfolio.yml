@@ -87,6 +87,16 @@ tasks:
     cmds:
       - python3 infra/scripts/docpack/as_is_to_be_report.py {{.CLI_ARGS}}
 
+  report:app-catalog:
+    desc: Build the application catalog for BA and SA, every application's modules, flows and details (HTML + JSON in data/generated/app-catalog)
+    cmds:
+      - python3 infra/scripts/docpack/app_catalog.py {{.CLI_ARGS}}
+
+  report:business-rules:
+    desc: Build the business rules index for BA and SA from every clone's DOCPACK rules document (HTML + JSON in data/generated/business-rules)
+    cmds:
+      - python3 infra/scripts/docpack/business_rules_report.py {{.CLI_ARGS}}
+
   docpack:cards:index:
     desc: Regenerate the personal-repo Product Card verdict index
     dir: infra

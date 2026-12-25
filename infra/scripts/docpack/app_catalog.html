@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ศูนย์รวมแอปและ flow</title>
+<meta name="claude:search" content="ศูนย์รวมแอปสำหรับ BA และ SA (application catalog): ดูว่าแต่ละแอปมีกี่ module กี่ flow แต่ละ flow มีขั้นตอน กรณีพลาด กฎ ข้อมูล หน้าจอ และ API อะไร ค้นหาได้ทุกแอป">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap">
+<style>
+:root{--bg:#f5f7f6;--panel:#fff;--fg:#18231f;--muted:#5a6963;--line:#d6deda;--accent:#0b6b57;--soft:#e3efeb;--warn:#8a5a00;--bad:#b3362d;
+--sans:"IBM Plex Sans Thai","Noto Sans Thai",system-ui,sans-serif;--mono:"IBM Plex Mono",ui-monospace,monospace}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#101614;--panel:#182120;--fg:#e4ece8;--muted:#9baaa4;--line:#2b3835;--accent:#5fc4a9;--soft:#1f322d;--warn:#e0a93a;--bad:#ee7d73;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#101614;--panel:#182120;--fg:#e4ece8;--muted:#9baaa4;--line:#2b3835;--accent:#5fc4a9;--soft:#1f322d;--warn:#e0a93a;--bad:#ee7d73;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--fg);font:400 16px/1.65 var(--sans);overflow-x:clip}
+.wrap{max-width:1240px;margin:0 auto;padding:28px max(16px,env(safe-area-inset-right,0px)) 72px max(16px,env(safe-area-inset-left,0px))}
+h1{font-size:1.75rem;line-height:1.3;margin:0 0 6px}h2{font-size:1.45rem;line-height:1.35;margin:0}h3{font-size:1.1rem;margin:0}h4{font-size:.875rem;margin:0 0 4px;color:var(--muted);font-weight:500}
+p{margin:0;overflow-wrap:anywhere}a{color:var(--accent)}ul,ol{margin:0;padding-left:22px}li{overflow-wrap:anywhere;padding:1px 0}
+.lede,.muted{color:var(--muted)}.lede{max-width:72ch}.mono{font-family:var(--mono);font-size:.86em}
+.tools{display:flex;flex-wrap:wrap;gap:10px;margin:18px 0 14px}
+input,select,button{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--muted);border-radius:8px;min-height:44px;padding:6px 12px}
+input{flex:1 1 260px}select{max-width:100%}button{cursor:pointer}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.split{display:grid;grid-template-columns:340px minmax(0,1fr);gap:28px;align-items:start}
+.list{position:sticky;top:12px;max-height:calc(100dvh - 24px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px}
+.list a{display:block;padding:10px 14px;text-decoration:none;color:inherit}.list a+a{border-top:1px solid var(--line)}.list a:hover,.list a[aria-current]{background:var(--soft)}
+.list b{display:block;font-weight:600;overflow-wrap:anywhere}.list span{color:var(--muted);font-size:.875rem}.list h3{padding:12px 14px 6px;font-size:.875rem;color:var(--muted);font-weight:500}.list p{padding:14px}
+.facts{display:flex;flex-wrap:wrap;gap:6px 26px;margin:16px 0;padding:14px 0;border-block:1px solid var(--line)}.facts div{display:flex;flex-direction:column-reverse}
+.facts strong{font-size:1.45rem;line-height:1.25;font-weight:600;font-variant-numeric:tabular-nums}.facts span{color:var(--muted);font-size:.875rem}
+.note{margin:12px 0;padding:10px 14px;background:var(--soft);border-radius:8px}.problems{color:var(--bad)}
+.mod{margin-top:30px}.mod>p{color:var(--muted);margin:2px 0 10px;max-width:72ch}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:10px}.box>details+details{border-top:1px solid var(--line)}
+summary{cursor:pointer;min-height:44px;padding:11px 16px;display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:4px 14px;align-items:baseline;list-style:none}summary::-webkit-details-marker{display:none}
+summary .mono{color:var(--accent)}summary b{font-weight:500}summary i{font-style:normal;color:var(--muted);font-size:.875rem}details[open]>summary b{font-weight:600}summary:hover{background:var(--soft)}
+.flow{padding:4px 16px 20px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 28px}.flow .full{grid-column:1/-1}.flow .path{display:block;color:var(--muted);font-family:var(--mono);font-size:.8em}
+.off{color:var(--warn)}.plain{padding:2px 16px 14px}.plain ul{columns:2 300px;column-gap:28px}.back{display:none}
+@media (max-width:860px){.split{grid-template-columns:minmax(0,1fr)}.list{position:static;max-height:none}.has-app .list,.has-app .tools,.has-app .lede{display:none}.back{display:inline-block;margin-bottom:14px}.flow{grid-template-columns:minmax(0,1fr)}
+summary{grid-template-columns:minmax(0,1fr) auto;padding:11px 14px}summary .mono{grid-column:1/-1}.facts{gap:10px 22px}}
+</style></head><body><main class="wrap">
+<h1>ศูนย์รวมแอปและ flow</h1><p class="lede" id="lede"></p>
+<div class="tools"><input id="q" type="search" placeholder="ค้นหาแอป module flow กฎ หรือ API" aria-label="ค้นหา">
+<select id="level" aria-label="ระดับข้อมูล"><option value="">ทุกระดับข้อมูล</option></select></div>
+<div class="split"><nav class="list" id="list" aria-label="รายชื่อแอป"></nav><section id="app" tabindex="-1"></section></div>
+</main><script id="data" type="application/json">__DATA__</script><script>{
+const D=JSON.parse(document.getElementById('data').textContent),$=i=>document.getElementById(i),T=D.totals;
+const L={read:'อ่านจากโค้ดละเอียด',cell:'ดึงครบจากไฟล์ประกาศ',scan:'ยังไม่ได้แยก flow'};
+const W={read:'Module และ flow มาจากการอ่านโค้ดทั้งแอป',cell:'แอปนี้สร้างจากชุดเครื่องมือกลาง Module, flow และกติกาของช่องข้อมูลจึงมาจากไฟล์ cell.yaml โดยตรง',scan:'ยังไม่ได้อ่านโค้ดเพื่อแยก module และ flow ตัวเลขด้านล่างมาจากการสแกนไฟล์เท่านั้น บางแอปเขียนในแบบที่ตัวสแกนอ่านไม่ออก จึงอาจมีมากกว่านี้'};
+const e=s=>String(s??'').replace(/[&<>"']/g,c=>'&#'+c.charCodeAt(0)+';'),n=x=>x.toLocaleString('th-TH');
+const flows=a=>a.modules.flatMap(m=>m.flows),slug=a=>a.repo.replace(/[^\w-]+/g,'-');
+$('lede').textContent=`${n(T.apps)} repo ณ ${D.generated_on} แยก flow แล้ว ${n(T.read+T.cell)} แอป รวม ${n(T.modules)} module ${n(T.flows)} flow อีก ${n(T.scan)} repo ยังเห็นแค่หน้าจอ, API และงานตั้งเวลาที่สแกนเจอ`+(D.unreadable.length?` อ่านไม่ได้ ${n(D.unreadable.length)} repo: ${D.unreadable.join(', ')}`:'');
+for(const k in L)$('level').add(new Option(`${L[k]} (${T[k]})`,k));
+const text=new Map(D.apps.map(a=>[a,JSON.stringify([a.repo,a.name,a.purpose,a.systems,a.modules,a.rules.map(r=>[r.id,r.condition,r.outcome]),a.screens,a.api,a.jobs,a.tables,a.diagram]).toLowerCase()]));
+const words=()=>$('q').value.toLowerCase().split(/\s+/).filter(Boolean),hit=(s,w)=>w.every(x=>s.includes(x));
+const found=a=>a.screens.length+a.api.length+a.jobs.length;
+const count=a=>a.level==='scan'?!found(a)?'สแกนไม่พบหน้าจอหรือ API':`${a.screens.length} หน้าจอ · ${a.api.length} API · ${a.jobs.length} งานตั้งเวลา`:`${a.modules.length} module · ${flows(a).length} flow`;
+let now=null;
+function list(){const w=words(),v=$('level').value,rows=D.apps.filter(a=>(!v||a.level===v)&&hit(text.get(a),w));let last='';
+$('list').innerHTML=rows.map(a=>(a.level!==last?`<h3>${L[last=a.level]}</h3>`:'')+`<a href="#${slug(a)}"${a===now?' aria-current="page"':''}><b>${e(a.name)}</b><span>${count(a)}</span></a>`).join('')||'<p>ไม่พบแอปที่ตรงกับคำค้น ลองใช้คำสั้นลง</p>'}
+const ul=(x,f=e,t='ul')=>`<${t}>${x.map(i=>`<li>${f(i)}</li>`).join('')}</${t}>`;
+const part=(h,x,f,t,c='')=>x.length?`<div class="${c}"><h4>${h}</h4>${ul(x,f,t)}</div>`:'';
+const url=(a,p,l)=>`https://github.com/${a.repo}/blob/${a.commit}/${p.split('/').map(encodeURIComponent).join('/')}${l?'#L'+l:''}`;
+const link=(a,p,label,l)=>`<a href="${e(url(a,p,l))}" target="_blank" rel="noopener">${e(label)}</a>`;
+function flow(a,f){const ref=r=>(r.ok?link(a,r.path,r.symbol,r.line):`<span class="problems">${e(r.symbol)} หาไม่พบ</span>`)+`<span class="path">${e(r.path)}</span>`;
+const rule=i=>{const r=f.rule_ids.includes(i)&&a.rules.find(x=>x.id===i);return r?`<span class="mono">${e(r.id)}</span> ${e(r.condition)} → ${e(r.outcome.map(o=>o.text).join(' · '))}`:e(i)};
+const mono=x=>`<span class="mono">${e(x)}</span>`,used=f.status==='ใช้งานในโค้ด';
+return `<details id="${e(f.id)}"><summary><span class="mono">${e(f.id)}</span><b>${e(f.name)}</b><i class="${used?'':'off'}">${used?`${f.steps.length} ขั้น`:e(f.status)}</i></summary><div class="flow">
+<div><h4>ใครเริ่ม</h4><p>${e(f.actor)}</p></div><div><h4>เริ่มเมื่อ</h4><p>${e(f.trigger)}</p></div>
+${part('ขั้นตอน',f.steps,e,'ol','full')}<div class="full"><h4>ผลลัพธ์</h4><p>${e(f.result)}</p></div>
+${part('เมื่อไม่สำเร็จ',f.exceptions)}${part('รายละเอียดย่อย',f.details)}${part('กฎธุรกิจ',f.rules,rule,'ul','full')}${part('ข้อมูลที่ใช้',f.data,mono)}${part('API',f.api,mono)}
+${part('หน้าจอ',f.screens,p=>link(a,p,(a.screens.find(s=>s.path===p)||{name:p}).name))}${part('โค้ด',f.code,ref)}${part('การทดสอบ',f.tests,ref)}</div></details>`}
+function group(a,h,x,f){return x.length?`<details><summary><b>${h}</b><i></i><i>${n(x.length)}</i></summary><div class="plain">${ul(x,f)}</div></details>`:''}
+function show(a){now=a;document.body.classList.toggle('has-app',!!a);list();if(!a){$('app').innerHTML='<p class="lede">เลือกแอปจากรายชื่อเพื่อดู module, flow และรายละเอียด</p>';return}
+const F=flows(a),known=a.level!=='scan',left=[...a.unclaimed.screens,...a.unclaimed.api];
+const facts=[...(known?[['module',a.modules.length],['flow',F.length]]:[]),['กฎธุรกิจ',a.rules.length],['หน้าจอ',a.screens.length],['API',a.api.length],['งานตั้งเวลา',a.jobs.length],['ตารางข้อมูล',a.tables.length]].filter((x,i)=>x[1]||(known&&i<2));
+const src=(i,l)=>i.path?link(a,i.path,l):e(l);
+$('app').innerHTML=`<button class="back" type="button" id="back">กลับไปรายชื่อแอป</button><h2>${e(a.name)}</h2><p class="muted"><a href="https://github.com/${e(a.repo)}" target="_blank" rel="noopener">${e(a.repo)}</a>${a.systems.map(s=>` · ${e(s.name)} (${e(s.status)})`).join('')}</p>
+<p style="margin-top:10px;max-width:72ch">${e(a.purpose)}</p><p class="note">${W[a.level]}${a.status?` · ${e(a.status)}`:''}</p>
+<div class="facts">${facts.map(([l,v])=>`<div><span>${l}</span><strong>${n(v)}</strong></div>`).join('')}</div>
+${a.problems.length?`<div class="problems">${ul(a.problems)}</div>`:''}${known&&left.length?`<div class="note"><b>ยังไม่มี flow รองรับ ${n(left.length)} จุด</b>${ul(left)}</div>`:''}
+${a.modules.map(m=>`<section class="mod"><h3>${e(m.name)} <span class="muted">${m.flows.length} flow</span></h3><p>${e(m.purpose)}</p><div class="box">${m.flows.map(f=>flow(a,f)).join('')}</div></section>`).join('')}
+<section class="mod"><h3>ข้อมูลดิบจากโค้ด</h3><p></p><div class="box">${group(a,'กฎธุรกิจทั้งหมด',a.rules,r=>`<span class="mono">${e(r.id)}</span> ${e(r.condition)} → ${e(r.outcome.map(o=>o.text).join(' · '))}`)}${group(a,'หน้าจอ',a.screens,s=>src(s,s.name))}${group(a,'API',a.api,s=>src(s,s.name))}${group(a,'งานตั้งเวลา',a.jobs,s=>src(s,s.name)+` ${e(s.schedule)}${s.what?`: ${e(s.what)}`:''}`)}${group(a,'ตารางข้อมูล',a.tables,s=>src(s,s.name))}${group(a,'จุดในแผนภาพกระบวนการหลัก',a.diagram,e)}${group(a,'คำถามที่โค้ดตอบไม่ได้',a.open_questions,e)}</div></section>`;
+$('back').onclick=()=>{location.hash=''};filter()}
+function route(){let h='';try{h=decodeURIComponent(location.hash.slice(1))}catch{}
+const a=D.apps.find(x=>slug(x)===h||flows(x).some(f=>f.id===h))||null;if(a!==now||!a)show(a);
+const d=a&&document.getElementById(h);if(d){d.hidden=false;d.open=true;d.scrollIntoView()}else if(a&&matchMedia('(max-width:860px)').matches)scrollTo(0,0)}
+$('q').oninput=$('level').onchange=()=>{list();filter()};
+function filter(){const w=words();if(now&&w.length)document.querySelectorAll('#app .mod .box>details[id]').forEach(d=>d.hidden=!hit(d.textContent.toLowerCase(),w)&&hit(text.get(now),w)&&[...document.querySelectorAll('#app details[id]')].some(x=>hit(x.textContent.toLowerCase(),w)));else document.querySelectorAll('#app details[id]').forEach(d=>d.hidden=false)}
+$('app').addEventListener('click',v=>{const s=v.target.closest('details[id]>summary');if(s)history.replaceState(null,'','#'+encodeURIComponent(s.parentNode.id))});
+addEventListener('hashchange',route);route();if(!now&&matchMedia('(min-width:861px)').matches&&D.apps[0])show(D.apps[0]);
+}</script></body></html>

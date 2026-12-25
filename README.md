@@ -18,6 +18,8 @@ task docs:check        # static contract guards against the architecture and kno
 task check             # docs:check + test:strict (skips block)
 task install           # npm ci for the owner CLI (tsx, typescript)
 task typecheck         # tsc --noEmit for infra/cli.ts (after task install)
+task report:app-catalog     # every application with its modules, flows and details in one page (data/generated/app-catalog)
+task report:business-rules  # business rules of every system in one searchable page (data/generated/business-rules)
 task --list            # all other tasks (platform, integrations, learning, portfolio, ...)
 ```
 
