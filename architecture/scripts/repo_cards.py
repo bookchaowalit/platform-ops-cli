@@ -100,6 +100,11 @@ def rule_cell(rule: str) -> str:
     return f"`{code(defaults(rule), 2000)}`" if rule else "—"
 
 
+def sign_in(security: dict[str, Any]) -> str:
+    """The registry's kind of sign-in with its note: "api-key" alone hides a signed webhook."""
+    return ": ".join(str(security[k]) for k in ("auth", "notes") if security.get(k))
+
+
 def note(text: str, limit: int = 1200) -> str:
     """A registry note, cut only after a whole sentence, and saying so."""
     text = re.sub(r"\s+", " ", str(text)).strip()
@@ -1282,12 +1287,17 @@ def render_card(facts: Facts, hub: Hub, edges: list[tuple[str, str, str]], findi
             store = ":".join(str(v) for v in (data.get("provider"), data.get("project")) if v) if isinstance(data, dict) else str(data)
             out.append("| " + " | ".join(cell(v, 200) for v in (
                 row["id"], row.get("status"), place, system_url(row), row.get("health"), store,
-                (extra.get("security") or {}).get("auth"), (extra.get("backup") or {}).get("status"))) + " |")
+                sign_in(extra.get("security") or {}), (extra.get("backup") or {}).get("status"))) + " |")
         for row in rows:
             if row.get("notes"):
                 out.append(f"\nRegistry note on `{row['id']}`: {note(row['notes'])}")
             if row.get("runbook"):
                 out.append(f"\nRunbook of `{row['id']}`: `{row['runbook']}`")
+    for served in hub.systems:  # an app whose data another system holds: its own tables may be the old ones
+        if served.get("status") == "online" and re.match(rf"{re.escape(name)}(?![\w-])", str(served.get("client") or "")) and served not in rows:
+            own = slug(served["repo"]["name"]) if isinstance(served.get("repo"), dict) else ""
+            link = f" ([{own}]({own}.md))" if own else ""
+            out.append(f"\n**Uses system `{served['id']}`**{link}. Registry note there: {note(served.get('notes') or 'none')}")
     if f"`{name}`" in findings:
         out.append("\n**An open finding names this repository: see [CONTRADICTIONS.md](../CONTRADICTIONS.md#open).**")
     out += ["", "## Work on it", ""]
