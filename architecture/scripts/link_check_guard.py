@@ -47,6 +47,12 @@ PLACEHOLDER_LINKS = {'url', 'URL', 'path'}
 PORTABLE_CI = os.environ.get('SOLO_REQUIRE_SIBLINGS') != '1'
 
 
+def without_code(content):
+    """Blank the code spans: `[A-Z]([a-z])` is a rule quoted from code, not a link. A line with an odd, escaped or double backtick is kept whole."""
+    return '\n'.join(re.sub(r'`[^`]*`', lambda m: ' ' * len(m.group(0)), line) if line.count('`') % 2 == 0 and '\\`' not in line and '``' not in line else line
+                     for line in content.split('\n'))
+
+
 def extract_links(filepath):
     """Extract all internal links from a markdown file."""
     links = []
@@ -56,7 +62,7 @@ def extract_links(filepath):
     except Exception:
         return links
 
-    for match in LINK_PATTERN.finditer(content):
+    for match in LINK_PATTERN.finditer(without_code(content)):
         url = match.group(2).strip()
         # Skip external links
         if any(url.startswith(p) for p in SKIP_PREFIXES):
