@@ -61,7 +61,7 @@ time). Adding a runner means running `run.sh up` for both instances.
 **Instance 2 moved to asus-pve (2026-12-10, owner decision):** Fedora (Ryzen 7 4700U, 8 threads) ran both
 containers at load 8 and 70 °C while asus-pve (Ryzen 5 7535HS, 12 threads) averaged 0.8 % CPU. `ci-runner-local-2`
 now runs in VM 210 `vivobook-s14-ci-runner` on asus-pve (SSH alias `ci-s14`, user `ci`, Docker from apt,
-5 GB / 6 CPU, VM 6 GiB with balloon floor 5 GiB, firewall group `client-dev`: internet only, no home LAN). The
+4200 MB / 6 CPU, VM 6 GiB with balloon floor 5 GiB, firewall group `client-dev`: internet only, no home LAN). The
 registrations were copied from Fedora unchanged (same `local2-*` names, no new tokens). On Fedora the old
 container is stopped with restart policy `no` and kept for rollback: to go back, stop the one on `ci-s14`
 first with `DOCKER_HOST=ssh://ci-s14 CI_RUNNER_INSTANCE=2 bash local/run.sh down` (it takes the same lock as `up`, so no automatic update runs meanwhile; set
@@ -95,11 +95,24 @@ or more); `run.sh` and `reconcile.py` both apply it, so reconcile no longer rest
 others. Every repository keeps its instance-1 runner on Fedora. Add a name to the file when a repository
 gets busy. The removed `local2-*` registrations stay offline until GitHub drops them.
 
+**Memory limit below the VM's real memory (2026-12-25):** with the balloon the guest has 5033 MB and no
+swap, so the old 5 GB (5120 MB) limit never took effect: a big `next build` used up the whole VM, which then
+read the disk at 420 MB/s and answered neither SSH nor the guest agent. It hung three times that day. At
+4200 MB the VM should stay up. The limit is for the whole container: when its jobs together need more, the
+kernel kills a process of any one of them, so a small job can fail too; run it again. Keep `CI_RUNNER_MEMORY` at least
+800 MB below `free -m` in the guest. If it hangs all the same: `timeout 8 qm agent 210 ping` on asus-pve
+fails; read `pvenode task list --vmid 210 --source all` first (another session may be acting or have just
+acted), ping once more, and reset with `qm reset 210` only when `ssh ci-s14 uptime` gets no answer either:
+a stopped guest agent alone is not a hang, and a reset cuts running jobs. To raise the limit again, first raise the VM's balloon
+minimum (not only `memory`) until `free -m` shows 800 MB more than the new limit, then in the guest (`ssh ci-s14`):
+`docker update --memory 5g --memory-swap 5g ci-runner-local-2`, and use the same `CI_RUNNER_MEMORY` the next
+time the container is made (`local/run.sh`).
+
 **Work folder in RAM on VM 210 (2026-12-11):** `ci-runner-local-2` runs with
 `CI_RUNNER_WORK_TMPFS=2g`, so `/_work` is a 2 GB tmpfs. Each job checks out and installs its dependencies
 there and deletes them afterwards. On disk that wrote 140-300 GB a day to asus-pve's only SSD; a rerun of
 four security-scan jobs then wrote about 0.2 GB in total. The tmpfs counts toward the container's 5 GB
-memory limit. A job that needs more than 2 GB of checkout fails with "No space left on device": raise the
+memory limit (4200 MB since 2026-12-25, see below). A job that needs more than 2 GB of checkout fails with "No space left on device": raise the
 size, or leave the variable unset to go back to disk. Caches (`/root/.cache`, `/root/.npm`,
 `/opt/hostedtoolcache`) stay on disk, because `JOB_CLEANUP=off` keeps them between jobs.
 
