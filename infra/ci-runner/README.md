@@ -101,8 +101,8 @@ read the disk at 420 MB/s and answered neither SSH nor the guest agent. It hung 
 4200 MB the kernel kills the job that is too big and the VM stays up. Keep `CI_RUNNER_MEMORY` at least
 800 MB below `free -m` in the guest. If it hangs all the same: `timeout 8 qm agent 210 ping` on asus-pve
 fails; read `pvenode task list --vmid 210 --source all` first (another session may be acting or have just
-acted), ping once more, then `qm reset 210`. To raise the limit again, first give the guest at least
-800 MB more memory than the new limit, then in the guest (`ssh ci-s14`):
+acted), ping once more, then `qm reset 210`. To raise the limit again, first raise the VM's balloon
+minimum (not only `memory`) until `free -m` shows 800 MB more than the new limit, then in the guest (`ssh ci-s14`):
 `docker update --memory 5g --memory-swap 5g ci-runner-local-2`.
 
 **Work folder in RAM on VM 210 (2026-12-11):** `ci-runner-local-2` runs with
