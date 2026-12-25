@@ -5,12 +5,16 @@ Every customer, amount and message here is made up (this repository is public).
 """
 from __future__ import annotations
 
+import atexit
 import contextlib
 import datetime as dt
 import io
 import json
+import shutil
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -20,6 +24,8 @@ import customer_success as cs  # noqa: E402
 
 NOW = dt.datetime(2030, 3, 6, 12, 0, tzinfo=cs.BANGKOK)  # a Wednesday
 TODAY = NOW.date()
+cs.STATE_FILE = Path(tempfile.mkdtemp(prefix="customer-success-")) / "state.json"  # never the real one
+atexit.register(shutil.rmtree, cs.STATE_FILE.parent, ignore_errors=True)
 EXAMPLE = ROOT / "infra/templates/customer-success/customer-register.example.yaml"
 
 
@@ -54,8 +60,13 @@ class Register(unittest.TestCase):
                     "- {id: demo, status: active}\n- {id: demo, status: past}"):
             with self.subTest(bad), self.assertRaises(cs.RegisterError):
                 register(bad)
-        with self.assertRaises(cs.RegisterError):
-            cs.load_register("customers: []")
+        for bad in ("customers: []", "schema: customer-register.v1\ncustomers: []",
+                    "schema: customer-register.v1\ncustomer:\n- {id: demo, status: active}"):
+            with self.subTest(bad), self.assertRaises(cs.RegisterError):
+                cs.load_register(bad)
+
+    def test_an_id_of_digits_stays_text(self):
+        self.assertEqual(register("- {id: 1234, status: active}")["customers"][0]["id"], "1234")
 
 
 class Money(unittest.TestCase):
@@ -72,9 +83,30 @@ class Money(unittest.TestCase):
         customers = register("- {id: one-shop, match: [shop], status: past}", "- {id: two-shop, match: [big shop], status: past}")["customers"]
         self.assertEqual(cs.assign_payments(customers, [row(1, "2030-02-01", 5, description="big shop")]), ({}, [1]))
 
+    def test_refunds_and_disputes_count_against_the_payment(self):
+        customers = register(SHOP)["customers"]
+        rows = [row(1, "2030-02-01", 1000, client_id=101), row(2, "2030-02-02", -100, entry_type="adjustment", adjusts_revenue_id=1),
+                row(3, "2030-02-03", -200, entry_type="refund", adjusts_revenue_id=2),  # a chain: refund of the corrected row
+                row(4, "2030-02-04", 500, client_id=101), row(5, "2030-02-05", -500, entry_type="dispute", adjusts_revenue_id=4),
+                row(6, "2030-02-05", -9, entry_type="refund")]
+        paid, orphans = cs.assign_payments(customers, rows)
+        self.assertEqual([(p["id"], p["amount"]) for p in paid["demo-shop"]], [(1, 700)])
+        self.assertEqual(orphans, [6])
+
+    def test_a_row_of_another_crm_client_is_never_matched_by_text(self):
+        customers = register("- {id: one-shop, match: [demo shop], status: past}")["customers"]
+        self.assertEqual(cs.assign_payments(customers, [row(1, "2030-02-01", 5, client_id=202, description="demo shop")]), ({}, [1]))
+
+    def test_a_one_time_fee_is_not_recurring(self):
+        data = register("- {id: demo-shop, crm_client: 101, status: active, cycle_months: 1, one_off: [2]}")
+        rows = [row(1, "2030-02-10", 1000, client_id=101), row(2, "2030-03-01", 5000, client_id=101)]
+        report = cs.build_report(data, rows, [], NOW)
+        self.assertEqual((report["metrics"]["mrr"], report["metrics"]["income"]), (1000, 6000))
+        self.assertEqual(report["lines"][0]["renewal"], dt.date(2030, 3, 10))
+
     def test_renewal_is_the_term_or_one_cycle_after_the_last_payment(self):
         shop = register(SHOP)["customers"][0]
-        paid = [{"date": dt.date(2030, 1, 31), "amount": 1}]
+        paid = [{"id": 1, "date": dt.date(2030, 1, 31), "amount": 1}]
         self.assertEqual(cs.next_renewal(shop, paid), dt.date(2030, 2, 28))
         self.assertEqual(cs.next_renewal(shop | {"term_end": dt.date(2030, 6, 30)}, paid), dt.date(2030, 6, 30))
         self.assertIsNone(cs.next_renewal(shop | {"status": "past"}, paid))
@@ -125,6 +157,19 @@ class Tickets(unittest.TestCase):
         self.assertEqual(groups["price"]["decisions"], ["42"])
 
 
+    def test_one_customer_under_two_names_counts_once(self):
+        customers = register(SHOP)["customers"]
+        said = [cs.parse_ticket(task(n, ["type:feedback", f"cust:{who}", "theme:csv"], "2030-02-04T03:00:00Z"), NOW)
+                for n, who in ((1, "demo-shop"), (2, "crm-income:101"))]
+        self.assertEqual(cs.feedback_groups(said, TODAY, customers)[0]["customers"], 1)
+
+    def test_closing_without_an_answer_on_record_is_not_an_answer_in_time(self):
+        quick = cs.parse_ticket(task(1, [], "2030-03-05T04:00:00Z", priority=1, status="done", completed_at="2030-03-05T05:00:00Z"), NOW)
+        self.assertIsNone(quick["first_ok"])
+        slow = cs.parse_ticket(task(2, [], "2030-03-04T04:00:00Z", priority=1, status="done", completed_at="2030-03-05T05:00:00Z"), NOW)
+        self.assertIs(slow["first_ok"], False)
+
+
 class Scores(unittest.TestCase):
     def shop(self, **extra):
         return register(SHOP)["customers"][0] | extra
@@ -132,17 +177,21 @@ class Scores(unittest.TestCase):
     def test_no_data_is_never_a_good_score(self):
         got = cs.health(self.shop(), [], [], TODAY)
         self.assertEqual((got["score"], got["band"], got["coverage"]), (None, "unknown", 0))
-        paid = [{"date": dt.date(2030, 3, 1), "amount": 1}]
+        paid = [{"id": 1, "date": dt.date(2030, 3, 1), "amount": 1}]
         self.assertEqual(cs.health(self.shop(), paid, [], TODAY)["band"], "unknown")  # 30% known only
 
+    def test_an_old_matter_says_nothing_about_support_now(self):
+        old = cs.parse_ticket(task(1, ["type:feedback", "history"], "2030-03-04T03:00:00Z", status="done"), NOW)
+        self.assertIsNone(cs.health(self.shop(), [], [old], TODAY)["parts"]["support"])
+
     def test_healthy_and_unhealthy(self):
-        paid = [{"date": dt.date(2030, 3, 1), "amount": 1}]
+        paid = [{"id": 1, "date": dt.date(2030, 3, 1), "amount": 1}]
         good = self.shop(ratings=[{"date": TODAY, "stars": 5.0}], results={"trend": "up", "as_of": TODAY, "note": ""},
                          last_contact=TODAY)
         self.assertEqual(cs.health(good, paid, [], TODAY)["band"], "green")
         bad = self.shop(ratings=[{"date": TODAY, "stars": 2.0}], results={"trend": "down", "as_of": TODAY, "note": ""},
                         last_contact=dt.date(2030, 1, 1))
-        self.assertEqual(cs.health(bad, [{"date": dt.date(2030, 1, 1), "amount": 1}], [], TODAY)["band"], "red")
+        self.assertEqual(cs.health(bad, [{"id": 1, "date": dt.date(2030, 1, 1), "amount": 1}], [], TODAY)["band"], "red")
 
     def test_an_old_results_note_is_no_data(self):
         old = self.shop(results={"trend": "down", "as_of": dt.date(2030, 1, 1), "note": ""})
@@ -192,6 +241,9 @@ class Tasks:
         self.written.append((source, external_id, fields))
         return "created", 7
 
+    def find_external(self, source, external_id):
+        return next((w for w in self.written if w[:2] == (source, external_id)), None)
+
     def complete(self, number):
         self.written.append(("complete", number))
 
@@ -227,6 +279,13 @@ class Commands(unittest.TestCase):
         self.assertGreaterEqual(line["health"]["score"], 75)
         won_back = cs.render(report).split("## ลูกค้าเก่าที่ชวนกลับได้")[1].split("##")[0]
         self.assertNotIn("demo-lesson", won_back)  # no follow_up written: not someone to contact
+
+    def test_little_known_is_not_reported_as_low_risk(self):
+        report = cs.build_report(register("- {id: demo-shop, crm_client: 101, status: active}"),
+                                 [row(1, "2030-03-01", 1000, client_id=101)], [], NOW)
+        self.assertEqual(report["lines"][0]["health"]["band"], "unknown")
+        line = next(x for x in cs.render(report).splitlines() if x.startswith("| demo-shop"))
+        self.assertIn("ยังบอกไม่ได้", line)
 
     def test_a_source_that_fails_publishes_nothing(self):
         for text, rows in ((self.TEXT, None), (None, self.ROWS), ("schema: other", self.ROWS)):
@@ -267,6 +326,35 @@ class Commands(unittest.TestCase):
                                          "--title", "x", "--yes"], store=Store(self.TEXT), tasks=Tasks())
         self.assertEqual(code, 2)
         self.assertIn("not in the register", err)
+
+    def test_two_records_at_once_get_two_numbers(self):
+        class Shared(Tasks):
+            def list(self, **filters):
+                found = [{"external_id": w[1]} for w in self.written if w[0] == "support"]
+                time.sleep(0.05)  # long enough for the other writer to read the same list without the lock
+                return found
+
+        tasks = Shared()
+        args = ["record", "--type", "feedback", "--customer", "demo-shop", "--channel", "chat", "--title", "x", "--yes"]
+        workers = [threading.Thread(target=cs.main, args=(args,), kwargs={"store": Store(self.TEXT), "tasks": tasks, "now": NOW})
+                   for _ in range(3)]
+        with contextlib.redirect_stdout(io.StringIO()):
+            for w in workers:
+                w.start()
+            for w in workers:
+                w.join()
+        self.assertEqual(sorted(w[1] for w in tasks.written), [f"SUP-20300306-00{n}" for n in (1, 2, 3)])
+
+    def test_what_does_not_fit_in_one_alert_is_told_later(self):
+        steps = [f"- {{id: demo-{n}, status: active, next_step: {{what: {'x' * 900}, due: 2030-03-01}}}}" for n in range(12)]
+        report, sent = cs.build_report(register(*steps), [], [], NOW), []
+        with tempfile.TemporaryDirectory() as folder:
+            state = Path(folder) / "state.json"
+            for _day in range(3):
+                cs.send_alert(report, state_file=state, queue=lambda f: (sent.append(f["message"]), ("created", {}))[1])
+                report["today"] += dt.timedelta(days=1)
+        self.assertTrue(all(len(m) <= cs.MESSAGE_LIMIT for m in sent))
+        self.assertEqual([sum(f"demo-{n}:" in m for m in sent) for n in range(12)], [1] * 12)
 
     def test_the_owner_is_told_once(self):
         data = cs.load_register(self.TEXT)

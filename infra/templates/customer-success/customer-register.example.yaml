@@ -13,6 +13,7 @@ customers:
     status: active                # active | past | trial
     services: [SEO-2]             # codes of the service and price list
     cycle_months: 1               # 0 or missing: not a recurring service
+    one_off: [12]                 # ledger rows that are not the monthly fee, e.g. a set-up fee
     term_end: 2030-03-31          # end of the agreed term; without it, one cycle after the last payment
     offer: drafted                # renewal offer: none | drafted | sent | accepted | declined
     ratings:

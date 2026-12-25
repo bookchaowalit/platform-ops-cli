@@ -22,13 +22,15 @@ from __future__ import annotations
 
 import argparse
 import calendar
+import contextlib
 import datetime as dt
+import fcntl
 import json
 import re
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 from zoneinfo import ZoneInfo
 
 import yaml
@@ -68,6 +70,7 @@ OFFER_WINDOW = 7      # days before it that a missing offer becomes an alert (de
 PENDING_DAYS = 14
 UNDECIDED_DAYS = 14
 CONCENTRATION = 0.5
+MESSAGE_LIMIT = 7900
 
 
 class RegisterError(ValueError):
@@ -104,26 +107,31 @@ def load_register(text: str) -> dict[str, Any]:
         raise RegisterError(f"the register is not valid YAML: {str(exc).splitlines()[0]}") from None
     if not isinstance(raw, dict) or raw.get("schema") != SCHEMA:
         raise RegisterError(f"the register needs schema: {SCHEMA}")
-    known = {"id", "name", "crm_client", "match", "line", "product", "status", "services", "cycle_months", "term_end",
+    if set(raw) - {"schema", "holidays", "customers"}:
+        raise RegisterError(f"unknown top-level fields {sorted(set(raw) - {'schema', 'holidays', 'customers'}, key=str)}")
+    if not isinstance(raw.get("customers"), list) or not raw["customers"]:
+        raise RegisterError("the register has no customers")
+    known = {"id", "name", "crm_client", "match", "one_off", "line", "product", "status", "services", "cycle_months", "term_end",
              "offer", "ratings", "results", "last_contact", "risks", "next_step", "follow_up"}
     customers, seen = [], set()
-    for index, item in enumerate(raw.get("customers") or []):
+    for index, item in enumerate(raw["customers"]):
         where = f"customers[{index}]"
         if not isinstance(item, dict) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", str(item.get("id") or "")):
             raise RegisterError(f"{where}: needs an id in small letters, digits and dashes")
-        where = item["id"]
+        where = str(item["id"])
         if where in seen:
             raise RegisterError(f"{where}: listed twice")
         seen.add(where)
         if set(item) - known:
             raise RegisterError(f"{where}: unknown fields {sorted(set(item) - known)}")
-        c = dict(item)
+        c = {**item, "id": where}
         c["name"] = str(item.get("name") or where)
         c["status"] = _choice(item.get("status"), STATUSES, f"{where}.status")
         c["match"] = [str(m).lower() for m in item.get("match") or []]
         if any(len(m) < 4 for m in c["match"]):
             raise RegisterError(f"{where}.match: a text under 4 characters matches too much")
         c["cycle_months"] = int(item.get("cycle_months") or 0)
+        c["one_off"] = {int(n) for n in item.get("one_off") or []}  # ledger rows that are not the cycle's fee
         c["term_end"] = as_date(item.get("term_end"), f"{where}.term_end")
         c["last_contact"] = as_date(item.get("last_contact"), f"{where}.last_contact")
         c["offer"] = _choice(item.get("offer") or "none", OFFERS, f"{where}.offer")
@@ -159,32 +167,49 @@ def add_months(day: dt.date, months: int) -> dt.date:
 def assign_payments(customers: list[dict[str, Any]], rows: list[dict[str, Any]]) -> tuple[dict[str, list[dict]], list[int]]:
     """(customer id -> payments oldest first, ids of the revenue rows that belong to nobody).
 
-    Corrections are added to the row they correct. A row goes to its CRM client, else to the one
-    customer whose ``match`` text is in it; two customers that match the same row leave it unassigned."""
+    Adjustments, refunds and dispute rows (signed as stored) are added to the revenue row their chain leads
+    to; a payment that was given back in full is no purchase. A row goes to its CRM client; only a row without
+    one goes to the single customer whose ``match`` text is in it (two that match leave it unassigned)."""
     by_client = {int(c["crm_client"]): c["id"] for c in customers if c.get("crm_client")}
     net: dict[int, float] = defaultdict(float)
-    for r in rows:
-        if r.get("entry_type") == "adjustment" and r.get("adjusts_revenue_id"):
-            net[int(r["adjusts_revenue_id"])] += float(r["amount"])
-    out: dict[str, list[dict]] = defaultdict(list)
+    by_id = {int(r["id"]): r for r in rows}
     orphans = []
+    for r in rows:
+        if (r.get("entry_type") or "revenue") == "revenue":
+            continue
+        root, seen = r, set()
+        while root and (root.get("entry_type") or "revenue") != "revenue" and int(root["id"]) not in seen:
+            seen.add(int(root["id"]))
+            root = by_id.get(int(root.get("adjusts_revenue_id") or 0))
+        if root and (root.get("entry_type") or "revenue") == "revenue":
+            net[int(root["id"])] += float(r["amount"])
+        else:
+            orphans.append(int(r["id"]))
+    out: dict[str, list[dict]] = defaultdict(list)
     for r in rows:
         if (r.get("entry_type") or "revenue") != "revenue":
             continue
         owner = by_client.get(int(r["client_id"])) if r.get("client_id") else None
-        if owner is None:
+        if owner is None and not r.get("client_id"):
             text = " ".join(str(r.get(k) or "") for k in ("idempotency_key", "description", "source_name")).lower()
             hits = [c["id"] for c in customers if any(m in text for m in c["match"])]
             owner = hits[0] if len(hits) == 1 else None
         if owner is None:
             orphans.append(int(r["id"]))
             continue
+        amount = round(float(r["amount"]) + net[int(r["id"])], 2)
+        if amount <= 0:
+            continue
         out[owner].append({"id": int(r["id"]), "date": dt.date.fromisoformat(str(r["revenue_date"])[:10]),
-                           "amount": round(float(r["amount"]) + net[int(r["id"])], 2),
+                           "amount": amount,
                            "currency": (r.get("currency") or "THB").upper(), "received": bool(r.get("received"))})
     for payments in out.values():
         payments.sort(key=lambda p: (p["date"], p["id"]))
     return dict(out), sorted(orphans)
+
+
+def cycle_payments(customer: dict[str, Any], payments: list[dict]) -> list[dict]:
+    return [p for p in payments if p["id"] not in customer["one_off"]]
 
 
 def next_renewal(customer: dict[str, Any], payments: list[dict]) -> dt.date | None:
@@ -193,8 +218,9 @@ def next_renewal(customer: dict[str, Any], payments: list[dict]) -> dt.date | No
         return None
     if customer["term_end"]:
         return customer["term_end"]
-    if customer["cycle_months"] and payments:
-        return add_months(payments[-1]["date"], customer["cycle_months"])
+    paid = cycle_payments(customer, payments)
+    if customer["cycle_months"] and paid:
+        return add_months(paid[-1]["date"], customer["cycle_months"])
     return None
 
 
@@ -256,10 +282,10 @@ def parse_ticket(task: dict[str, Any], now: dt.datetime, holidays: set[dt.date] 
         "customer": _tag(tags, "cust:"), "product": _tag(tags, "product:"), "theme": _tag(tags, "theme:"),
         "roadmap": _tag(tags, "roadmap:"), "priority": priority, "opened": opened, "open": is_open,
         "csat": int(csat) if csat and csat.isdigit() and 1 <= int(csat) <= 5 else None, "reopened": "reopened" in tags,
-        # None = still inside the limit without an answer yet: neither met nor broken.
-        "first_ok": first <= first_limit if not past and (responded or closed or first > first_limit) else None,
+        # None = no answer on record and still inside the limit: neither met nor broken.
+        "first_ok": None if past or (not responded and first <= first_limit) else first <= first_limit,
         "fix_ok": None if past or fix_limit is None or (solved is None and fix <= fix_limit) else fix <= fix_limit,
-        "waiting": "wait:customer" in tags,
+        "waiting": "wait:customer" in tags, "history": past,
     }
 
 
@@ -276,7 +302,8 @@ def share(values: list[bool | None]) -> tuple[int, int]:
     return sum(judged), len(judged)
 
 
-def feedback_groups(tickets: list[dict[str, Any]], today: dt.date) -> list[dict[str, Any]]:
+def feedback_groups(tickets: list[dict[str, Any]], today: dt.date,
+                    customers: list[dict[str, Any]] = ()) -> list[dict[str, Any]]:
     """Customer voice per product and theme, and whether the roadmap has an answer yet.
 
     A group goes to the roadmap review when two customers say the same thing, or one complains."""
@@ -286,7 +313,7 @@ def feedback_groups(tickets: list[dict[str, Any]], today: dt.date) -> list[dict[
             groups[(t["product"] or "ไม่ระบุ", t["theme"] or "ไม่ระบุ")].append(t)
     out = []
     for (product, theme), items in sorted(groups.items()):
-        people = {t["customer"] or t["ref"] for t in items}
+        people = {ticket_customer(t, customers) or t["customer"] or t["ref"] for t in items}
         decisions = sorted({t["roadmap"] for t in items if t["roadmap"]})
         complaint = any(t["type"] == "complaint" for t in items)
         waiting = (today - min(t["opened"].date() for t in items)).days
@@ -303,8 +330,9 @@ def feedback_groups(tickets: list[dict[str, Any]], today: dt.date) -> list[dict[
 def health(customer: dict[str, Any], payments: list[dict], tickets: list[dict[str, Any]], today: dt.date) -> dict[str, Any]:
     """0-100 from the parts that have data. ``coverage`` says how much of the score is known."""
     parts: dict[str, float | None] = dict.fromkeys(WEIGHTS)
-    if payments and customer["cycle_months"]:
-        late = (today - add_months(payments[-1]["date"], customer["cycle_months"])).days
+    paid = cycle_payments(customer, payments)
+    if paid and customer["cycle_months"]:
+        late = (today - add_months(paid[-1]["date"], customer["cycle_months"])).days
         parts["payment"] = 100 if late <= 0 else 70 if late <= 7 else 35 if late <= 30 else 0
     elif payments:
         parts["payment"] = 100 if len(payments) >= 2 else 70
@@ -312,9 +340,10 @@ def health(customer: dict[str, Any], payments: list[dict], tickets: list[dict[st
     stars += [t["csat"] for t in tickets if t["csat"]]
     if stars:
         parts["satisfaction"] = max(0.0, (sum(stars) / len(stars) - 1) / 4 * 100)
-    if tickets:
-        broken = sum(1 for t in tickets if t["first_ok"] is False or t["fix_ok"] is False)
-        complaints = sum(1 for t in tickets if t["type"] == "complaint" and t["open"])
+    live = [t for t in tickets if not t["history"]]
+    if live:
+        broken = sum(1 for t in live if t["first_ok"] is False or t["fix_ok"] is False)
+        complaints = sum(1 for t in live if t["type"] == "complaint" and t["open"])
         parts["support"] = max(0, 100 - 25 * broken - 40 * complaints)
     results = customer["results"]
     if results and (today - results["as_of"]).days <= RESULTS_FRESH:
@@ -387,15 +416,15 @@ def build_report(register: dict[str, Any], rows: list[dict[str, Any]], tasks: li
                 else:
                     foreign[p["currency"]] += p["amount"]
         own = [t for t in tickets if ticket_customer(t, customers) == c["id"]]
-        renewal = next_renewal(c, mine)
+        renewal, fees = next_renewal(c, mine), cycle_payments(c, mine)
         level, why = churn(c, mine, own, renewal, today) if c["status"] != "past" else ("-", [])
         score = health(c, mine, own, today) if c["status"] != "past" else None
         if score and score["band"] == "green" and level == "high":
             score["band"] = "yellow"  # good history does not make a customer who may leave a green one
         lines.append({"customer": c, "payments": mine, "tickets": own, "renewal": renewal, "health": score,
                       "churn": level, "why": why,
-                      "mrr": round(mine[-1]["amount"] / c["cycle_months"], 2)
-                      if c["status"] == "active" and c["cycle_months"] and mine and mine[-1]["currency"] == "THB" else 0.0,
+                      "mrr": round(fees[-1]["amount"] / c["cycle_months"], 2)
+                      if c["status"] == "active" and c["cycle_months"] and fees and fees[-1]["currency"] == "THB" else 0.0,
                       "pending": [p for p in mine if not p["received"] and (today - p["date"]).days > PENDING_DAYS]})
     buyers = [x for x in lines if x["payments"]]
     total = sum(income.values())
@@ -409,7 +438,7 @@ def build_report(register: dict[str, Any], rows: list[dict[str, Any]], tasks: li
     csat = [t["csat"] for t in tickets if t["csat"] and t["opened"].date() > year_ago]
     return {
         "today": today, "lines": lines, "tickets": tickets, "orphans": orphans,
-        "feedback": feedback_groups(tickets, today),
+        "feedback": feedback_groups(tickets, today, customers),
         "metrics": {
             "mrr": sum(x["mrr"] for x in lines), "income": total, "foreign": dict(foreign),
             "recurring_share": recurring / total if total else None,
@@ -470,10 +499,12 @@ def render(report: dict[str, Any]) -> str:
         c, h, step = x["customer"], x["health"], x["customer"]["next_step"]
         score = f" {h['score']}" if h["band"] != "unknown" else ""
         plan = "**ยังไม่กำหนด**"
+        # No warning sign found is only good news when enough is known about the customer.
+        risk = "ยังบอกไม่ได้" if h["band"] == "unknown" and x["churn"] == "low" else CHURN_TH[x["churn"]]
         if step:
             plan = cell(step["what"] + (f" (ภายใน {step['due']})" if step["due"] else ""))
         out.append(f"| {cell(c['name'])} | {cell(', '.join(c.get('services') or []))} | {BAND_TH[h['band']]}{score} "
-                   f"| {h['coverage']}% | {CHURN_TH[x['churn']]} | {cell('; '.join(x['why']))} "
+                   f"| {h['coverage']}% | {risk} | {cell('; '.join(x['why']))} "
                    f"| {plan} |")
     missing = [f"- {cell(x['customer']['name'])}: ยังไม่มีข้อมูล {', '.join(PART_TH[k] for k in x['health']['missing'])}"
                for x in lines if x["health"] and x["health"]["missing"]]
@@ -562,15 +593,21 @@ def send_alert(report: dict[str, Any], *, state_file: Path | None = None,
         return "already alerted today"
     if queue is None:
         from income_mail_sync import _queue_notification as queue  # noqa: PLC0415
-    message = "\n".join(["เรื่องลูกค้าที่ต้องดู (ยังไม่ได้ส่งอะไรถึงลูกค้า):", *[f"• {v}" for v in new.values()],
-                         f"สรุปเต็ม: knowledge-base {STATUS_PATH}"])
-    outcome, _entry = queue({"title": "ลูกค้า: ต่ออายุ ความเสี่ยง และเรื่องค้าง", "message": message[:7900],
+    head, tail = "เรื่องลูกค้าที่ต้องดู (ยังไม่ได้ส่งอะไรถึงลูกค้า):", f"สรุปเต็ม: knowledge-base {STATUS_PATH}"
+    sent, size = {}, len(head) + len(tail) + 2
+    for key, line in new.items():  # what does not fit is told the next day, not dropped
+        line = f"• {line[:1000]}"
+        if size + len(line) + 1 > MESSAGE_LIMIT:
+            break
+        sent[key], size = line, size + len(line) + 1
+    message = "\n".join([head, *sent.values(), tail])
+    outcome, _entry = queue({"title": "ลูกค้า: ต่ออายุ ความเสี่ยง และเรื่องค้าง", "message": message,
                              "notification_type": "platform_check", "severity": "warning", "channel": "console",
-                             "metadata": {"source": "customer_success", "items": len(new)},
+                             "metadata": {"source": "customer_success", "items": len(sent)},
                              "dedupe_key": f"customer-success:{today}"})
     state_file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    state_file.write_text(json.dumps({"notified": sorted(told | set(items)), "last_alert": today}, indent=1), encoding="utf-8")
-    return f"alert {outcome} ({len(new)} items)"
+    state_file.write_text(json.dumps({"notified": sorted(told | set(sent)), "last_alert": today}, indent=1), encoding="utf-8")
+    return f"alert {outcome} ({len(sent)} items)"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -601,6 +638,16 @@ def ticket_fields(args: argparse.Namespace, customers: list[dict[str, Any]], num
         received = received if received.tzinfo else received.replace(tzinfo=BANGKOK)
         fields["notes"] = f"{received.isoformat(timespec='minutes')} received via {args.channel}"
     return fields
+
+
+@contextlib.contextmanager
+def record_lock(path: Path | None = None) -> Iterator[None]:
+    """One writer at a time on this machine: the ticket number is read, then used."""
+    path = path or STATE_FILE.parent / "record.lock"
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with path.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
 
 
 def next_ticket_id(tasks: list[dict[str, Any]], today: dt.date) -> str:
@@ -669,20 +716,24 @@ def main(argv: list[str] | None = None, *, store: Any = None, ledger: Any = None
         print(f"customer_success: not written, a source cannot be read ({type(exc).__name__}{detail})", file=sys.stderr)
         return 2
     if args.command == "record":
-        number = next_ticket_id(tickets, now.astimezone(BANGKOK).date())
+        today = now.astimezone(BANGKOK).date()
         try:
-            fields = ticket_fields(args, register["customers"], number)
+            with record_lock() if args.yes else contextlib.nullcontext():
+                number = next_ticket_id(tasks.list(project="support") if args.yes else tickets, today)
+                fields = ticket_fields(args, register["customers"], number)
+                print(json.dumps({"ticket": number, **fields}, ensure_ascii=False, indent=2))
+                if not args.yes:
+                    print("dry run: add --yes to write it")
+                    return 0
+                if tasks.find_external("support", number):  # taken from another machine since the list was read
+                    raise RegisterError(f"{number} was just taken, run it again")
+                outcome, task = tasks.upsert_external("support", number, fields)
         except RegisterError as exc:
             print(f"customer_success: {exc}", file=sys.stderr)
             return 2
-        print(json.dumps({"ticket": number, **fields}, ensure_ascii=False, indent=2))
-        if args.yes:
-            outcome, task = tasks.upsert_external("support", number, fields)
-            if args.history:
-                tasks.complete(task)
-            print(f"{outcome}: {number} (task {task}){', closed' if args.history else ''}")
-        else:
-            print("dry run: add --yes to write it")
+        if args.history:
+            tasks.complete(task)
+        print(f"{outcome}: {number} (task {task}){', closed' if args.history else ''}")
         return 0
     report = build_report(register, rows, tickets, now)
     text = render(report)
