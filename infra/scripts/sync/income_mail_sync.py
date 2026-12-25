@@ -122,9 +122,10 @@ SOURCES: list[dict[str, Any]] = [
     {
         "platform": "fastwork", "label": "Fastwork", "currency": "THB",
         # fastwork.co is closing and sellers move to fastwork.com, whose sender address is not known yet:
-        # the whole new domain is searched, and what no rule reads is reported as unread.
+        # the whole new domain is searched, but its mail is only listed as unread for now. Both domains may
+        # tell the same payment, so book from the new one only after its real mails were looked at.
         "query": "from:(hello@fastwork.co OR fastwork.com)",
-        "senders": ("hello@fastwork.co", "fastwork.com"),
+        "senders": ("hello@fastwork.co",), "report_only": ("fastwork.com",),
         "rules": [
             {"stage": "ignore", "subject": r"ฟรีแลนซ์\s.*ได้ส่งงานให้คุณ",
              "why": "the owner hired a freelancer here (an expense, not income)"},
@@ -303,16 +304,13 @@ def mail_from_api(message: dict[str, Any], platform: str) -> Mail:
     return Mail(message["id"], platform, date, headers.get("subject", ""), message_text(message), sender)
 
 
-def from_source(mail: Mail, source: dict[str, Any]) -> bool:
-    """Whether the sender is one the source names: a full address, or a domain with its subdomains.
+def sent_by(mail: Mail, names: Iterable[str]) -> bool:
+    """Whether the sender is one of ``names``: a full address, or a domain with its subdomains.
 
     Gmail matches ``from:`` on words, so a lookalike (fastwork.com.example.org) can come back too."""
-    allowed = source.get("senders")
-    if not allowed:
-        return True
     domain = mail.sender.rpartition("@")[2]
     return any(mail.sender == name if "@" in name else domain == name or domain.endswith("." + name)
-               for name in allowed)
+               for name in names)
 
 
 def parse_mail(mail: Mail, source: dict[str, Any]) -> Event | str | None:
@@ -1644,33 +1642,6 @@ class Gmail:
         raise AssertionError("unreachable")
 
 
-def split_twins(read: list[tuple[Event, Mail]], source: dict[str, Any]) -> tuple[list[Event], list[Mail]]:
-    """The events to use, and the mails a person must look at.
-
-    While a platform moves, its old and new domain may both send the same news. A mail from a later name
-    in ``senders`` that says what one from the first name said, at most a day apart, is not used: with the
-    same order code it is a copy; without a code it may also be a second equal payment, so it is reported.
-    """
-    first = (source.get("senders") or ("",))[0]
-
-    def news(event: Event) -> tuple[Any, ...]:
-        return (event.stage, event.amount, event.currency, event.ref, event.buyer, event.work)
-
-    old: dict[tuple[Any, ...], list[dt.date]] = {}
-    for event, mail in read:
-        if mail.sender == first:
-            old.setdefault(news(event), []).append(event.date)
-    kept: list[Event] = []
-    twins: list[Mail] = []
-    for event, mail in read:
-        if not first or mail.sender == first or not any(
-                abs((event.date - day).days) <= 1 for day in old.get(news(event), [])):
-            kept.append(event)
-        elif not event.ref:
-            twins.append(mail)
-    return kept, twins
-
-
 def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int, *,
                 sources: Iterable[dict[str, Any]] | None = None
                 ) -> tuple[list[Event], list[dict[str, Any]], dict[str, int]]:
@@ -1685,7 +1656,6 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
             query += f" before:{until + dt.timedelta(days=2):%Y/%m/%d}"
         ids = gmail.search(query, limit)
         counts[source["platform"]] = len(ids)
-        read: list[tuple[Event, Mail]] = []
         for message_id in ids:
             try:
                 message = gmail.message(message_id)
@@ -1696,19 +1666,18 @@ def read_events(gmail: Gmail, since: dt.date, until: dt.date | None, limit: int,
                 counts["skipped_gone"] = counts.get("skipped_gone", 0) + 1  # deleted after the search
                 continue
             mail = mail_from_api(message, source["platform"])
-            if not from_source(mail, source):
+            report_only = sent_by(mail, source.get("report_only", ()))
+            if source.get("senders") and not report_only and not sent_by(mail, source["senders"]):
                 continue
             if mail.date < start or (until and mail.date > until):
                 continue
             parsed = parse_mail(mail, source)
+            if report_only and parsed is not None:
+                parsed = "unparsed"
             if isinstance(parsed, Event):
-                read.append((parsed, mail))
+                events.append(parsed)
             elif parsed == "unparsed" and mail.date >= since:
                 gaps.append({"platform": source["platform"], "date": mail.date.isoformat(), "subject": mail.subject})
-        kept, twins = split_twins(read, source)
-        events += kept
-        gaps += [{"platform": source["platform"], "date": m.date.isoformat(), "subject": m.subject}
-                 for m in twins if m.date >= since]
     return events, gaps, counts
 
 

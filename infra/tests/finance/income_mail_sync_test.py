@@ -1822,15 +1822,16 @@ class NewSenderTest(unittest.TestCase):
     def read(self, *mails):
         return ims.read_events(FakeGmail({"fastwork": list(mails)}), dt.date(2030, 3, 1), None, 100)
 
-    def test_new_domain_is_read(self):
+    def test_new_domain_is_reported_and_never_booked(self):
         for sender in ("Fastwork <noreply@fastwork.com>", "pay@mail.fastwork.com", "Hello@Fastwork.com"):
-            events, gaps, counts = self.read((self.PAID, self.BODY, self.DAY, sender))
-            self.assertEqual(([e.amount for e in events], gaps, counts["fastwork"]), ([100.0], [], 1), sender)
+            for subject, text in ((self.PAID, self.BODY), ("You got paid", "THB 100")):
+                events, gaps, _counts = self.read((subject, text, self.DAY, sender))
+                self.assertEqual((events, [g["subject"] for g in gaps]), ([], [subject]), sender)
 
-    def test_unknown_wording_is_reported_not_booked(self):
-        events, gaps, _counts = self.read(("You got paid", "THB 100", self.DAY, "noreply@fastwork.com"))
-        self.assertEqual(events, [])
-        self.assertEqual([g["subject"] for g in gaps], ["You got paid"])
+    def test_payment_told_by_both_domains_is_booked_once(self):
+        old = (self.PAID, self.BODY, self.DAY)
+        events, gaps, _counts = self.read((*old, "noreply@fastwork.com"), old)
+        self.assertEqual((len(events), len(gaps)), (1, 1))
 
     def test_other_senders_are_ignored(self):
         for sender in ("a@fastwork.com.example.org", "a@notfastwork.com", "news@fastwork.co", "",
@@ -1838,25 +1839,6 @@ class NewSenderTest(unittest.TestCase):
             events, gaps, counts = self.read((self.PAID, self.BODY, self.DAY, sender))
             self.assertEqual((events, gaps), ([], []), sender)
             self.assertEqual(counts["fastwork"], 1)  # what the search returned, so a full page still shows
-
-    def test_same_payment_from_both_domains_is_booked_once_and_reported(self):
-        old = (self.PAID, self.BODY, self.DAY)
-        for day in ("2030-03-09", self.DAY, "2030-03-11"):  # the copy may arrive across midnight
-            new = (self.PAID, self.BODY, day, "noreply@fastwork.com")
-            for mails in ((old, new), (new, old)):
-                events, gaps, _counts = self.read(*mails)
-                self.assertEqual((len(events), [g["date"] for g in gaps]), (1, [day]))
-
-    def test_equal_payments_from_one_domain_stay_two(self):
-        for sender in ("hello@fastwork.co", "noreply@fastwork.com"):
-            paid = (self.PAID, self.BODY, self.DAY, sender)
-            events, gaps, _counts = self.read(paid, paid)
-            self.assertEqual((len(events), gaps), (2, []), sender)
-
-    def test_copy_with_an_order_code_is_dropped(self):
-        old = ("ผู้จ้างอนุมัติงานแล้ว(TESTAB12)", "ทางระบบได้ทำการโอนเงินจำนวน 90.00 บาท", self.DAY)
-        events, gaps, _counts = self.read(old, (*old, "noreply@fastwork.com"))
-        self.assertEqual((len(events), gaps), (1, []))
 
 
 if __name__ == "__main__":
