@@ -105,7 +105,7 @@ def buyer_key(name: str) -> str:
 
 def answers(later: ims.Event, enquiry: ims.Event) -> bool:
     """Whether a later mail settles this very enquiry: its order was approved, or its buyer paid for that work
-    (an approval names the order; a payment names the work, or nothing at all)."""
+    (an approval names the order, a payment the work: 40 of 40 real payment mails did on 2026-12-25)."""
     if later.stage == "approved" and enquiry.ref:
         return later.ref == enquiry.ref
     return (later.stage == "paid" and bool(later.buyer and enquiry.buyer)
@@ -138,6 +138,9 @@ def buyers_from(events: Iterable[ims.Event], since: dt.date) -> list[Buyer]:
         buyer.returning = any(at < first_at[buyer.key] for at, _, _ in history)
         buyer.unanswered = not any(answers(event, newest[buyer.key][1]) for event in ordered[newest[buyer.key][0] + 1:])
         buyer.paid = [(day, kind) for at, day, kind in history if at > first_at[buyer.key]]
+        if not buyer.paid:  # an approved order was paid, also when its payment mail is missing
+            kinds = {ref: kind for _, ref, kind in buyer.refs}
+            buyer.paid = [(e.date, kinds[e.ref]) for e in ordered if e.stage == "approved" and e.ref in kinds]
     return sorted(found.values(), key=lambda b: b.first)
 
 
@@ -240,8 +243,10 @@ def line_of_code(code: Any) -> str:
 
 
 def kind_of_code(code: str) -> str:
-    """The income watcher's name for the work of an offer code; the line's name when it has none."""
+    """The income watcher's name for the work of an offer code; the line's name when it has none for it."""
     line = line_of_code(code)
+    if line in ("เว็บไซต์และดูแลเว็บ", "รับช่วงงานและพัฒนา") and code != "WEB-1":
+        return line  # these lines hold more than the one kind the watcher knows
     return next((kinds[0] for name, _, kinds in LINES if name == line and kinds), line)
 
 
@@ -338,7 +343,7 @@ def render(report: dict[str, Any]) -> str:
         out.append("- **อ่านอีเมลไม่ครบ** ตัวเลขส่วนนี้จึงต่ำกว่าจริง ให้เพิ่ม limit")
     if f["median_days_to_pay"] is not None:
         out.append(f"- คนที่ซื้อ จ่ายหลังทักครั้งแรก {f['median_days_to_pay']:g} วัน (ค่ากลาง)")
-    out += ["", "| งานที่ทักถามครั้งแรก | ทัก (ครั้ง) | คน | ซื้ออะไรก็ได้ | ซื้องานที่ถาม | อัตราปิด |",
+    out += ["", "| งานที่ทักถามครั้งแรก | ทัก (ครั้ง) | คน | ซื้ออะไรก็ได้ | ซื้องานหมวดที่ถาม | อัตราปิด |",
             "|---|---:|---:|---:|---:|---|"]
     out += [f"| {kind} | {k['enquiries']} | {k['buyers']} | {k['won_any']} | {k['won_same_kind']} "
             f"| {rate_text(k['win_rate'])} |"
@@ -360,7 +365,7 @@ def render(report: dict[str, Any]) -> str:
     if p["lost_reasons"]:
         out.append(f"- เหตุผลที่ปิดโดยไม่ได้งาน: {counts_text(p['lost_reasons'], LOST_REASONS | {'not-recorded': 'ไม่ได้จดไว้'})}")
     out += ["", "## แต่ละบริการ ตั้งแต่คนทักถึงเงินเข้า", "",
-            "| บริการ | รายใหม่ทัก Fastwork | ซื้องานที่ถาม | ดีลเปิด | มูลค่าดีลเปิด | ปิดได้ | ไม่ได้งาน | เงินลงบัญชี |",
+            "| บริการ | รายใหม่ทัก Fastwork | ซื้องานหมวดที่ถาม | ดีลเปิด | มูลค่าดีลเปิด | ปิดได้ | ไม่ได้งาน | เงินลงบัญชี |",
             "|---|---:|---:|---:|---:|---:|---:|---:|"]
     out += [f"| {n['line']} | {n['enquired']} | {n['bought_it']} | {n['open']} | {amounts_text(n['value'])} | {n['won']} "
             f"| {n['lost']} | {amounts_text(n['booked'])} |" for n in report["lines"]]

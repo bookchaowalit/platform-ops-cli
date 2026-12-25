@@ -89,6 +89,11 @@ class FunnelTest(unittest.TestCase):
                             paid("2030-03-21", "buyer-one", work="SEO Monthly Service"))
         self.assertEqual([w["ref"] for w in older["waiting"]], ["BBBBB222"])
 
+    def test_an_approved_order_without_its_payment_mail_was_bought(self) -> None:
+        approved = ims.Event("fastwork", "approved", dt.date(2030, 1, 9), None, "THB", ref="AAAAA111", mail_id="3")
+        f = self.report(ordered("2030-01-05", "AAAAA111", "buyer-one"), approved)
+        self.assertEqual((f["won"], f["unpaid_closed"], f["waiting"]), (1, 0, []))
+
     def test_which_later_mail_settles_an_enquiry(self) -> None:
         enquiry = ordered("2030-03-20", "BBBBB222", "buyer-one", work="Chatbot build")
         approved = ims.Event("fastwork", "approved", dt.date(2030, 3, 22), None, "THB", ref="BBBBB222", mail_id="3")
@@ -214,6 +219,10 @@ class MoneyAndPageTest(unittest.TestCase):
         bots = [{"id": n, "source_name": "BOT-1", "description": text, "amount": 1000, "revenue_date": "2030-01-02"}
                 for n, text in enumerate(("", "Business AI Chatbot"), 1)]
         self.assertEqual([m["sales"] for m in sr.money(bots, SINCE, TODAY)], [2])
+
+    def test_website_care_is_not_a_one_page_website(self) -> None:
+        self.assertEqual((sr.kind_of_code("CARE-1"), sr.kind_of_code("WEB-1"), sr.kind_of_code("PARTNER-8H")),
+                         (sr.line_of_code("CARE-1"), "เว็บหน้าเดียว", sr.line_of_code("PARTNER-8H")))
 
     def test_a_sale_booked_under_its_offer_code_reaches_its_line(self) -> None:
         rows = sr.money([{"id": 1, "source_name": "aisec", "description": "review of n8n workflows",
