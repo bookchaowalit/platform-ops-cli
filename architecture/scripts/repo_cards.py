@@ -1767,6 +1767,18 @@ def fetch(clones: list[Path]) -> list[str]:
         return [name for name in pool.map(one, clones) if name]
 
 
+def kept_card(page: Path, full_name: str) -> bool:
+    """The card of a repository whose clone is missing now: ``apply`` keeps the page, so the lists keep its link.
+    The card names its repository, so that of another owner's repository of the same name does not count."""
+    if page.is_symlink() or not page.is_file():
+        return False
+    try:
+        text = page.read_text(errors="replace")  # a page written by hand can hold anything
+    except OSError:
+        return False
+    return MARKER in text and f"- Repository: `{full_name}`" in text
+
+
 def build(hub: Hub, docs: Path, update: bool = False) -> tuple[dict[str, str], list[str]]:
     paths: dict[str, str] = {}
     for name, row in hub.roadmap.items():
@@ -1794,9 +1806,11 @@ def build(hub: Hub, docs: Path, update: bool = False) -> tuple[dict[str, str], l
             raise SystemExit(f"repo_cards: {name} and {slugs[slug(name)]} would share one card")
         slugs[slug(name)] = name
     edges = find_edges(all_facts, hub)
+    carded = set(all_facts) | {name for name in missing if slug(name) not in slugs  # else this run writes that file for another owner
+                               and kept_card(docs / "docs/kb/repos" / f"{slug(name)}.md", name)}
     pages = {
-        "SYSTEMS.md": render_systems(hub, set(all_facts)),
-        "REPOSITORIES.md": render_repositories(hub, set(all_facts), missing),
+        "SYSTEMS.md": render_systems(hub, carded),
+        "REPOSITORIES.md": render_repositories(hub, carded, missing),
         "DEPENDENCIES.md": render_edges(edges, hub),
         "DRIFT.md": render_drift(find_drift(all_facts, hub, docs, edges)),
     }
