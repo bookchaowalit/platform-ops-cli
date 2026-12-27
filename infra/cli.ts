@@ -407,7 +407,8 @@ function countFiles(dir: string): { md: number; total: number } {
 }
 
 // Code repos: <github>/<owner>/<visibility> folders hold the clones; the audit lists the owners.
-function auditRepos(devRoot: string, now: number): { totalRepos: number; needsAction: number } {
+function auditRepos(now: number): { totalRepos: number; needsAction: number } {
+  const devRoot = BOOK_DEV_GITHUB_ROOT;
   const categories = devRoot && existsSync(devRoot)
     ? readdirSync(devRoot).filter(d => statSync(join(devRoot, d)).isDirectory())
     : [];
@@ -484,7 +485,7 @@ async function cmdAudit() {
   const now = Date.now();
   console.log('\n🔍 WORKSPACE AUDIT — ' + new Date().toISOString().split('T')[0]);
   console.log('═'.repeat(65));
-  const { totalRepos, needsAction } = auditRepos(BOOK_DEV_GITHUB_ROOT, now);
+  const { totalRepos, needsAction } = auditRepos(now);
   auditFolders();
   auditSummary(totalRepos, needsAction);
 }
