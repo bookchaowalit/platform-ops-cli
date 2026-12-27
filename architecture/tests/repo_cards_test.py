@@ -829,6 +829,12 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn(value, rc.defaults(f"NOT NULL DEFAULT '{value}'"))
         self.assertEqual(rc.defaults("DEFAULT 'open' CHECK (a IN ('open'))"), "DEFAULT 'open' CHECK (a IN ('open'))")
 
+    def test_a_handwritten_page_in_another_encoding_is_no_card(self) -> None:
+        page = self.out / "docs/kb/repos/lost.md"
+        page.parent.mkdir(parents=True)
+        page.write_bytes("caf\xe9".encode("cp1252"))
+        self.assertFalse(rc.kept_card(page, "acme/lost"))
+
     def test_only_own_pages_are_removed(self) -> None:
         self.run_cards()
         folder = self.out / "docs/kb/repos"
@@ -844,6 +850,11 @@ class EndToEnd(unittest.TestCase):
         self.assertIn("[lost](repos/lost.md)", listed)  # a page that stays keeps its link
         self.assertIn("3 with a card", listed)
         self.assertIn("## No clone found", listed)
+        roadmap = self.hub / "repository-catalog/roadmaps/a.yaml"
+        roadmap.write_text(roadmap.read_text() + "  - {full_name: other/shop, local_path: r/other-shop, purpose: Same name, lifecycle: active}\n")
+        (folder / "shop.md").write_text(f"{rc.MARKER}\n- Repository: `other/shop` (public)\n")
+        self.run_cards()  # acme/shop takes the page over, so other/shop has none
+        self.assertEqual((folder.parent / "REPOSITORIES.md").read_text().count("(repos/shop.md)"), 1)
         (folder / "shop.md").unlink()
         (folder / "shop.md").symlink_to(folder / "handwritten.md")
         with self.assertRaises(SystemExit):
