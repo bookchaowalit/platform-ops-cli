@@ -46,9 +46,14 @@ test("visual: a faint change of a whole panel is a change, one width leaves the 
   assert.equal(status(await s.run())["home.390.png"], "changed");
   await writeFile(path.join(s.dir, "out", "index.html"), s.page(panel("#ffffff")));
   assert.deepEqual(status(await s.run({ widths: [390] })), { "home.390.png": "same", "b-html.390.png": "same" });
+  const kept = await readFile(path.join(s.dir, "base", "home.390.png"));
+  // 390 px is 24 cells and 6 px: a faint strip in that last narrow cell counts too.
+  await writeFile(path.join(s.dir, "out", "index.html"), s.page('<div style="height:300px;margin-left:384px;background:#f7f7f7"></div>'));
+  assert.equal(status(await s.run({ widths: [390] }))["home.390.png"], "changed");
   await rm(path.join(s.dir, "out", "b.html"));
   assert.equal(status(await s.run({ update: true }))["b-html.390.png"], "failed");
   assert.equal((await readdir(path.join(s.dir, "base"))).length, 4);
+  assert.ok(kept.equals(await readFile(path.join(s.dir, "base", "home.390.png"))));
 });
 
 test("visual: clocks and endless animation do not make a change", async () => {

@@ -52,7 +52,7 @@ async function diffInPage({ before, after }) {
   const out = ctx.createImageData(w, h);
   const CELL = 16, cols = Math.ceil(w / CELL), cells = new Set();
   const faint = new Uint16Array(cols * Math.ceil(h / CELL));
-  let changed = 0;
+  const clear = new Uint16Array(faint.length);
   for (let i = 0; i < p.length; i += 4) {
     const r = p[i] - q[i], g = p[i + 1] - q[i + 1], bl = p[i + 2] - q[i + 2];
     const y = 0.299 * r + 0.587 * g + 0.114 * bl, u = 0.596 * r - 0.274 * g - 0.322 * bl, v = 0.211 * r - 0.523 * g + 0.312 * bl;
@@ -61,12 +61,15 @@ async function diffInPage({ before, after }) {
     if (far > 1) faint[cell]++;
     const grey = 255 - (255 - (q[i] + q[i + 1] + q[i + 2]) / 3) * 0.25;
     out.data.set(hit ? [220, 20, 60, 255] : [grey, grey, grey, 255], i);
-    if (hit) { changed++; cells.add(cell); }
+    if (hit) { clear[cell]++; cells.add(cell); }
   }
   faint.forEach((count, cell) => {
-    if (count < 0.8 * CELL * CELL || cells.has(cell)) return;
-    cells.add(cell); changed += count;
+    // A cell on the right or bottom edge is smaller.
+    const size = Math.min(CELL, w - (cell % cols) * CELL) * Math.min(CELL, h - Math.floor(cell / cols) * CELL);
+    if (count < 0.8 * size) return;
+    cells.add(cell); clear[cell] = count;
   });
+  const changed = clear.reduce((sum, n) => sum + n, 0);
   ctx.putImageData(out, 0, 0);
   // Join touching cells into regions, so a report says "one box here", not a thousand pixels.
   const regions = [];
@@ -137,6 +140,8 @@ export async function runVisual(opts) {
 
   /** @type {Row[]} */
   const rows = [];
+  /** @type {Map<string, Buffer>} */
+  const taken = new Map();
   const target = await startTarget(cfg);
   const browser = await chromium.launch(LAUNCH);
   try {
@@ -147,7 +152,7 @@ export async function runVisual(opts) {
       for (const [i, { path: route, status, width, name }] of jobs) {
         try {
           const after = await photograph(browser, target.url, route, width, mask, status);
-          if (update && baseline) { await writeFile(path.join(baseline, name), after); rows[i] = { name, status: "same" }; continue; }
+          if (update) { taken.set(name, after); rows[i] = { name, status: "same" }; continue; }
           const before = against ? await photograph(browser, against, route, width, mask, status)
             : await readFile(path.join(/** @type {string} */ (baseline), name)).catch(() => null);
           if (!before) { rows[i] = { name, status: "new" }; if (out) await writeFile(path.join(out, name), after); continue; }
@@ -168,6 +173,8 @@ export async function runVisual(opts) {
     await browser.close();
     await target.stop();
   }
+  // All of them or none: a baseline half old and half new would lie about both.
+  if (update && baseline && !rows.some((r) => r.status === "failed")) for (const [name, picture] of taken) await writeFile(path.join(baseline, name), picture);
   // A picture nobody takes any more: the page went away, so the baseline must say so too.
   // With --update it is deleted, but only once every new picture is safe.
   if (baseline && !opts.routes && !(update && rows.some((r) => r.status === "failed"))) {
