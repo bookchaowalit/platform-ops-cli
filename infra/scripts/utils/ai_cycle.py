@@ -21,7 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,7 @@ UTILS_DIR = Path(__file__).resolve().parent
 if str(UTILS_DIR) not in sys.path:
     sys.path.insert(0, str(UTILS_DIR))
 
-from _env import PROJECT_ROOT, REPORTS_DIR  # noqa: E402
+from _env import REPORTS_DIR  # noqa: E402
 from cell_store import CellStoreError, open_cell_store  # noqa: E402
 from task_store import ClientConfigError, open_task_store  # noqa: E402
 
@@ -78,10 +78,6 @@ def select_cycle(slug: str | None = None) -> dict[str, Any]:
     if row is None:
         raise CycleError("no planned, active, or reviewable operating cycle found")
     return row_dict(row)
-
-
-def iso_end_exclusive(end_date: str) -> str:
-    return (date.fromisoformat(end_date) + timedelta(days=1)).isoformat()
 
 
 def cycle_tasks(cycle_id: int) -> list[dict[str, Any]]:

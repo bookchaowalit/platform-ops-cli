@@ -74,13 +74,6 @@ def _api_request(req, max_retries=3):
             raise
 
 
-def todoist_get(path):
-    req = urllib.request.Request(f'{TODOIST_BASE}{path}', headers=HEADERS)
-    resp = _api_request(req)
-    data = json.loads(resp.read())
-    return data
-
-
 def todoist_update(task_id, body):
     req = urllib.request.Request(
         f'{TODOIST_BASE}/tasks/{task_id}',
@@ -195,7 +188,6 @@ def pull_completed(db, execute):
     # Fetch all active tasks from Todoist
     active_todoist = fetch_all_todoist_tasks()
     active_ids = {t['id'] for t in active_todoist}
-    active_map = {t['id']: t for t in active_todoist}
     print(f"   Todoist active tasks: {len(active_ids)}")
 
     # Get all Todoist tasks from local DB that are NOT done/cancelled
@@ -229,7 +221,6 @@ def push_new_tasks(db, execute):
     print(f"\n📥 IMPORT NEW: Checking for tasks only in Todoist...")
 
     active_todoist = fetch_all_todoist_tasks()
-    active_ids = {t['id'] for t in active_todoist}
 
     # Get external_ids already in local DB
     store = _store(db)
