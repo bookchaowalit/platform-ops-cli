@@ -160,8 +160,8 @@ def check_stale(config, dry_run=False):
             try:
                 dt = datetime.fromisoformat(updated_at.replace('Z', '+00:00').split('+')[0])
                 days_stale = (datetime.now() - dt).days
-            except:
-                pass
+            except (TypeError, ValueError):
+                pass  # an unreadable date stays 'unknown' in the message
 
         notifications.append({
             'task_id': tid,

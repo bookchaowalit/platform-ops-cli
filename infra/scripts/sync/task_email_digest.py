@@ -17,8 +17,6 @@ import argparse
 import base64
 import json
 import re
-import smtplib
-import ssl
 import sys
 import urllib.error
 from collections import Counter

@@ -118,8 +118,8 @@ def update_enrichment_scores():
                 content = md.read_text(errors="ignore")
                 if "TODO" in content or "placeholder" in content.lower() or len(content) < 100:
                     placeholders += 1
-            except Exception:
-                pass
+            except OSError as exc:
+                print(f'⚠️ {md} not read: {type(exc).__name__}')
 
         # DB metrics
         domain_projects = [p for p, d in PROJECT_DOMAIN_MAP.items() if d == domain_name]

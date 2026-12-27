@@ -2,7 +2,6 @@
 """Read-only task, appointment and delivery health; output aggregate metadata."""
 import json
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 
 from _env import PROJECT_ROOT
 from notifications_store import NotificationsStoreError, open_notifications_store

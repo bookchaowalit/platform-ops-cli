@@ -7,7 +7,6 @@ never implicit changes to the canonical task database.
 import argparse
 import hashlib
 import json
-import os
 import sys
 import urllib.error
 import urllib.parse

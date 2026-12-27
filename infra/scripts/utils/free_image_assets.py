@@ -20,9 +20,7 @@ import csv
 import hashlib
 import ipaddress
 import json
-import os
 import re
-import sys
 import urllib.error
 import urllib.parse
 import urllib.request

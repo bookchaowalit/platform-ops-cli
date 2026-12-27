@@ -275,7 +275,7 @@ def job_id_for(
 
 def run_command(command: list[str], timeout: int = 3600) -> None:
     try:
-        result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=timeout)
+        subprocess.run(command, check=True, capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError as exc:
         raise RuntimeError(f"missing_tool:{command[0]}") from exc
     except subprocess.TimeoutExpired as exc:

@@ -19,7 +19,6 @@ import argparse
 import json
 import re
 import subprocess
-import sys
 from pathlib import Path, PurePosixPath
 
 from _env import PROJECT_ROOT  # noqa: E402

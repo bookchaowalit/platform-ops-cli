@@ -437,7 +437,7 @@ def run_usage(
                     metadata_plan = metadata.get("plan") if isinstance(metadata.get("plan"), dict) else {}
                     plan = _normalise_plan(metadata_plan.get("name"))
             except Exception:
-                pass
+                pass  # the plan stays unknown, which the report shows as such
 
         if owner is None:
             raise AdapterError("missing_billing_owner")

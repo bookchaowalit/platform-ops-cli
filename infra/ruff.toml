@@ -1,9 +1,12 @@
 # Ruff for the infra/ Python scripts and tests (DevSecOps Phase 1 CI).
-# The code predates any linter: Ruff's classic defaults (E4, E7, E9, F) report ~340 findings
-# (unused imports in dynamically loaded scripts, one-line statements, ambiguous names) that need
-# behaviour review. Until that clean-up, enforce only the rules that catch real breakage:
-# syntax errors, invalid comparisons/statements and undefined names.
+# Only rules that point at real breakage or at a hidden failure: syntax errors, invalid comparisons,
+# undefined names, unused imports and assignments, bare excepts, shared default arguments, and
+# requests without a time limit. Style rules wait until the code is formatted.
 target-version = "py310"
 
 [lint]
-select = ["E9", "F63", "F7", "F82"]
+select = ["E9", "E722", "F63", "F7", "F82", "F401", "F841", "B006", "B012", "PLE", "S113"]
+
+[lint.per-file-ignores]
+# Fixtures and modules imported for their effect look unused in tests.
+"tests/**" = ["F401", "F841", "PLE"]

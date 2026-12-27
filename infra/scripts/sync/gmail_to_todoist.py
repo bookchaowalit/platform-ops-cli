@@ -61,7 +61,9 @@ def fetch_starred_emails(token, days=1):
                    f"&metadataHeaders=Date")
         try:
             msg = api_request(msg_url, headers={"Authorization": f"Bearer {token}"})
-        except Exception:
+        except Exception as exc:
+            # Not labelled or turned into a task, so the next run finds it again; say it happened.
+            print(f"⚠️ message {msg_id} skipped: {type(exc).__name__}", file=sys.stderr)
             continue
 
         headers = {h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])}
@@ -233,8 +235,8 @@ def main():
                 "action_type": "cron", "description": desc, "affected_count": created,
                 "success": True, "executed_at": datetime.now(timezone.utc).isoformat(),
             })
-        except Exception:
-            pass
+        except Exception as exc:  # the tasks exist already; only the run log is missing
+            print(f"⚠️ run log not written: {type(exc).__name__}", file=sys.stderr)
 
         # Output result
         result = {

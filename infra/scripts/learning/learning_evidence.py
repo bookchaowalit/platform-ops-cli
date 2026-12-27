@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utils"))
-from _env import PROJECT_ROOT, repo_file, repo_rel  # noqa: E402
+from _env import repo_file, repo_rel  # noqa: E402
 from cell_store import CellStoreError, open_cell_store  # noqa: E402
 from task_store import ClientConfigError  # noqa: E402
 

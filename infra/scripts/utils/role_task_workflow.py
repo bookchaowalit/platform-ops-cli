@@ -19,7 +19,7 @@ import argparse
 from collections import defaultdict
 from datetime import datetime
 
-from _env import PROJECT_ROOT, REPORTS_DIR, display_path  # noqa: E402
+from _env import REPORTS_DIR, display_path  # noqa: E402
 from cell_store import open_cell_store  # noqa: E402
 from role_integration_sync import TASK_ROLE_SOURCE, validate_registries  # noqa: E402
 from task_owner import canonical_owner  # noqa: E402,F401
@@ -410,7 +410,7 @@ def apply_decisions(store: TaskStore,
             store.review_role(task_id, role_id, TASK_ROLE_SOURCE, "dismissed")
         decisions += 1
     for task_id, role_id in assignments:
-        task = validate_task_role(store, roles, task_id, role_id)
+        validate_task_role(store, roles, task_id, role_id)
         existing = sorted(
             row["assignee_id"]
             for row in store.assignments(task=task_id, assignee_type="role", assignment_type="assigned")

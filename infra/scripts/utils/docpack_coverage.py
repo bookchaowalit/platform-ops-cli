@@ -22,7 +22,7 @@ from typing import Any
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from _env import PROJECT_ROOT, REGISTRY_DIR, display_path, registry_path, repo_file, repo_rel  # noqa: E402
+from _env import PROJECT_ROOT, REGISTRY_DIR, display_path, registry_path, repo_file  # noqa: E402
 from docpack_sections import missing_sections  # noqa: E402
 REGISTRY_PATH = Path("repository-catalog/registries/docpack-coverage.yaml")
 REQUIRED_FIELDS = ("title", "doc_id", "version", "status")

@@ -128,8 +128,6 @@ def get_task_summary(year, month):
 
 def get_at_risk_goals():
     """Get goals that are at-risk (high/critical)."""
-    today = datetime.now().strftime('%Y-%m-%d')
-
     active_goals = open_cell_store('goals', 'reporting-reader').list('goals', status='active')
     active_goals.sort(key=lambda g: (g['priority'] is None, -(g['priority'] or 0), g['id']))
     goals = [
