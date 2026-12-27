@@ -40,6 +40,7 @@ import task_email_digest  # noqa: E402
 import tasks_view  # noqa: E402
 sys.path.insert(0, str(ROOT / "infra" / "tests" / "support"))
 from sqlite_task_store import SqliteTaskStore, apply_legacy_task_tables  # noqa: E402
+import sqlite_decision_store  # noqa: E402,F401  (loading it isolates the decisions API)
 from sqlite_habits_store import SqliteHabitsStore  # noqa: E402  (isolates the habits API)
 from sqlite_cell_store import sqlite_cell_opener  # noqa: E402  (isolates the goals, projects and roles-skills APIs)
 
