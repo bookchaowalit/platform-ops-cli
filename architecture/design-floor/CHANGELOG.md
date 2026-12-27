@@ -3,7 +3,7 @@ title: "Design floor changelog"
 status: active
 tags: [design-system, design-tokens, changelog, design-floor]
 created: 2026-10-29
-updated: 2026-12-24
+updated: 2026-12-28
 description: "Release history of the ADR-0007 design floor files (tokens, Tailwind v4 mapping, shadcn aliases, brand preset) and the floor rules. Semver: new token or default = minor; rename or removal = major, with the old name kept as an alias for one major version."
 related: [README.md, FLOOR.md, ../docs/architecture/decisions/ADR-0007-central-design-floor-and-tokens.md]
 ---
@@ -11,6 +11,17 @@ related: [README.md, FLOOR.md, ../docs/architecture/decisions/ADR-0007-central-d
 # Design floor changelog
 
 Hashes for every released file are in [releases.json](releases.json); `scripts/design_floor_drift.py --check` keeps them in step.
+
+## Shared pieces, shells and catalog — 2026-12-28
+
+- `tokens.css` 1.1.0, `tailwind/v4.css` 1.1.0: new names `--color-warning`, `--color-control-border` (outline of an input, 3:1), `--control-height`, `--control-padding`. Nothing existing changed.
+- `components/ui.css` 1.0.0: the controls that four apps had each written for themselves, from tokens only.
+- `shells/workspace.css` 1.0.0: the frame of an app people sign in to, from the two SaaS apps that had one.
+- `shells/app`, `shells/reader`, `shells/dashboard` 1.0.0: the shells about 30 sites copied by hand since 2026-11-13, now with one source. They are the copy most apps had, plus the fixes that single apps had made: Thai is never tightly tracked and falls back to Noto Sans Thai, a missing font variable no longer cancels the whole font list, list filters wrap on a phone instead of hiding off the edge, dashboard inputs are 16 px so a phone does not zoom, and a pill can be outlined.
+- `aliases/shells.css` 1.0.0: base token names inside those three shells.
+- `patterns/document.css` 1.0.0: A4 documents and receipts.
+- `visual.mjs`: visual regression against saved pictures or another running copy.
+- `catalog/`: every piece, its states, its rules and ten business domains, checked in CI by the floor and by its approved pictures.
 
 ## preset-saas 1.0.0 — 2026-12-24
 

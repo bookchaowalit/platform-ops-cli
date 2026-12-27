@@ -1,0 +1,28 @@
+/* The catalog's own few rules. Everything else on its pages comes from the shared files. */
+*, *::before, *::after { box-sizing: border-box; }
+html { scroll-padding-top: 1rem; }
+body { margin: 0; background: var(--color-bg); color: var(--color-fg); font-family: var(--font-sans); line-height: var(--leading-thai); }
+:where(main) h2 { margin: 0 0 var(--space-3); font-size: var(--text-xl); line-height: var(--leading-thai-heading); }
+.stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-6); }
+.cat-switch { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-2) clamp(var(--space-4), 4vw, var(--space-8)); border-bottom: 1px solid var(--color-border); }
+.cat-switch .input { width: auto; }
+.cat-list { display: grid; gap: var(--space-1); margin: 0; padding-left: 1.25rem; }
+.cat-rules { display: grid; gap: var(--space-3); max-width: 46rem; margin: 0 0 var(--space-8); }
+.cat-rules dt { color: var(--color-fg-muted); font-size: var(--text-sm); font-weight: 600; }
+.cat-rules dd { margin: 0; }
+.cat-state { margin-bottom: var(--space-8); }
+.cat-state > h2 { font-size: var(--text-lg); }
+.cat-stage { padding: clamp(var(--space-3), 3vw, var(--space-6)); border: 1px solid var(--color-border); border-radius: var(--radius-md); }
+.cat-code > summary { display: inline-flex; align-items: center; min-height: 44px; color: var(--color-accent); font-size: var(--text-sm); cursor: pointer; }
+.cat-code pre { max-width: 100%; margin: 0; padding: var(--space-3); overflow-x: auto; border: 1px solid var(--color-border); border-radius: var(--radius-sm); font-family: var(--font-mono); font-size: var(--text-sm); }
+code { font-family: var(--font-mono); font-size: 0.875em; overflow-wrap: anywhere; }
+.cat-swatches { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 11rem), 1fr)); gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
+.cat-swatches li { display: grid; }
+.cat-swatches span { height: 3.5rem; margin-bottom: var(--space-2); border: 1px solid var(--color-control-border); border-radius: var(--radius-md); }
+.cat-type p { margin: 0; overflow-wrap: anywhere; }
+.cat-type code { color: var(--color-fg-muted); font-size: var(--text-sm); }
+.cat-space { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+.cat-space li { display: flex; align-items: center; gap: var(--space-3); }
+.cat-space span { height: 1rem; background: var(--color-accent); }
+.cat-shapes { display: grid; grid-template-columns: repeat(auto-fill, minmax(7rem, 1fr)); gap: var(--space-4); margin: 0; padding: 0; list-style: none; }
+.cat-shapes li { display: grid; min-height: 5rem; place-items: center; border: 1px solid var(--color-border); background: var(--color-surface); }

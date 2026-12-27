@@ -1,0 +1,50 @@
+/* design-floor pattern-document 1.0.0 sha256:6905c1a440fec05fe93c2483862ad6bb6cf2424f649f431d34c1e3712fa69c5a */
+/*
+ * Paper: invoices, receipts, certificates, letters and other things people print or send as a file.
+ * Always black on white, on screen and on paper, whatever the app's theme: a document is not part of the
+ * app's look. Needs tokens.css 1.1.0.
+ *   @import "./design-floor/patterns/document.css" layer(components);
+ *
+ *   <article class="paper"> … <table> … <th class="num"> … </article>       A4, one page per .paper
+ *   <article class="receipt"> … <hr> … </article>                          a 58 or 80 mm roll
+ *   class="no-print" leaves something off the paper; class="print-only" shows it only there.
+ */
+
+.paper, .receipt {
+  --color-bg: #ffffff; --color-surface: #ffffff; --color-fg: #111111; --color-fg-muted: #4a4a4a; --color-border: #c4c4c4;
+  position: relative; border: 1px solid var(--color-border); background: #ffffff; color: #111111; color-scheme: light; overflow-wrap: anywhere;
+}
+.paper { max-width: 210mm; margin-inline: auto; padding: clamp(1rem, 5vw, 2.75rem); font-size: 0.9375rem; line-height: 1.7; }
+.paper-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-4) var(--space-8); margin-bottom: var(--space-6); }
+.paper-head h1, .paper-head h2 { margin: 0; font-size: var(--text-xl); font-weight: 700; line-height: var(--leading-thai-heading); }
+.paper table { width: 100%; border-collapse: collapse; }
+.paper th { padding: 6px 4px; border-block: 1.5px solid #111111; font-weight: 700; text-align: left; }
+.paper td { padding: 6px 4px; border-bottom: 1px solid var(--color-border); vertical-align: top; }
+.paper .num { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.paper-total { display: grid; grid-template-columns: auto auto; justify-content: end; gap: var(--space-1) var(--space-6); margin: var(--space-4) 0 0; }
+.paper-total dt, .paper-total dd { margin: 0; }
+.paper-total dd { text-align: right; font-variant-numeric: tabular-nums; }
+.paper-total > [data-sum] { padding-top: var(--space-1); border-top: 2px solid #111111; font-weight: 700; }
+.paper-sign { display: flex; flex-wrap: wrap; justify-content: space-around; gap: var(--space-8); margin-top: var(--space-12); text-align: center; }
+.paper-sign > * { min-width: 12rem; padding-top: var(--space-2); border-top: 1px dotted #111111; }
+
+.receipt { width: 100%; max-width: 80mm; margin-inline: auto; padding: 1.25rem 1rem; font-size: 0.875rem; line-height: 1.7; }
+.receipt hr { margin: var(--space-2) 0; border: 0; border-top: 1px dashed #111111; }
+.receipt .line { display: flex; justify-content: space-between; gap: var(--space-3); }
+.receipt .line > :last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+.print-only { display: none; }
+
+@media print {
+  @page { size: A4; margin: 12mm; }
+  /* The printer's own roll, so a receipt is not treated as A4. */
+  @page receipt { size: auto; margin: 3mm; }
+  body { background: #ffffff; }
+  .no-print, .skip-link { display: none; }
+  .print-only { display: block; }
+  .paper { max-width: none; padding: 0; border: 0; }
+  .paper + .paper { break-before: page; }
+  .paper tr, .paper-total, .paper-sign { break-inside: avoid; }
+  .paper thead { display: table-header-group; }
+  .receipt { page: receipt; max-width: 72mm; padding: 0; border: 0; font-size: 12px; }
+}

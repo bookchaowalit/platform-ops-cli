@@ -1,0 +1,16 @@
+{
+  "floor": "1.0.0",
+  "public": true,
+  "target": { "static": "dist" },
+  "routes": [
+    "/", "/foundations.html", "/domains.html", "/shells.html",
+    "/button.html", "/link.html", "/field.html", "/choice.html", "/page-head.html", "/card.html", "/table.html", "/rows.html", "/status.html", "/empty.html", "/overlay.html", "/document.html", "/workspace.html",
+    "/workspace-bar.html", "/workspace-menu.html",
+    "/button.html?theme=dark", "/field.html?theme=dark", "/choice.html?theme=dark", "/status.html?theme=dark", "/overlay.html?theme=dark", "/document.html?theme=dark", "/workspace-bar.html?theme=dark",
+    "/workspace-menu.html?domain=property", "/workspace-bar.html?domain=shop", "/workspace-bar.html?domain=marketing", "/workspace-bar.html?domain=money",
+    "/status.html?domain=brand", "/status.html?domain=money", "/status.html?domain=shop", "/status.html?domain=marketing", "/status.html?domain=property", "/status.html?domain=reading", "/status.html?domain=productivity",
+    "/button.html?domain=brand", "/button.html?domain=money", "/button.html?domain=reading", "/field.html?domain=reading"
+  ],
+  "widths": [320, 375, 390, 768, 1440],
+  "waivers": []
+}

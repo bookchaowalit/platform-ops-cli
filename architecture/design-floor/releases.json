@@ -2,8 +2,15 @@
   "aliases-shadcn": {
     "1.0.0": "5dec7ecfc296c7a1cbf3c39f600457aa66a81a4cbbac1954385336cab91fc6b4"
   },
+  "aliases-shells": {
+    "1.0.0": "860d069139eaee01ecb9090c509d18353b20531a2605f3b66f055c0ee2cedb58"
+  },
   "css-vars": {
-    "1.0.0": "e92362179934e6e30eafced619442bd111f24c7c3fe45557834075a86227ede9"
+    "1.0.0": "e92362179934e6e30eafced619442bd111f24c7c3fe45557834075a86227ede9",
+    "1.1.0": "56982a19f31328b984e654e16c75ea12d14156844c1cc83a4aa75082836c3dd5"
+  },
+  "pattern-document": {
+    "1.0.0": "6905c1a440fec05fe93c2483862ad6bb6cf2424f649f431d34c1e3712fa69c5a"
   },
   "preset-book-brand": {
     "1.0.0": "9aa7df608219514ae0c4bddccdfd0535be48e9a6ee10566afb376380caa84501"
@@ -11,7 +18,35 @@
   "preset-saas": {
     "1.0.0": "95f408b66c61a9df1c66c82f58592266d28c15f14285cecc2422cc0e2e95f415"
   },
+  "shell-app": {
+    "1.0.0": "27095d9e8bfcf3527f1eac25e9ef37165b8ddfa53991bea0227a2140539074fa"
+  },
+  "shell-app-react": {
+    "1.0.0": "fd6605cf9f9d6ebeac82cf9fd974e50d2fb1b8f04123ee58f5452525f299b755"
+  },
+  "shell-dashboard": {
+    "1.0.0": "14c4148147aaafe865778fc8593094f1655c0a5f89d734bb3e2c99a59df7a2ad"
+  },
+  "shell-dashboard-chart": {
+    "1.0.0": "6dfcc607f7dadd41371f8029e9c30b24d5470333f8a0fe0146aadae41ddc438f"
+  },
+  "shell-dashboard-react": {
+    "1.0.0": "1246b285b46bb437d8c83b1b00314a7a63096630da6767d93052a23163644344"
+  },
+  "shell-reader": {
+    "1.0.0": "4d63ff026829be66af842d2dec79dd09420ce86e9dcde00e1fbca7d9f24ecb60"
+  },
+  "shell-reader-react": {
+    "1.0.0": "70de0860ccfdd9f805ee29050e5c84bf746247cf39aecd5a69fa87e66409c1a2"
+  },
+  "shell-workspace": {
+    "1.0.0": "d83174cc1888bb7ceb7d79f440cba868c4b33a0aed30e9063a3d112c48a267f9"
+  },
   "tailwind-v4": {
-    "1.0.0": "c9bc132cfa9b5b1e67592a8795777ff2fd946aad3a36ecab31764224ba6843c6"
+    "1.0.0": "c9bc132cfa9b5b1e67592a8795777ff2fd946aad3a36ecab31764224ba6843c6",
+    "1.1.0": "48d7b13d103148c41682cf116d5e675d3e4628565797125610f7216ca2eea685"
+  },
+  "ui": {
+    "1.0.0": "5fd6f0e8221a29ab5f964f6360189886db6485a8ca489f8bf167cf2af87375a4"
   }
 }

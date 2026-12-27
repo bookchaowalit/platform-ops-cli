@@ -3,7 +3,7 @@ title: "Design floor — reference tokens and the automated floor check"
 status: active
 tags: [design-system, design-tokens, accessibility, design-floor, how-to]
 created: 2026-10-29
-updated: 2026-11-03
+updated: 2026-12-28
 description: "How an app adopts the ADR-0007 design floor: vendor tokens.css unchanged, override values in app-theme.css, add a design-floor.json, run check.mjs; how the maintainer releases a new token version, scans for drift and reports adoption."
 related: [FLOOR.md, CHANGELOG.md, https://github.com/bookchaowalit/architecture-docs/blob/main/docs/architecture/decisions/ADR-0007-central-design-floor-and-tokens.md]
 ---
@@ -18,10 +18,16 @@ Reference files for [ADR-0007](https://github.com/bookchaowalit/architecture-doc
 | `tailwind/v4.css` | Tailwind v4 `@theme inline` mapping and `dark:` bound to `data-theme` |
 | `tailwind/v3.config.snippet.js` | The same mapping for Tailwind v3 |
 | `aliases/shadcn.css` | shadcn/ui variables mapped to the base names |
+| `aliases/shells.css` | Base names read from the App, Reader or Dashboard shell, so the shared pieces work inside them |
+| `components/ui.css` | The shared pieces: buttons, fields, tables, status, dialogs, empty and loading states |
+| `shells/` | Page frames: `workspace` (apps people sign in to), `app` (lists), `reader` (articles), `dashboard` (figures), with the React parts of the last three |
+| `patterns/document.css` | Paper: A4 documents and till receipts, on screen and printed |
+| `catalog/` | The catalog of all of it, its rules per business domain (`domains.json`) and its approved pictures (`baseline/`) |
 | `presets/book-brand.css` | Brand values for bookchaowalit.com and BooknBook Consulting only |
 | `presets/saas.css` | Shared theme for the SaaS apps we sell (neutrals, status colours, radius, control size); each app keeps its accent and brand colours |
 | `FLOOR.md` | The rules, their WCAG references and check methods |
 | `check.mjs` | Runs the automated and keyboard-script rules against an app |
+| `visual.mjs` | Photographs an app's routes and says where they changed |
 | `releases.json`, `CHANGELOG.md` | Released versions and their hashes |
 | `fixtures/`, `test/` | Pages that pass or fail exactly one rule, and the tests that prove it |
 
@@ -86,6 +92,40 @@ New web apps start from the template repo [bookchaowalit/web-starter](https://gi
 
    Add `build-env` with public flags when production renders something CI would not (for example the analytics consent banner). After each deploy, also run the check once with `target.url` set to the live site. Private repos keep the local report until the Railway runner image carries Chromium's libraries (D-9).
 
+## Use the shared pieces
+
+Look first: `npm run catalog` builds `catalog/dist/`; open `index.html`. Each page shows one piece in every state, says when to use it and gives its HTML. The switcher shows it in another domain's colours or in the dark.
+
+1. Vendor `tokens.css` 1.1.0 or later, then the files you need, whole and unedited. Import them after your theme preset:
+
+   ```css
+   @import "tailwindcss";
+   @import "./design-floor/tokens.css" layer(base);
+   @import "./design-floor/presets/saas.css" layer(base);
+   @import "./design-floor/tailwind/v4.css";
+   @import "./design-floor/components/ui.css" layer(components);
+   @import "./design-floor/shells/workspace.css" layer(components);
+   @import "./app-theme.css";
+   ```
+
+2. Delete the app's own rules for the same class names. What must differ stays in the app, after the import, and wins.
+3. Choose the shell by what people come to do (`catalog` → โครงแอป), not by looks. A public home page keeps its own design: shared pieces are for the working screens.
+4. Prove that nothing else moved (next section).
+
+A piece joins `components/ui.css` when three apps have written it for themselves (ADR-0007, reversal trigger 1). It takes its colours from tokens only, gets a page in the catalog with its states, and a test fails if a class has no example.
+
+## See what a change does to the pictures
+
+```bash
+node visual.mjs --config <app>/design-floor.json --against https://<the live app> --out /tmp/diff   # my branch against production
+node visual.mjs --config <app>/design-floor.json --baseline visual-baseline --update                # keep pictures in the repository
+node visual.mjs --config <app>/design-floor.json --baseline visual-baseline --out /tmp/diff
+```
+
+Exit 0: the same picture. Exit 1: something changed; `--out` holds the new, the old and a marked picture for each. The clock, language, motion and caret are fixed, so a page gives the same picture twice. Hide what is different on every visit with `--mask "<selector>"`. The routes are those of `design-floor.json`.
+
+The catalog has its own approved pictures. `npm run catalog:check` runs the floor and compares them, as CI does; when a change is meant, look at `catalog/diff/`, then `npm run catalog:accept` and commit the new pictures with it.
+
 ## Run the tests here
 
 ```bash
@@ -122,7 +162,7 @@ Each vendored file is reported as `current`, `behind (latest x.y.z)`, `edited` (
    python3 scripts/design_floor_sync.py --root ~/code/bookchaowalit-empire/repositories/github --open-prs
    ```
 
-An app joins by vendoring the preset; there is no list to maintain. The sync reads each clone's `origin/HEAD` (never its working tree), reports an app with a copy that was edited in place and leaves it alone, and opens at most one pull request per app and version, so closing one is a "no" to that version. The app's own CI and UI review decide the merge. The timer in `infra/templates/design-floor-sync/` runs it every day.
+The same sync carries the shared pieces, shells, patterns and shell aliases. An app joins by vendoring the file; there is no list to maintain. The sync reads each clone's `origin/HEAD` (never its working tree), reports an app with a copy that was edited in place and leaves it alone, and opens at most one pull request per app and version, so closing one is a "no" to that version. The app's own CI and UI review decide the merge. The timer in `infra/templates/design-floor-sync/` runs it every day.
 
 To join: copy `presets/saas.css` to `app/design-floor/presets/`, import both `tokens.css` and the preset with `layer(base)`, the preset second (an unlayered `tokens.css` would win over the theme), use `--control-height`, `--control-padding` and `--color-control-border` in the app's own button and input styles, and delete from `app-theme.css` every value the app should take from the theme. What stays in `app-theme.css` wins.
 

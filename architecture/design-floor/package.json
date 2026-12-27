@@ -11,7 +11,10 @@
   "scripts": {
     "check": "node check.mjs",
     "typecheck": "tsc -p .",
-    "test": "tsc -p . && node --test test/check.test.mjs"
+    "catalog": "node catalog/build.mjs",
+    "catalog:check": "node catalog/build.mjs && node check.mjs --config catalog/design-floor.json && node visual.mjs --config catalog/visual.json --baseline catalog/baseline --out catalog/diff",
+    "catalog:accept": "node catalog/build.mjs && node visual.mjs --config catalog/visual.json --baseline catalog/baseline --update",
+    "test": "tsc -p . && node --test test/check.test.mjs test/visual.test.mjs"
   },
   "engines": {
     "node": ">=20"

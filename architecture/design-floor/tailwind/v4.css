@@ -1,4 +1,4 @@
-/* design-floor tailwind-v4 1.0.0 sha256:c9bc132cfa9b5b1e67592a8795777ff2fd946aad3a36ecab31764224ba6843c6 */
+/* design-floor tailwind-v4 1.1.0 sha256:48d7b13d103148c41682cf116d5e675d3e4628565797125610f7216ca2eea685 */
 /*
  * Tailwind v4 mapping for tokens.css. Import after tailwindcss and tokens.css:
  *   @import "tailwindcss";
@@ -22,6 +22,8 @@
   --color-focus: var(--color-focus);
   --color-danger: var(--color-danger);
   --color-success: var(--color-success);
+  --color-warning: var(--color-warning);
+  --color-control-border: var(--color-control-border);
 
   --font-sans: var(--font-sans);
   --font-serif: var(--font-serif);

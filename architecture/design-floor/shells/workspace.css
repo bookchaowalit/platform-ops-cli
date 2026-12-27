@@ -1,0 +1,82 @@
+/* design-floor shell-workspace 1.0.0 sha256:d83174cc1888bb7ceb7d79f440cba868c4b33a0aed30e9063a3d112c48a267f9 */
+/*
+ * Workspace shell: the frame of an app people sign in to and work in (back office, shop, books, property).
+ * A side menu on wide screens. On phones: a bottom bar when the app has six places or fewer
+ * (data-menu="bar"), else one "เมนู" button that opens the same list. Base tokens only, so each app
+ * keeps its own look. Needs tokens.css 1.1.0; components/ui.css gives the controls inside.
+ *   @import "./design-floor/shells/workspace.css" layer(components);
+ *
+ *   <body>
+ *     <a class="skip-link" href="#main-content">ข้ามไปเนื้อหา</a>
+ *     <div class="ws" data-menu="bar">
+ *       <div class="ws-side">
+ *         <header class="ws-top"><a class="ws-brand" href="/app">ชื่อแอป</a><span class="ws-place">ชื่อร้าน</span></header>
+ *         <nav class="ws-nav" aria-label="เมนูแอป"><ul><li><a href="/app" aria-current="page"><svg …/>ภาพรวม</a></li>…</ul></nav>
+ *         <div class="ws-me">ชื่อผู้ใช้ · ออกจากระบบ</div>
+ *       </div>
+ *       <div class="ws-page"><p class="ws-banner">…</p><main id="main-content" tabindex="-1">…</main></div>
+ *     </div>
+ *
+ * Menu order (every app): the overview first, then the daily work in the order it happens, then people,
+ * then settings last. The same item has the same name on the menu, the page's h1 and the browser title.
+ * More than seven places: group them, each group a <li> with <h2> and its own <ul>.
+ */
+
+.ws { min-height: 100vh; min-height: 100dvh; background: var(--color-bg); color: var(--color-fg); }
+.ws-side { background: var(--color-surface); }
+.ws-top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 3.5rem; padding: var(--space-1) var(--space-4); border-bottom: 1px solid var(--color-border); }
+.ws-brand { display: inline-flex; align-items: center; min-height: 44px; min-width: 0; color: var(--color-fg); font-size: var(--text-lg); font-weight: 700; text-decoration: none; }
+.ws-place { min-width: 0; overflow: hidden; color: var(--color-fg-muted); font-size: var(--text-sm); text-overflow: ellipsis; white-space: nowrap; }
+
+.ws-nav ul { margin: 0; padding: 0; list-style: none; }
+.ws-nav a {
+  display: flex; align-items: center; gap: var(--space-3); min-height: 44px; padding: 0 var(--space-3); border-radius: var(--radius-md);
+  color: var(--color-fg); text-decoration: none;
+}
+.ws-nav a:hover { background: color-mix(in srgb, var(--color-fg) 6%, transparent); }
+/* Where I am: weight, colour and a bar, so it does not rest on colour alone. */
+.ws-nav a[aria-current="page"] { background: color-mix(in srgb, var(--color-accent) 10%, var(--color-surface)); box-shadow: inset 3px 0 0 var(--color-accent); color: var(--color-accent); font-weight: 700; }
+.ws-nav svg { width: 1.375rem; height: 1.375rem; flex: none; }
+.ws-nav h2 { margin: var(--space-4) 0 var(--space-1); padding: 0 var(--space-3); color: var(--color-fg-muted); font-size: var(--text-sm); font-weight: 600; line-height: 1.6; }
+.ws-nav > details > summary { display: flex; align-items: center; min-height: 44px; padding: 0 var(--space-4); font-weight: 600; cursor: pointer; }
+.ws-nav > details > ul { padding: 0 var(--space-2) var(--space-3); }
+
+.ws-banner { margin: 0; padding: var(--space-2) var(--space-4); border-bottom: 1px solid var(--color-border); background: color-mix(in srgb, var(--color-accent) 8%, var(--color-surface)); }
+.ws-page { min-width: 0; }
+.ws-page > main { width: min(72rem, 100%); margin-inline: auto; padding: var(--space-6) clamp(var(--space-4), 4vw, var(--space-8)) var(--space-16); }
+.ws-page > main:focus { outline: none; }
+.ws-page > main[data-width="read"] { width: min(46rem, 100%); }
+
+@media (max-width: 1023px) {
+  .ws-me { display: none; }
+  .ws-nav { border-bottom: 1px solid var(--color-border); }
+  /* The bar: every place is always one thumb away. */
+  .ws[data-menu="bar"] .ws-nav { position: fixed; z-index: 20; right: 0; bottom: 0; left: 0; padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--color-border); border-bottom: 0; background: var(--color-surface); }
+  .ws[data-menu="bar"] .ws-nav ul { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+  .ws[data-menu="bar"] .ws-nav a { flex-direction: column; justify-content: center; gap: 0; min-height: 3.5rem; padding: var(--space-1) 0; border-radius: 0; font-size: var(--text-xs); line-height: 1.6; }
+  .ws[data-menu="bar"] .ws-nav a[aria-current="page"] { box-shadow: inset 0 3px 0 var(--color-accent); }
+  .ws[data-menu="bar"] .ws-page { padding-bottom: 4rem; }
+  /* A focused control must not sit under the bar (WCAG 2.4.11), nor a toast. */
+  html:has(.ws[data-menu="bar"]) { scroll-padding-bottom: 5rem; }
+  .ws[data-menu="bar"] .toast { bottom: 5rem; }
+}
+@media (min-width: 1024px) {
+  .ws { display: grid; grid-template-columns: 15rem minmax(0, 1fr); }
+  .ws-side { position: sticky; top: 0; display: flex; flex-direction: column; height: 100vh; overflow-y: auto; border-right: 1px solid var(--color-border); }
+  .ws-top { flex-direction: column; align-items: flex-start; gap: 0; padding: var(--space-3) var(--space-6) var(--space-3); border-bottom: 0; }
+  .ws-place { max-width: 100%; }
+  .ws-nav { flex: 1; padding: 0 var(--space-3) var(--space-4); }
+  .ws-nav li + li { margin-top: 2px; }
+  .ws-nav > details > summary { display: none; }
+  .ws-nav > details > ul { padding: 0; }
+  .ws-nav > details::details-content { content-visibility: visible; block-size: auto; }
+  .ws-me { padding: var(--space-3) var(--space-6) var(--space-4); border-top: 1px solid var(--color-border); font-size: var(--text-sm); }
+}
+@media (forced-colors: active) {
+  .ws-nav a[aria-current="page"] { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+@media print {
+  .ws { display: block; }
+  .ws-side, .ws-banner { display: none; }
+  .ws-page > main { width: 100%; padding: 0; }
+}

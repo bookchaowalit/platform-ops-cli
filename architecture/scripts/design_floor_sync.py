@@ -25,7 +25,11 @@ from pathlib import Path
 
 import design_floor_drift as drift
 
-DEFAULT_THEMES = ["preset-saas"]
+# Everything shared by value. The base tokens and mappings are left out: a new version of those only adds names.
+DEFAULT_THEMES = [
+    "preset-saas", "ui", "pattern-document", "aliases-shells", "shell-workspace", "shell-app", "shell-app-react",
+    "shell-reader", "shell-reader-react", "shell-dashboard", "shell-dashboard-react", "shell-dashboard-chart",
+]
 NO_REMOTE = "no remote"
 LOCK = Path(tempfile.gettempdir()) / f"design-floor-sync-{os.getuid()}.lock"
 TITLE = "design: shared theme "
@@ -75,7 +79,7 @@ def reference(name: str) -> tuple[Path, dict]:
 
 def vendored(repo: Path, commit: str, name: str) -> list[str]:
     done = subprocess.run(
-        ["git", "-c", "core.quotePath=false", "grep", "-lzE", f"^/\\* design-floor {name} [0-9]", commit, "--", "*.css"],
+        ["git", "-c", "core.quotePath=false", "grep", "-lzE", f"^/\\* design-floor {name} [0-9]", commit, "--", "*.css", "*.tsx"],
         cwd=repo, capture_output=True, encoding="utf-8", errors="replace", timeout=60,
     )
     if done.returncode > 1:

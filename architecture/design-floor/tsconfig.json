@@ -12,5 +12,5 @@
     "types": ["node"],
     "skipLibCheck": true
   },
-  "include": ["check.mjs", "globals.d.ts", "test/*.mjs"]
+  "include": ["check.mjs", "visual.mjs", "catalog/*.mjs", "globals.d.ts", "test/*.mjs"]
 }
