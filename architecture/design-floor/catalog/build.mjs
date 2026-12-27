@@ -13,7 +13,10 @@ const FLOOR = path.dirname(HERE);
 const DIST = path.join(HERE, "dist");
 const STYLES = ["tokens.css", "components/ui.css", "shells/workspace.css", "patterns/document.css"];
 
-const esc = (/** @type {string} */ s) => s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+/** @type {Record<string, string>} */
+const ENTITY = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" };
+// The input is this folder's own examples, shown as code.
+const esc = (/** @type {string} */ s) => s.replace(/[&<>"]/g, (c) => ENTITY[c]);
 const read = (/** @type {string} */ f) => readFile(path.join(FLOOR, f), "utf8");
 /** The declarations of the first plain `:root { … }` block of a preset. */
 const rootBlock = (/** @type {string} */ css) => /^:root \{\n([\s\S]*?)\n\}/m.exec(css)?.[1] ?? "";
