@@ -833,7 +833,10 @@ class EndToEnd(unittest.TestCase):
         self.run_cards()
         folder = self.out / "docs/kb/repos"
         (folder / "handwritten.md").write_text("mine")
-        (folder / "lost.md").write_text(rc.MARKER)  # its clone is missing, not its repository
+        (folder / "lost.md").write_text(f"{rc.MARKER}\n- Repository: `other/lost` (public)\n")
+        self.run_cards()
+        self.assertNotIn("(repos/lost.md)", (folder.parent / "REPOSITORIES.md").read_text())  # another owner's card
+        (folder / "lost.md").write_text(f"{rc.MARKER}\n- Repository: `acme/lost` (public)\n")  # its clone is missing, not its repository
         self.run_cards()
         self.assertTrue((folder / "handwritten.md").exists())
         self.assertTrue((folder / "lost.md").exists())
