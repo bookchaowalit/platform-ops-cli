@@ -1772,7 +1772,10 @@ def kept_card(page: Path, full_name: str) -> bool:
     The card names its repository, so that of another owner's repository of the same name does not count."""
     if page.is_symlink() or not page.is_file():
         return False
-    text = page.read_text(errors="replace")  # a page written by hand can hold anything
+    try:
+        text = page.read_text(errors="replace")  # a page written by hand can hold anything
+    except OSError:
+        return False
     return MARKER in text and f"- Repository: `{full_name}`" in text
 
 
