@@ -25,7 +25,7 @@ import crm_ledger
 from finance_totals import format_money, safe_revenue_overview  # noqa: E402
 import sys
 from pathlib import Path
-from datetime import date, timedelta
+from datetime import date
 
 
 def cell(name):
@@ -45,7 +45,6 @@ def section_header(icon, title):
 
 def show_header():
     today = date.today()
-    day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
     print()
     print("╔══════════════════════════════════════════════════════════╗")
     print(f"║  👑 SOLO EMPIRE DASHBOARD                              ║")
@@ -279,7 +278,6 @@ def show_stats():
 
     # Revenue
     month_start = date.today().replace(day=1).isoformat()
-    month = ledger_revenue(month_start)
     received = safe_revenue_overview(month_start)
     stats["monthly_rev"] = None if received.get("unavailable") else received["received_display"]
 

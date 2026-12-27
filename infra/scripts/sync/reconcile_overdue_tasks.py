@@ -64,7 +64,7 @@ def _store(db):
 def _api_request(req, max_retries=3):
     for attempt in range(max_retries):
         try:
-            return urllib.request.urlopen(req)
+            return urllib.request.urlopen(req, timeout=30)
         except urllib.error.HTTPError as e:
             if e.code in (429, 403, 500, 502, 503) and attempt < max_retries - 1:
                 wait = 2 ** (attempt + 1)
@@ -195,7 +195,6 @@ def pull_completed(db, execute):
     # Fetch all active tasks from Todoist
     active_todoist = fetch_all_todoist_tasks()
     active_ids = {t['id'] for t in active_todoist}
-    active_map = {t['id']: t for t in active_todoist}
     print(f"   Todoist active tasks: {len(active_ids)}")
 
     # Get all Todoist tasks from local DB that are NOT done/cancelled
@@ -229,7 +228,6 @@ def push_new_tasks(db, execute):
     print(f"\n📥 IMPORT NEW: Checking for tasks only in Todoist...")
 
     active_todoist = fetch_all_todoist_tasks()
-    active_ids = {t['id'] for t in active_todoist}
 
     # Get external_ids already in local DB
     store = _store(db)

@@ -7,7 +7,7 @@ import argparse
 import os
 from datetime import date
 
-from _env import PROJECT_ROOT, ARCHITECTURE_ROOT, REPORTS_DIR, display_path, skip_without_architecture  # noqa: E402
+from _env import ARCHITECTURE_ROOT, REPORTS_DIR, display_path, skip_without_architecture  # noqa: E402
 from cell_store import CellStoreError, open_cell_store
 from role_integration_sync import ROLE_PATH_SOURCE
 from role_integration_sync import sync as sync_role_integrations

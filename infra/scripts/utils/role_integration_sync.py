@@ -11,7 +11,7 @@ from pathlib import Path
 
 import yaml
 
-from _env import ARCHITECTURE_ROOT, KNOWLEDGE_DOCS_ROOT, PROJECT_ROOT, display_path, repo_file  # noqa: E402
+from _env import ARCHITECTURE_ROOT, KNOWLEDGE_DOCS_ROOT, display_path, repo_file  # noqa: E402
 from cell_store import CellStoreError, open_cell_store  # noqa: E402
 from task_store import ClientConfigError, open_task_store  # noqa: E402
 

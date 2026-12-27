@@ -11,7 +11,6 @@ import argparse
 import http.client
 import io
 import json
-import os
 import re
 import socket
 import sys

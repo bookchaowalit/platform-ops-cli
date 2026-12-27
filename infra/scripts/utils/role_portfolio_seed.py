@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from _env import PROJECT_ROOT, ARCHITECTURE_ROOT
+from _env import PROJECT_ROOT, ARCHITECTURE_ROOT  # noqa: F401 - importing _env loads the settings file
 from cell_store import CellStoreError, open_cell_store
 from task_store import ClientConfigError, open_task_store
 

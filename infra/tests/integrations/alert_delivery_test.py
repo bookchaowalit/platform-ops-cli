@@ -67,6 +67,41 @@ class AlertDeliveryTests(unittest.TestCase):
             with self.assertRaisesRegex(alerts.AlertDeliveryError, "^telegram_authentication_failed$"):
                 alerts.send_telegram_message("Finance aggregate alert")
 
+    def test_a_broken_check_is_a_warning_not_silence(self):
+        class Ledger:
+            def revenue_all(self, *, until, received):
+                if received:
+                    return [{"revenue_date": None, "amount": "1", "currency": "THB"}], 1  # a row the check cannot read
+                return [], 0
+
+        class Habits:
+            def habits(self, **_):
+                return []
+
+            def habit_logs(self, **_):
+                return []
+
+        class Empty:
+            def list(self, *_, **__):
+                return []
+
+            def stats(self, **_):
+                return {}  # no "groups"
+
+        output = io.StringIO()
+        with (
+            patch.object(alerts.crm_ledger, "open_crm_ledger", return_value=Ledger()),
+            patch.object(alerts, "open_habits_store", return_value=Habits()),
+            patch.object(alerts, "open_cell_store", return_value=Empty()),
+            patch.object(alerts, "open_task_store", return_value=Empty()),
+            contextlib.redirect_stdout(output),
+        ):
+            alerts.check_alerts(json_mode=True)
+        warnings = " ".join(json.loads(output.getvalue())["warnings"])
+        self.assertIn("Revenue trend check failed to run (TypeError)", warnings)
+        self.assertIn("Gmail tasks check failed to run (KeyError)", warnings)
+        self.assertNotIn("Habit consistency", warnings)
+
     def test_main_reports_failure(self):
         output = io.StringIO()
         with patch.object(alerts, "check_alerts", side_effect=alerts.AlertDeliveryError("secret_provider_unreachable")), contextlib.redirect_stderr(output):

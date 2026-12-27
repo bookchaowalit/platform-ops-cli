@@ -341,7 +341,9 @@ def fetch_recent_emails(token, days=1, max_results=50):
         msg_url = f"https://www.googleapis.com/gmail/v1/users/me/messages/{msg_id}?format=full"
         try:
             msg = api_request(msg_url, headers={"Authorization": f"Bearer {token}"})
-        except Exception:
+        except Exception as exc:
+            # Not labelled or turned into a task, so the next run finds it again; say it happened.
+            print(f"⚠️ message {msg_id} skipped: {type(exc).__name__}", file=sys.stderr)
             continue
 
         headers = {h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])}
@@ -591,8 +593,8 @@ def main():
                         "category": "income",
                     }, legacy={"created_at": now, "updated_at": now})
 
-            except Exception:
-                pass  # non-critical
+            except Exception as exc:
+                print(f"⚠️ job review tasks not created: {type(exc).__name__}", file=sys.stderr)
 
     except Exception as e:
         if json_mode:

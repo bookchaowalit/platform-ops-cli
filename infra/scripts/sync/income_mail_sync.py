@@ -273,7 +273,7 @@ def html_to_text(raw: str) -> str:
     text = re.sub(r"(?i)<br\s*/?>|</(?:p|tr|div|h[1-6]|li|td|table)\s*>", "\n", text)
     text = re.sub(r"(?s)<[^>]+>", " ", text)
     text = html.unescape(text)
-    text = re.sub(r"[ \t ​]+", " ", text)
+    text = re.sub(r"[ \t \u200b]+", " ", text)
     return re.sub(r"\n\s*\n+", "\n", text).strip()
 
 

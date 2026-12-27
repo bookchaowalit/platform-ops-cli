@@ -9,7 +9,6 @@ Usage:
     python3 recurring_gen.py --apply      # Generate tasks in DB
 """
 
-import os
 import re
 import sys
 from datetime import date

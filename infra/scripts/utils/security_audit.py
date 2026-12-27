@@ -19,7 +19,6 @@ import os
 import re
 import sys
 import json
-import subprocess
 from pathlib import Path
 from datetime import datetime
 
@@ -121,10 +120,22 @@ def check_hardcoded_secrets():
                                         description=f'Possible hardcoded {secret_type}',
                                         recommendation='Move to environment variable or secrets manager'
                                     ))
-                except Exception:
-                    pass
+                except OSError as exc:
+                    findings.append(_unread(file_path, exc))
 
     return findings
+
+
+def _unread(file_path, exc):
+    """A file the audit could not open is a finding: an unread file must not count as a clean one."""
+    return SecurityFinding(
+        severity='LOW',
+        category='Coverage',
+        file_path=file_path.relative_to(PROJECT_ROOT),
+        line=0,
+        description=f'Not checked: {type(exc).__name__}',
+        recommendation='Make the file readable and run the audit again',
+    )
 
 
 def check_shell_injection():
@@ -172,8 +183,8 @@ def check_shell_injection():
                         description='os.system() usage',
                         recommendation='Use subprocess.run() with argument list instead'
                     ))
-        except Exception:
-            pass
+        except OSError as exc:
+            findings.append(_unread(file_path, exc))
 
     return findings
 
@@ -204,8 +215,8 @@ def check_wildcard_cors():
                                 description='Wildcard CORS header',
                                 recommendation='Restrict to specific origins in production'
                             ))
-            except Exception:
-                pass
+            except OSError as exc:
+                findings.append(_unread(file_path, exc))
 
     return findings
 

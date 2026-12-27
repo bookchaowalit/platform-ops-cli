@@ -11,7 +11,7 @@ from __future__ import annotations
 import argparse
 from datetime import date
 
-from _env import PROJECT_ROOT, REPORTS_DIR, display_path
+from _env import PROJECT_ROOT, REPORTS_DIR, display_path  # noqa: F401 - importing _env loads the settings file
 from role_integration_sync import (
     TASK_ROLE_SOURCE,
     matching_roles,

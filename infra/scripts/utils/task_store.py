@@ -39,11 +39,6 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Protocol
 
-try:
-    from recurring_step import next_due_dates
-except ImportError:  # imported as a package module
-    from .recurring_step import next_due_dates  # type: ignore[no-redef]
-
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 TOKEN_DIR = PROJECT_ROOT / ".runtime" / "automation-tokens"
 # Columns a writer may set through the store. Anything else is SQLite-only

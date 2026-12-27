@@ -20,7 +20,6 @@ import datetime as dt
 import json
 import os
 import sys
-from pathlib import Path
 
 try:
     import yaml
@@ -28,7 +27,7 @@ except ImportError:  # pragma: no cover
     print("FAIL: PyYAML is required (import yaml)")
     sys.exit(1)
 
-from _env import PROJECT_ROOT, ARCHITECTURE_ROOT, skip_without_architecture
+from _env import PROJECT_ROOT, ARCHITECTURE_ROOT, skip_without_architecture  # noqa: F401 - importing _env loads the settings file
 from task_store import TaskStore, open_task_store
 
 

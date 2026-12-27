@@ -9,7 +9,6 @@ Usage:
 """
 
 import json
-import os
 # Add utils directory to path for imports
 import sys
 from pathlib import Path
@@ -18,9 +17,6 @@ from task_store import ClientConfigError, open_task_store
 from cell_store import CellStoreError, open_cell_store
 import crm_ledger
 from habits_store import HabitsStoreError, open_habits_store, scheduled_on
-import subprocess
-import sys
-from pathlib import Path
 from datetime import date, datetime, timedelta
 
 # Load .env before anything else
@@ -30,6 +26,12 @@ from secret_resolver import SecretResolutionError, classify_secret_error
 
 class AlertDeliveryError(RuntimeError):
     """A safe error code for a failed notification attempt."""
+
+
+def _skipped(warnings, check, exc):
+    """A check that broke is itself a warning: silence would read as "nothing is wrong"."""
+    warnings.append(f"⚠️ {check} check failed to run ({type(exc).__name__})")
+
 
 def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
     """Run all alert checks and report issues."""
@@ -57,6 +59,7 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
     # === WARNINGS ===
 
     # 5. Habits not started
+    habits_api = None
     try:
         habits_api = open_habits_store("reporting-reader")
         habits_done = len({log["habit_id"] for log in habits_api.habit_logs(date_from=today_str, date_to=today_str)})
@@ -64,7 +67,8 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
         if habits_done == 0 and habits_total > 0:
             warnings.append(f"⚡ 0/{habits_total} habits done — start tracking")
     except (HabitsStoreError, ClientConfigError):
-        pass  # habits API unavailable: skip this check
+        habits_api = None
+        warnings.append("⚠️ habits API unavailable — habit checks skipped")
 
     # 7. Goals stuck at 0%
     try:
@@ -95,9 +99,8 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
 
     # 7c. MRR drop detection (compare last 3 months avg vs prior 3 months)
     try:
-        if ledger is None:
-            raise crm_ledger.LedgerError(503, "unavailable")
-        received_rows, _ = ledger.revenue_all(until=today_str, received=True)
+        # Without the ledger there is nothing to compare; the warning above already says so.
+        received_rows = ledger.revenue_all(until=today_str, received=True)[0] if ledger else []
         by_month: dict[str, float] = {}
         for r in received_rows:
             if (r.get("currency") or "THB").upper() == "THB":
@@ -112,8 +115,8 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
             elif prior > 0 and recent < prior:
                 pct = round((1 - recent / prior) * 100)
                 warnings.append(f"📉 MRR down {pct}% — recent avg ฿{recent:,.0f}/mo vs prior ฿{prior:,.0f}/mo")
-    except Exception:
-        pass
+    except Exception as exc:
+        _skipped(warnings, "Revenue trend", exc)
 
     # 7d. Goal at-risk escalation (due within 30 days and <50% progress)
     try:
@@ -126,16 +129,16 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
             names = ", ".join(g['title'][:25] for g in at_risk_goals[:3])
             extra = f" +{len(at_risk_goals)-3} more" if len(at_risk_goals) > 3 else ""
             critical.append(f"🎯 {len(at_risk_goals)} goal(s) at-risk (due <30d, <50% done): {names}{extra}")
-    except Exception:
-        pass
+    except Exception as exc:
+        _skipped(warnings, "Goals at risk", exc)
 
-    # 7e. Habit consistency below 20% (30-day window)
+    # 7e. Habit consistency below 20% (30-day window); an unavailable API is already reported in 5
     try:
-        habits = open_habits_store("reporting-reader").habits(status="active")
+        habits = habits_api.habits(status="active") if habits_api else []
         if habits:
             start = (today - timedelta(days=29)).isoformat()
             done_days = {(log["habit_id"], log["log_date"]) for log in
-                         open_habits_store("reporting-reader").habit_logs(
+                         habits_api.habit_logs(
                              date_from=start, date_to=today.isoformat(), completed=True)}
             total_possible = 0
             total_done = 0
@@ -151,8 +154,8 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
                 consistency = total_done / total_possible * 100
                 if consistency < 20:
                     warnings.append(f"⚡ Habit consistency {consistency:.0f}% (30d) — below 20% threshold")
-    except Exception:
-        pass
+    except Exception as exc:
+        _skipped(warnings, "Habit consistency", exc)
 
     # === INFO ===
 
@@ -162,7 +165,7 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
         for fj in failed_jobs:
             warnings.append(f"⚙️ Cron job '{fj['name']}' failed at {fj['last_run_at'] or 'unknown'}")
     except (CellStoreError, ClientConfigError):
-        pass  # the automation cell is not configured or unreachable
+        warnings.append("⚠️ automation API unavailable — failed-job check skipped")
 
     # 10b. Open tasks created by the Gmail pipeline
     try:
@@ -175,8 +178,8 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
         )
         if gmail_tasks > 0:
             info.append(f"📥 {gmail_tasks} open task(s) from Gmail pipeline")
-    except Exception:
-        pass
+    except Exception as exc:
+        _skipped(warnings, "Gmail tasks", exc)
 
     # 10c. Secret provider readiness (status only — never secret values)
     try:
@@ -244,7 +247,6 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
         print(f"\n  ✅ All systems healthy!")
 
     # Summary
-    total_issues = len(critical) + len(warnings)
     print(f"\n  Summary: {len(critical)} critical, {len(warnings)} warnings, {len(info)} info")
     print()
 

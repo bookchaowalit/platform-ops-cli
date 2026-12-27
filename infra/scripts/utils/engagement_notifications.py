@@ -26,7 +26,6 @@ import datetime as dt
 import hashlib
 import json
 import sys
-from pathlib import Path
 
 from engagement_review import load_registry, review
 from notifications_store import NotificationsStoreError, dedupe_key, open_notifications_store

@@ -48,8 +48,8 @@ def extract_docstring(filepath):
             # Get first line
             first_line = doc.split('\n')[0].strip()
             return first_line
-    except Exception:
-        pass
+    except OSError:
+        return None  # listed without a description
     return None
 
 
@@ -68,8 +68,8 @@ def extract_usage(filepath):
             if usage_match:
                 usage_lines = usage_match.group(1).strip()
                 return usage_lines
-    except Exception:
-        pass
+    except OSError:
+        return None  # listed without a description
     return None
 
 

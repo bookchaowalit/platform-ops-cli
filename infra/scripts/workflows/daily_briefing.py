@@ -38,7 +38,7 @@ def get_access_token():
         "grant_type": "refresh_token",
     }).encode()
     req = urllib.request.Request("https://oauth2.googleapis.com/token", data=data)
-    resp = json.loads(urllib.request.urlopen(req).read())
+    resp = json.loads(urllib.request.urlopen(req, timeout=30).read())
     return resp["access_token"]
 
 
@@ -58,7 +58,7 @@ def fetch_calendar_today(token):
     url = f"https://www.googleapis.com/calendar/v3/calendars/primary/events?{params}"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
     try:
-        resp = json.loads(urllib.request.urlopen(req).read())
+        resp = json.loads(urllib.request.urlopen(req, timeout=30).read())
         events = []
         for e in resp.get("items", []):
             start = e.get("start", {})
@@ -83,14 +83,14 @@ def fetch_unread_emails(token, max_results=5):
     url = f"https://www.googleapis.com/gmail/v1/users/me/messages?{params}"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
     try:
-        resp = json.loads(urllib.request.urlopen(req).read())
+        resp = json.loads(urllib.request.urlopen(req, timeout=30).read())
         msg_ids = [m["id"] for m in resp.get("messages", [])]
 
         emails = []
         for msg_id in msg_ids[:5]:
             msg_url = f"https://www.googleapis.com/gmail/v1/users/me/messages/{msg_id}?format=full"
             msg_req = urllib.request.Request(msg_url, headers={"Authorization": f"Bearer {token}"})
-            msg = json.loads(urllib.request.urlopen(msg_req).read())
+            msg = json.loads(urllib.request.urlopen(msg_req, timeout=30).read())
             headers = {h["name"]: h["value"] for h in msg.get("payload", {}).get("headers", [])}
             emails.append({
                 "from": headers.get("From", "")[:40],

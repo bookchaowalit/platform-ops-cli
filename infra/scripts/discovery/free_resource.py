@@ -21,7 +21,7 @@ from urllib.request import Request, urlopen
 from typing import Any, Callable, Iterable
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utils"))
-from _env import PROJECT_ROOT, ARCHITECTURE_ROOT  # noqa: E402
+from _env import ARCHITECTURE_ROOT  # noqa: E402
 
 
 REGISTRY_PATH = ARCHITECTURE_ROOT / "systems" / "cloud-platform" / "free-resource-index.json"

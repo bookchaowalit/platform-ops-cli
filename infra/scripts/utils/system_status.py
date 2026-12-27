@@ -12,7 +12,6 @@ Usage:
 
 import json
 from _env import BRIEFINGS_DIR, PROJECT_ROOT
-import os
 import subprocess
 import sys
 from datetime import date, datetime

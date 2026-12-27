@@ -22,7 +22,7 @@ from cell_store import CellStoreError, open_cell_store
 from task_store import ClientConfigError
 import sys
 from pathlib import Path
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 
 
 LEVEL_ICONS = {"L1_exploring": "🌱", "L2_capable": "🌿", "L3_proficient": "🌳", "L4_expert": "🏔️"}

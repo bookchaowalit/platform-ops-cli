@@ -29,7 +29,7 @@ UTILS_DIR = Path(__file__).resolve().parent
 if str(UTILS_DIR) not in sys.path:
     sys.path.insert(0, str(UTILS_DIR))
 
-from _env import PROJECT_ROOT, REPORTS_DIR  # noqa: E402
+from _env import REPORTS_DIR  # noqa: E402
 from cell_store import CellStoreError, open_cell_store  # noqa: E402
 from task_store import ClientConfigError, open_task_store  # noqa: E402
 
