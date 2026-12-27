@@ -1,0 +1,1225 @@
+[
+ {
+  "args": [],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "\n🏰 SOLO EMPIRE CLI v2.1\n\nUsage: npx tsx infra/cli.ts <command> [options]\n\nCore Commands:\n  delivery [view] [--role ID] [--step ID] อ่าน role/docs/refinement กลางเป็น JSON\n  dashboard                              ดูภาพรวมทั้งหมด\n  health                                 Business health score\n  audit                                  Scan all repos + folders for status\n  review                                 Weekly review checklist\n\nSkills & Progress:\n  skills [--category X] [--status X]     ดู skills\n  progress <id> <percent> [--note \"...\"] อัพเดท progress\n\nProjects & GitHub:\n  projects [--category X] [--status X]   ดู projects\n  (GitHub sync: GITHUB_PERSONAL_ACCESS_TOKEN=xxx npx tsx infra/scripts/sync/sync-github.ts)\n\nBusiness:\n  revenue                                ดู revenue (CRM ledger)\n  revenue add --amount X --type X --date YYYY-MM-DD\n\nPersonal:\n  goals [--status X] [--category X]      ดู goals\n  habits                                 ดู habits + today's status\n  habits log <id> [--date YYYY-MM-DD]    Log habit done\n\nTasks (Bidirectional Sync):\n  tasks                                ดู tasks ทั้งหมด\n  tasks add --title \"...\" [--priority 1-5] [--project X] [--due YYYY-MM-DD] [--parent TASK_ID]\n  tasks done <id>                      Mark task done\n  tasks update <id> [--status X] [--progress 0-100] [--priority X] [--due X]\n  tasks sync                           Bidirectional sync for personal sources\n  tasks push                           Push local → personal sources\n  tasks pull                           Pull personal sources → local\n  tasks --status todo                  Filter by status\n  tasks --project X                    Filter by project\n\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "help"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "\n🏰 SOLO EMPIRE CLI v2.1\n\nUsage: npx tsx infra/cli.ts <command> [options]\n\nCore Commands:\n  delivery [view] [--role ID] [--step ID] อ่าน role/docs/refinement กลางเป็น JSON\n  dashboard                              ดูภาพรวมทั้งหมด\n  health                                 Business health score\n  audit                                  Scan all repos + folders for status\n  review                                 Weekly review checklist\n\nSkills & Progress:\n  skills [--category X] [--status X]     ดู skills\n  progress <id> <percent> [--note \"...\"] อัพเดท progress\n\nProjects & GitHub:\n  projects [--category X] [--status X]   ดู projects\n  (GitHub sync: GITHUB_PERSONAL_ACCESS_TOKEN=xxx npx tsx infra/scripts/sync/sync-github.ts)\n\nBusiness:\n  revenue                                ดู revenue (CRM ledger)\n  revenue add --amount X --type X --date YYYY-MM-DD\n\nPersonal:\n  goals [--status X] [--category X]      ดู goals\n  habits                                 ดู habits + today's status\n  habits log <id> [--date YYYY-MM-DD]    Log habit done\n\nTasks (Bidirectional Sync):\n  tasks                                ดู tasks ทั้งหมด\n  tasks add --title \"...\" [--priority 1-5] [--project X] [--due YYYY-MM-DD] [--parent TASK_ID]\n  tasks done <id>                      Mark task done\n  tasks update <id> [--status X] [--progress 0-100] [--priority X] [--due X]\n  tasks sync                           Bidirectional sync for personal sources\n  tasks push                           Push local → personal sources\n  tasks pull                           Pull personal sources → local\n  tasks --status todo                  Filter by status\n  tasks --project X                    Filter by project\n\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "frobnicate"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "\n🏰 SOLO EMPIRE CLI v2.1\n\nUsage: npx tsx infra/cli.ts <command> [options]\n\nCore Commands:\n  delivery [view] [--role ID] [--step ID] อ่าน role/docs/refinement กลางเป็น JSON\n  dashboard                              ดูภาพรวมทั้งหมด\n  health                                 Business health score\n  audit                                  Scan all repos + folders for status\n  review                                 Weekly review checklist\n\nSkills & Progress:\n  skills [--category X] [--status X]     ดู skills\n  progress <id> <percent> [--note \"...\"] อัพเดท progress\n\nProjects & GitHub:\n  projects [--category X] [--status X]   ดู projects\n  (GitHub sync: GITHUB_PERSONAL_ACCESS_TOKEN=xxx npx tsx infra/scripts/sync/sync-github.ts)\n\nBusiness:\n  revenue                                ดู revenue (CRM ledger)\n  revenue add --amount X --type X --date YYYY-MM-DD\n\nPersonal:\n  goals [--status X] [--category X]      ดู goals\n  habits                                 ดู habits + today's status\n  habits log <id> [--date YYYY-MM-DD]    Log habit done\n\nTasks (Bidirectional Sync):\n  tasks                                ดู tasks ทั้งหมด\n  tasks add --title \"...\" [--priority 1-5] [--project X] [--due YYYY-MM-DD] [--parent TASK_ID]\n  tasks done <id>                      Mark task done\n  tasks update <id> [--status X] [--progress 0-100] [--priority X] [--due X]\n  tasks sync                           Bidirectional sync for personal sources\n  tasks push                           Push local → personal sources\n  tasks pull                           Pull personal sources → local\n  tasks --status todo                  Filter by status\n  tasks --project X                    Filter by project\n\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "constructor"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "\n🏰 SOLO EMPIRE CLI v2.1\n\nUsage: npx tsx infra/cli.ts <command> [options]\n\nCore Commands:\n  delivery [view] [--role ID] [--step ID] อ่าน role/docs/refinement กลางเป็น JSON\n  dashboard                              ดูภาพรวมทั้งหมด\n  health                                 Business health score\n  audit                                  Scan all repos + folders for status\n  review                                 Weekly review checklist\n\nSkills & Progress:\n  skills [--category X] [--status X]     ดู skills\n  progress <id> <percent> [--note \"...\"] อัพเดท progress\n\nProjects & GitHub:\n  projects [--category X] [--status X]   ดู projects\n  (GitHub sync: GITHUB_PERSONAL_ACCESS_TOKEN=xxx npx tsx infra/scripts/sync/sync-github.ts)\n\nBusiness:\n  revenue                                ดู revenue (CRM ledger)\n  revenue add --amount X --type X --date YYYY-MM-DD\n\nPersonal:\n  goals [--status X] [--category X]      ดู goals\n  habits                                 ดู habits + today's status\n  habits log <id> [--date YYYY-MM-DD]    Log habit done\n\nTasks (Bidirectional Sync):\n  tasks                                ดู tasks ทั้งหมด\n  tasks add --title \"...\" [--priority 1-5] [--project X] [--due YYYY-MM-DD] [--parent TASK_ID]\n  tasks done <id>                      Mark task done\n  tasks update <id> [--status X] [--progress 0-100] [--priority X] [--due X]\n  tasks sync                           Bidirectional sync for personal sources\n  tasks push                           Push local → personal sources\n  tasks pull                           Pull personal sources → local\n  tasks --status todo                  Filter by status\n  tasks --project X                    Filter by project\n\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "__proto__"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "\n🏰 SOLO EMPIRE CLI v2.1\n\nUsage: npx tsx infra/cli.ts <command> [options]\n\nCore Commands:\n  delivery [view] [--role ID] [--step ID] อ่าน role/docs/refinement กลางเป็น JSON\n  dashboard                              ดูภาพรวมทั้งหมด\n  health                                 Business health score\n  audit                                  Scan all repos + folders for status\n  review                                 Weekly review checklist\n\nSkills & Progress:\n  skills [--category X] [--status X]     ดู skills\n  progress <id> <percent> [--note \"...\"] อัพเดท progress\n\nProjects & GitHub:\n  projects [--category X] [--status X]   ดู projects\n  (GitHub sync: GITHUB_PERSONAL_ACCESS_TOKEN=xxx npx tsx infra/scripts/sync/sync-github.ts)\n\nBusiness:\n  revenue                                ดู revenue (CRM ledger)\n  revenue add --amount X --type X --date YYYY-MM-DD\n\nPersonal:\n  goals [--status X] [--category X]      ดู goals\n  habits                                 ดู habits + today's status\n  habits log <id> [--date YYYY-MM-DD]    Log habit done\n\nTasks (Bidirectional Sync):\n  tasks                                ดู tasks ทั้งหมด\n  tasks add --title \"...\" [--priority 1-5] [--project X] [--due YYYY-MM-DD] [--parent TASK_ID]\n  tasks done <id>                      Mark task done\n  tasks update <id> [--status X] [--progress 0-100] [--priority X] [--due X]\n  tasks sync                           Bidirectional sync for personal sources\n  tasks push                           Push local → personal sources\n  tasks pull                           Pull personal sources → local\n  tasks --status todo                  Filter by status\n  tasks --project X                    Filter by project\n\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "--help"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "\n🏰 SOLO EMPIRE CLI v2.1\n\nUsage: npx tsx infra/cli.ts <command> [options]\n\nCore Commands:\n  delivery [view] [--role ID] [--step ID] อ่าน role/docs/refinement กลางเป็น JSON\n  dashboard                              ดูภาพรวมทั้งหมด\n  health                                 Business health score\n  audit                                  Scan all repos + folders for status\n  review                                 Weekly review checklist\n\nSkills & Progress:\n  skills [--category X] [--status X]     ดู skills\n  progress <id> <percent> [--note \"...\"] อัพเดท progress\n\nProjects & GitHub:\n  projects [--category X] [--status X]   ดู projects\n  (GitHub sync: GITHUB_PERSONAL_ACCESS_TOKEN=xxx npx tsx infra/scripts/sync/sync-github.ts)\n\nBusiness:\n  revenue                                ดู revenue (CRM ledger)\n  revenue add --amount X --type X --date YYYY-MM-DD\n\nPersonal:\n  goals [--status X] [--category X]      ดู goals\n  habits                                 ดู habits + today's status\n  habits log <id> [--date YYYY-MM-DD]    Log habit done\n\nTasks (Bidirectional Sync):\n  tasks                                ดู tasks ทั้งหมด\n  tasks add --title \"...\" [--priority 1-5] [--project X] [--due YYYY-MM-DD] [--parent TASK_ID]\n  tasks done <id>                      Mark task done\n  tasks update <id> [--status X] [--progress 0-100] [--priority X] [--due X]\n  tasks sync                           Bidirectional sync for personal sources\n  tasks push                           Push local → personal sources\n  tasks pull                           Pull personal sources → local\n  tasks --status todo                  Filter by status\n  tasks --project X                    Filter by project\n\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "Tasks"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "\n🏰 SOLO EMPIRE CLI v2.1\n\nUsage: npx tsx infra/cli.ts <command> [options]\n\nCore Commands:\n  delivery [view] [--role ID] [--step ID] อ่าน role/docs/refinement กลางเป็น JSON\n  dashboard                              ดูภาพรวมทั้งหมด\n  health                                 Business health score\n  audit                                  Scan all repos + folders for status\n  review                                 Weekly review checklist\n\nSkills & Progress:\n  skills [--category X] [--status X]     ดู skills\n  progress <id> <percent> [--note \"...\"] อัพเดท progress\n\nProjects & GitHub:\n  projects [--category X] [--status X]   ดู projects\n  (GitHub sync: GITHUB_PERSONAL_ACCESS_TOKEN=xxx npx tsx infra/scripts/sync/sync-github.ts)\n\nBusiness:\n  revenue                                ดู revenue (CRM ledger)\n  revenue add --amount X --type X --date YYYY-MM-DD\n\nPersonal:\n  goals [--status X] [--category X]      ดู goals\n  habits                                 ดู habits + today's status\n  habits log <id> [--date YYYY-MM-DD]    Log habit done\n\nTasks (Bidirectional Sync):\n  tasks                                ดู tasks ทั้งหมด\n  tasks add --title \"...\" [--priority 1-5] [--project X] [--due YYYY-MM-DD] [--parent TASK_ID]\n  tasks done <id>                      Mark task done\n  tasks update <id> [--status X] [--progress 0-100] [--priority X] [--due X]\n  tasks sync                           Bidirectional sync for personal sources\n  tasks push                           Push local → personal sources\n  tasks pull                           Pull personal sources → local\n  tasks --status todo                  Filter by status\n  tasks --project X                    Filter by project\n\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "DASHBOARD"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "\n🏰 SOLO EMPIRE CLI v2.1\n\nUsage: npx tsx infra/cli.ts <command> [options]\n\nCore Commands:\n  delivery [view] [--role ID] [--step ID] อ่าน role/docs/refinement กลางเป็น JSON\n  dashboard                              ดูภาพรวมทั้งหมด\n  health                                 Business health score\n  audit                                  Scan all repos + folders for status\n  review                                 Weekly review checklist\n\nSkills & Progress:\n  skills [--category X] [--status X]     ดู skills\n  progress <id> <percent> [--note \"...\"] อัพเดท progress\n\nProjects & GitHub:\n  projects [--category X] [--status X]   ดู projects\n  (GitHub sync: GITHUB_PERSONAL_ACCESS_TOKEN=xxx npx tsx infra/scripts/sync/sync-github.ts)\n\nBusiness:\n  revenue                                ดู revenue (CRM ledger)\n  revenue add --amount X --type X --date YYYY-MM-DD\n\nPersonal:\n  goals [--status X] [--category X]      ดู goals\n  habits                                 ดู habits + today's status\n  habits log <id> [--date YYYY-MM-DD]    Log habit done\n\nTasks (Bidirectional Sync):\n  tasks                                ดู tasks ทั้งหมด\n  tasks add --title \"...\" [--priority 1-5] [--project X] [--due YYYY-MM-DD] [--parent TASK_ID]\n  tasks done <id>                      Mark task done\n  tasks update <id> [--status X] [--progress 0-100] [--priority X] [--due X]\n  tasks sync                           Bidirectional sync for personal sources\n  tasks push                           Push local → personal sources\n  tasks pull                           Pull personal sources → local\n  tasks --status todo                  Filter by status\n  tasks --project X                    Filter by project\n\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "review"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "\n📋 WEEKLY REVIEW CHECKLIST\n══════════════════════════════════════════════════\n  See template: templates/ in the architecture-docs repository\n\n  Steps:\n  1. Run: npx tsx infra/cli.ts health\n  2. Run: npx tsx infra/cli.ts projects\n  3. Run: npx tsx infra/cli.ts habits\n  4. Sync GitHub: GITHUB_TOKEN=xxx npx tsx infra/scripts/sync-github.ts\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "audit"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "\n🔍 WORKSPACE AUDIT — <DATE>\n═════════════════════════════════════════════════════════════════\n\n📦 CODE REPOS (book-dev)\n─────────────────────────────────────────────────────────────────\n\n  📁 one (2 repos)\n     ⚠️  uncommitted        alpha                                    never\n                            └─ 1 uncommitted file(s)\n     🔴 dormant             beta                                     never\n\n  📁 two (1 repos)\n     ⚠️  uncommitted        gamma                                    never\n                            └─ 1 uncommitted file(s)\n\n\n📂 WORKSPACE FOLDERS (book-*)\n─────────────────────────────────────────────────────────────────\n  🔴 empty      Communication & Content   0 file(s)  [0 docs]\n  🔴 empty      Marketing                 0 file(s)  [0 docs]\n  🔴 empty      Sales                     0 file(s)  [0 docs]\n  🔴 empty      Finance                   0 file(s)  [0 docs]\n  🔴 empty      Legal                     0 file(s)  [0 docs]\n  🔴 empty      Operations                0 file(s)  [0 docs]\n  🔴 empty      Leadership                0 file(s)  [0 docs]\n  🔴 empty      Strategy                  0 file(s)  [0 docs]\n  🔴 empty      Design                    0 file(s)  [0 docs]\n  🔴 empty      Creative                  0 file(s)  [0 docs]\n  🟡 minimal    Health                    1 file(s)  [1 docs]\n  🔴 empty      Life Planning             0 file(s)  [0 docs]\n  🔴 empty      Learning                  0 file(s)  [0 docs]\n  🔴 empty      Psychology                0 file(s)  [0 docs]\n\n  ✅ active    Knowledge Base (knowledge) 1 deep-dive docs\n\n\n📊 SUMMARY\n─────────────────────────────────────────────────────────────────\n  Total repos scanned:  3\n  Repos needing action: 2 (uncommitted changes)\n  Empty work folders:   13 — communication, marketing, sales, finance, legal, operations, leadership, strategy, design, creative, life, learning, psychology\n\n  ⚠️  Action needed:\n     Run `git status` and commit or stash changes in flagged repos.\n\n  💡 Empty folders are normal — they fill as you do the work.\n     Priority to fill: health, sales, learning (most relevant to current goals).\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "delivery"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "{\n  \"status\": \"ready\",\n  \"parsed\": {\n    \"args\": []\n  },\n  \"architecture_tools\": \"<CWD>/architecture\"\n}\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "delivery",
+   "overview",
+   "--json"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "{\n  \"status\": \"ready\",\n  \"parsed\": {\n    \"args\": [\n      \"overview\",\n      \"--json\"\n    ]\n  },\n  \"architecture_tools\": \"<CWD>/architecture\"\n}\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "delivery",
+   "partial"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 2,
+  "stdout": "{\n  \"status\": \"partial\",\n  \"parsed\": {\n    \"args\": [\n      \"partial\"\n    ]\n  },\n  \"architecture_tools\": \"<CWD>/architecture\"\n}\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "delivery",
+   "bad"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 2,
+  "stdout": "{\n  \"contract\": \"solo-empire.delivery-context.v1\",\n  \"status\": \"invalid\",\n  \"capabilities\": {\n    \"definition_available\": false,\n    \"runtime_integrated\": false\n  },\n  \"authority\": {\n    \"content_truth\": \"not_verified\",\n    \"live_readiness\": \"not_verified\",\n    \"business_acceptance\": \"not_verified\",\n    \"release_authorization\": \"not_verified\"\n  },\n  \"errors\": [\n    {\n      \"code\": \"stub_delivery_error\"\n    }\n  ]\n}\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "delivery",
+   "boom"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 2,
+  "stdout": "{\n  \"contract\": \"solo-empire.delivery-context.v1\",\n  \"status\": \"invalid\",\n  \"capabilities\": {\n    \"definition_available\": false,\n    \"runtime_integrated\": false\n  },\n  \"authority\": {\n    \"content_truth\": \"not_verified\",\n    \"live_readiness\": \"not_verified\",\n    \"business_acceptance\": \"not_verified\",\n    \"release_authorization\": \"not_verified\"\n  },\n  \"errors\": [\n    {\n      \"code\": \"delivery_cli_failure\"\n    }\n  ]\n}\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "dashboard"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] list skills {}\n[stub] list skill-categories {}\n[stub] openCellStore goals owner-cli {\"channel\":\"cli\"}\n[stub] list goals {\"status\":[\"active\",\"planning\"]}\n\n📊 SOLO EMPIRE DASHBOARD\n══════════════════════════════════════════════════\n\n🎯 Skills: 3 total\n   Avg Progress: 38.3%\n   Hours Invested: 12.4\n\n📈 Top Skills:\n   Python                    [█████████████████░░░] 85% (proficient)\n   Go                        [██████░░░░░░░░░░░░░░] 30% (learning)\n   Rust                      [░░░░░░░░░░░░░░░░░░░░] 0% (not_started)\n\n🎯 Active Goals:\n   • Rest (year) — 5%\n   • Ship it (quarter) — 42%\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "health"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] list skills {}\n[stub] openCellStore projects owner-cli {\"channel\":\"cli\"}\n[stub] list projects {}\n[stub] ledger.revenue {\"limit\":1}\n[stub] openHabitsStore owner-cli {\"channel\":\"cli\"}\n[stub] habits {\"status\":\"active\"}\n[stub] habitLogs {\"from\":\"<D>\",\"to\":\"<D>\",\"completed\":true}\n\n💊 BUSINESS HEALTH — <DATE>\n══════════════════════════════════════════════════\n  🎯 Skills:    3 total | avg 38% | 12h invested\n  🚀 Projects:  2 total | 1 active\n  💰 Revenue:   ฿53,615 (CRM ledger)\n  🔥 Habits:    3 active | avg streak 3 | today: 2/3\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "skills"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] list skills {}\n[stub] list skill-categories {}\n\n🎯 SKILLS (3 found)\n══════════════════════════════════════════════════════════════════════\n\n  📁 Systems\n     Go                             [███░░░░░░░] 30% — learning\n     Rust                           [░░░░░░░░░░] 0% — not_started\n\n  📁 AI\n     Python                         [████████░░] 85% — proficient\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "skills",
+   "--category",
+   "ai-ml"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] list skills {}\n[stub] list skill-categories {}\n\n🎯 SKILLS (1 found)\n══════════════════════════════════════════════════════════════════════\n\n  📁 AI\n     Python                         [████████░░] 85% — proficient\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "skills",
+   "--status",
+   "learning",
+   "--level",
+   "beginner"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] list skills {\"status\":\"learning\",\"level\":\"beginner\"}\n[stub] list skill-categories {}\n\n🎯 SKILLS (1 found)\n══════════════════════════════════════════════════════════════════════\n\n  📁 Systems\n     Go                             [███░░░░░░░] 30% — learning\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "skills",
+   "--category",
+   "nope"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] list skills {}\n[stub] list skill-categories {}\n\n🎯 SKILLS (0 found)\n══════════════════════════════════════════════════════════════════════\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "skills",
+   "--category"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] list skills {}\n[stub] list skill-categories {}\n\n🎯 SKILLS (3 found)\n══════════════════════════════════════════════════════════════════════\n\n  📁 Systems\n     Go                             [███░░░░░░░] 30% — learning\n     Rust                           [░░░░░░░░░░] 0% — not_started\n\n  📁 AI\n     Python                         [████████░░] 85% — proficient\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "progress"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "Usage: npx tsx infra/cli.ts progress <skill_id> <percent> [--note \"...\"] [--hours <n>]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "progress",
+   "1"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "Usage: npx tsx infra/cli.ts progress <skill_id> <percent> [--note \"...\"] [--hours <n>]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "progress",
+   "x",
+   "5"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "Usage: npx tsx infra/cli.ts progress <skill_id> <percent> [--note \"...\"] [--hours <n>]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "progress",
+   "0",
+   "5"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "Usage: npx tsx infra/cli.ts progress <skill_id> <percent> [--note \"...\"] [--hours <n>]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "progress",
+   "9",
+   "5"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\nSkill ID 9 not found\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "progress",
+   "1",
+   "95"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] update skills 1 {\"progress_percent\":95,\"status\":\"proficient\"}\n\n✅ Updated: Python\n   Progress: 85% → 95%\n   Status: proficient\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "progress",
+   "2",
+   "60",
+   "--note",
+   "going well"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] update skills 2 {\"progress_percent\":60,\"status\":\"practicing\"}\n[stub] create progress-log {\"skill_id\":2,\"activity_type\":\"study\",\"title\":\"Progress update: 30% → 60%\",\"description\":\"going well\",\"hours_spent\":null,\"progress_before\":30,\"progress_after\":60,\"logged_at\":\"<T>\"}\n\n✅ Updated: Go\n   Progress: 30% → 60%\n   Status: practicing\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "progress",
+   "2",
+   "25",
+   "--hours",
+   "1.5"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] update skills 2 {\"progress_percent\":25,\"status\":\"learning\"}\n[stub] create progress-log {\"skill_id\":2,\"activity_type\":\"study\",\"title\":\"Progress update: 30% → 25%\",\"description\":null,\"hours_spent\":1.5,\"progress_before\":30,\"progress_after\":25,\"logged_at\":\"<T>\"}\n\n✅ Updated: Go\n   Progress: 30% → 25%\n   Status: learning\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "progress",
+   "3",
+   "10",
+   "--note",
+   "n",
+   "--hours",
+   "x"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] update skills 3 {\"progress_percent\":10,\"status\":\"not_started\"}\n[stub] create progress-log {\"skill_id\":3,\"activity_type\":\"study\",\"title\":\"Progress update: 0% → 10%\",\"description\":\"n\",\"hours_spent\":null,\"progress_before\":0,\"progress_after\":10,\"logged_at\":\"<T>\"}\n\n✅ Updated: Rust\n   Progress: 0% → 10%\n   Status: not_started\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "progress",
+   "3",
+   "0"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] update skills 3 {\"progress_percent\":0,\"status\":\"not_started\"}\n\n✅ Updated: Rust\n   Progress: 0% → 0%\n   Status: not_started\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "goals"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore goals owner-cli {\"channel\":\"cli\"}\n[stub] list goals {}\n\n🎯 GOALS (3)\n══════════════════════════════════════════════════\n  [planning  ] Rest\n             [░░░░░░░░░░] 5% — year / life\n  [active    ] Ship it\n             [████░░░░░░] 42% — quarter / work\n             Due: <DATE>\n  [done      ] Old\n             [██████████] 100% — year / work\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "goals",
+   "--status",
+   "active",
+   "--category",
+   "work"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore goals owner-cli {\"channel\":\"cli\"}\n[stub] list goals {\"status\":\"active\",\"category\":\"work\"}\n\n🎯 GOALS (1)\n══════════════════════════════════════════════════\n  [active    ] Ship it\n             [████░░░░░░] 42% — quarter / work\n             Due: <DATE>\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "projects"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore projects owner-cli {\"channel\":\"cli\"}\n[stub] list project-repos {}\n[stub] list projects {}\n\n🚀 PROJECTS (2)\n════════════════════════════════════════════════════════════\n  [P1] Alpha (app) — active\n       [██████░░░░] 60% | 2 repos\n       xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n  [P2] Beta (tool) — paused\n       [█░░░░░░░░░] 10% | 1 repos\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "projects",
+   "--category",
+   "app",
+   "--status",
+   "active"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore projects owner-cli {\"channel\":\"cli\"}\n[stub] list project-repos {}\n[stub] list projects {\"category\":\"app\",\"status\":\"active\"}\n\n🚀 PROJECTS (1)\n════════════════════════════════════════════════════════════\n  [P1] Alpha (app) — active\n       [██████░░░░] 60% | 2 repos\n       xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "revenue"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] ledger.revenue {\"limit\":20}\n\n💰 REVENUE (CRM ledger)\n════════════════════════════════════════\n  Total: THB 50,000 | USD 120.5 (latest 2 records)\n  [<DATE>] ฿50,000 — service Client A\n  [<DATE>] USD 120.5 — product \n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "revenue",
+   "list"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] ledger.revenue {\"limit\":20}\n\n💰 REVENUE (CRM ledger)\n════════════════════════════════════════\n  Total: THB 50,000 | USD 120.5 (latest 2 records)\n  [<DATE>] ฿50,000 — service Client A\n  [<DATE>] USD 120.5 — product \n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "revenue",
+   "add"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "Usage: npx tsx infra/cli.ts revenue add --amount 50000 --type service|product|subscription --date <DATE> [--name \"Client name\"]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "revenue",
+   "add",
+   "--amount",
+   "5"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "Usage: npx tsx infra/cli.ts revenue add --amount 50000 --type service|product|subscription --date <DATE> [--name \"Client name\"]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "revenue",
+   "add",
+   "--amount",
+   "50000",
+   "--type",
+   "service",
+   "--date",
+   "2030-01-02"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] addRevenue {\"source_type\":\"service\",\"amount\":50000,\"currency\":\"THB\",\"revenue_date\":\"<DATE>\",\"idempotency_key\":\"cli:cca3903e5278277d523be71c112c963f\"}\n\n✅ Revenue created: ฿50,000 (service)\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "revenue",
+   "add",
+   "--amount",
+   "12.5",
+   "--type",
+   "product",
+   "--date",
+   "2030-01-03",
+   "--name",
+   "Client Z",
+   "--description",
+   "made up",
+   "--currency",
+   "USD"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] addRevenue {\"source_type\":\"product\",\"amount\":12.5,\"currency\":\"USD\",\"revenue_date\":\"<DATE>\",\"idempotency_key\":\"cli:6b7994a5b9c4c30a6aa0ffab47c894a2\",\"source_name\":\"Client Z\",\"description\":\"made up\"}\n\n✅ Revenue created: ฿12.5 (product)\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "habits"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openHabitsStore owner-cli {\"channel\":\"cli\"}\n[stub] habits {\"status\":\"active\"}\n[stub] habitLogs {\"from\":\"<D>\",\"to\":\"<D>\",\"completed\":true}\n\n🔥 HABITS (3 active) — <DATE>\n══════════════════════════════════════════════════\n  ⬜ Run [health] — streak: 0 (best: 2)\n  ✅ Read [learning] — streak: 3 (best: 9)\n     Target: 30min | morning\n  ✅ Write [work] — streak: 5 (best: 5)\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "habits",
+   "list"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openHabitsStore owner-cli {\"channel\":\"cli\"}\n[stub] habits {\"status\":\"active\"}\n[stub] habitLogs {\"from\":\"<D>\",\"to\":\"<D>\",\"completed\":true}\n\n🔥 HABITS (3 active) — <DATE>\n══════════════════════════════════════════════════\n  ⬜ Run [health] — streak: 0 (best: 2)\n  ✅ Read [learning] — streak: 3 (best: 9)\n     Target: 30min | morning\n  ✅ Write [work] — streak: 5 (best: 5)\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "habits",
+   "log"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "Usage: npx tsx infra/cli.ts habits log <habit_id> [--date YYYY-MM-DD] [--duration 30]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "habits",
+   "log",
+   "0"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "Usage: npx tsx infra/cli.ts habits log <habit_id> [--date YYYY-MM-DD] [--duration 30]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "habits",
+   "log",
+   "1"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openHabitsStore owner-cli {\"channel\":\"cli\"}\n[stub] logHabit 1 <DATE> {\"completed\":true}\n\n✅ Logged: Read | Streak: 3 days (best: 9)\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "habits",
+   "log",
+   "2",
+   "--date",
+   "2030-01-01",
+   "--duration",
+   "30"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openHabitsStore owner-cli {\"channel\":\"cli\"}\n[stub] logHabit 2 <DATE> {\"completed\":true,\"duration_minutes\":30}\n\n✅ Logged: Run | Streak: 0 days (best: 2)\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "habits",
+   "log",
+   "99",
+   "--duration",
+   "x"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openHabitsStore owner-cli {\"channel\":\"cli\"}\n[stub] logHabit 99 <DATE> {\"completed\":true}\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] roleSuggestions {\"review_status\":\"suggested\"}\n\n📋 TASKS\n════════════════════════════════════════════════════════════\n  🏢 Employer (external): 1  |  🏠 Personal: 3\n────────────────────────────────────────────────────────────\n  🔷✅🔗 #3 [P1] Employer item [alpha] → leantime:L-9\n  🏠🔵⚡ #2 [P1] Fix bug [beta] [parent: #1] [due: <DATE>]\n      Role suggestions: r3\n  🏠⬜📝 #1 [P2] Write docs [alpha]\n      Role suggestions: r1, r2\n  🔗?? #4 [P4] Odd item → other:X-1\n\n  Summary:\n    done: 1\n    in_progress: 1\n    todo: 1\n    weird: 1\n\n  Commands: add | done <id> | update <id> | sync | push | pull\n  Filter:   --type work|personal  --status X  --project X\n  Sources:  sync --source todoist|jira|notion\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "list"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] roleSuggestions {\"review_status\":\"suggested\"}\n\n📋 TASKS\n════════════════════════════════════════════════════════════\n  🏢 Employer (external): 1  |  🏠 Personal: 3\n────────────────────────────────────────────────────────────\n  🔷✅🔗 #3 [P1] Employer item [alpha] → leantime:L-9\n  🏠🔵⚡ #2 [P1] Fix bug [beta] [parent: #1] [due: <DATE>]\n      Role suggestions: r3\n  🏠⬜📝 #1 [P2] Write docs [alpha]\n      Role suggestions: r1, r2\n  🔗?? #4 [P4] Odd item → other:X-1\n\n  Summary:\n    done: 1\n    in_progress: 1\n    todo: 1\n    weird: 1\n\n  Commands: add | done <id> | update <id> | sync | push | pull\n  Filter:   --type work|personal  --status X  --project X\n  Sources:  sync --source todoist|jira|notion\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "bogus"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] roleSuggestions {\"review_status\":\"suggested\"}\n\n📋 TASKS\n════════════════════════════════════════════════════════════\n  🏢 Employer (external): 1  |  🏠 Personal: 3\n────────────────────────────────────────────────────────────\n  🔷✅🔗 #3 [P1] Employer item [alpha] → leantime:L-9\n  🏠🔵⚡ #2 [P1] Fix bug [beta] [parent: #1] [due: <DATE>]\n      Role suggestions: r3\n  🏠⬜📝 #1 [P2] Write docs [alpha]\n      Role suggestions: r1, r2\n  🔗?? #4 [P4] Odd item → other:X-1\n\n  Summary:\n    done: 1\n    in_progress: 1\n    todo: 1\n    weird: 1\n\n  Commands: add | done <id> | update <id> | sync | push | pull\n  Filter:   --type work|personal  --status X  --project X\n  Sources:  sync --source todoist|jira|notion\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "--status",
+   "todo"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] roleSuggestions {\"review_status\":\"suggested\"}\n\n📋 TASKS\n════════════════════════════════════════════════════════════\n  🏢 Employer (external): 1  |  🏠 Personal: 3\n────────────────────────────────────────────────────────────\n  🏠⬜📝 #1 [P2] Write docs [alpha]\n      Role suggestions: r1, r2\n\n  Summary:\n    done: 1\n    in_progress: 1\n    todo: 1\n    weird: 1\n\n  Commands: add | done <id> | update <id> | sync | push | pull\n  Filter:   --type work|personal  --status X  --project X\n  Sources:  sync --source todoist|jira|notion\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "--project",
+   "alpha"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] roleSuggestions {\"review_status\":\"suggested\"}\n\n📋 TASKS\n════════════════════════════════════════════════════════════\n  🏢 Employer (external): 1  |  🏠 Personal: 3\n────────────────────────────────────────────────────────────\n  🔷✅🔗 #3 [P1] Employer item [alpha] → leantime:L-9\n  🏠⬜📝 #1 [P2] Write docs [alpha]\n      Role suggestions: r1, r2\n\n  Summary:\n    done: 1\n    in_progress: 1\n    todo: 1\n    weird: 1\n\n  Commands: add | done <id> | update <id> | sync | push | pull\n  Filter:   --type work|personal  --status X  --project X\n  Sources:  sync --source todoist|jira|notion\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "--type",
+   "work"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] roleSuggestions {\"review_status\":\"suggested\"}\n\n📋 TASKS\n════════════════════════════════════════════════════════════\n  🏢 Employer (external): 1  |  🏠 Personal: 3\n────────────────────────────────────────────────────────────\n  🔷✅🔗 #3 [P1] Employer item [alpha] → leantime:L-9\n\n  Summary:\n    done: 1\n    in_progress: 1\n    todo: 1\n    weird: 1\n\n  Commands: add | done <id> | update <id> | sync | push | pull\n  Filter:   --type work|personal  --status X  --project X\n  Sources:  sync --source todoist|jira|notion\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "--type",
+   "personal",
+   "--status",
+   "in_progress"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] roleSuggestions {\"review_status\":\"suggested\"}\n\n📋 TASKS\n════════════════════════════════════════════════════════════\n  🏢 Employer (external): 1  |  🏠 Personal: 3\n────────────────────────────────────────────────────────────\n  🏠🔵⚡ #2 [P1] Fix bug [beta] [parent: #1] [due: <DATE>]\n      Role suggestions: r3\n\n  Summary:\n    done: 1\n    in_progress: 1\n    todo: 1\n    weird: 1\n\n  Commands: add | done <id> | update <id> | sync | push | pull\n  Filter:   --type work|personal  --status X  --project X\n  Sources:  sync --source todoist|jira|notion\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "--status",
+   "nothing"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] roleSuggestions {\"review_status\":\"suggested\"}\n\n📋 TASKS\n════════════════════════════════════════════════════════════\n  🏢 Employer (external): 1  |  🏠 Personal: 3\n────────────────────────────────────────────────────────────\n  No tasks. Add: npx tsx infra/cli.ts tasks add --title \"...\"\n\n  Summary:\n    done: 1\n    in_progress: 1\n    todo: 1\n    weird: 1\n\n  Commands: add | done <id> | update <id> | sync | push | pull\n  Filter:   --type work|personal  --status X  --project X\n  Sources:  sync --source todoist|jira|notion\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "add"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nUsage: tasks add --title \"...\" [--priority 1-5] [--project X] [--due YYYY-MM-DD] [--parent TASK_ID]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "add",
+   "--title"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nUsage: tasks add --title \"...\" [--priority 1-5] [--project X] [--due YYYY-MM-DD] [--parent TASK_ID]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "add",
+   "--title",
+   "Plain"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] create {\"title\":\"Plain\",\"priority\":3} {\"legacy\":{\"sync_status\":\"local\"}}\n✅ Task #77 created: Plain (priority: 3)\n   Run 'tasks sync' to sync enabled personal sources (Todoist/Jira/Notion)\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "add",
+   "--title",
+   "Full",
+   "--priority",
+   "2",
+   "--project",
+   "alpha",
+   "--due",
+   "2030-03-01",
+   "--category",
+   "ops",
+   "--description",
+   "d",
+   "--parent",
+   "1"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] create {\"title\":\"Full\",\"priority\":2,\"description\":\"d\",\"project\":\"alpha\",\"category\":\"ops\",\"due_date\":\"<DATE>\",\"parent_task_id\":1} {\"legacy\":{\"sync_status\":\"local\"}}\n✅ Task #77 created: Full (priority: 2)\n   Project: alpha\n   Parent: #1\n   Due: <DATE>\n   Run 'tasks sync' to sync enabled personal sources (Todoist/Jira/Notion)\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "add",
+   "--title",
+   "x",
+   "--priority",
+   "abc"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] create {\"title\":\"x\",\"priority\":3} {\"legacy\":{\"sync_status\":\"local\"}}\n✅ Task #77 created: x (priority: 3)\n   Run 'tasks sync' to sync enabled personal sources (Todoist/Jira/Notion)\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "add",
+   "--title",
+   "x",
+   "--parent",
+   "-1"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nParent task ID must be a positive integer\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "add",
+   "--title",
+   "x",
+   "--parent",
+   "1.5"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nParent task ID must be a positive integer\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "add",
+   "--title",
+   "x",
+   "--parent",
+   "abc"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nParent task ID must be a positive integer\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "add",
+   "--title",
+   "x",
+   "--parent",
+   "0"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nParent task ID must be a positive integer\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "add",
+   "--title",
+   "x",
+   "--parent",
+   "9"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nParent task #9 not found\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "done"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nUsage: tasks done <id>\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "done",
+   "0"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nUsage: tasks done <id>\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "done",
+   "9"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nTask #9 not found\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "done",
+   "1"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] updateTask 1 {\"status\":\"done\"}\n✅ Task #1 marked done: Write docs\n   Run 'tasks sync' to sync to external systems\n",
+  "stderr": "⚠️  Portfolio context/progress sync was unavailable; run task portfolio:contexts && task portfolio:progress\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "update"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nUsage: tasks update <id> [--status X] [--progress 0-100] [--priority X] [--title X] [--due X]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "update",
+   "x"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nUsage: tasks update <id> [--status X] [--progress 0-100] [--priority X] [--title X] [--due X]\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "update",
+   "9"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nTask #9 not found\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "update",
+   "1"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] updateTask 1 {}\nNo fields to update\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "update",
+   "1",
+   "--status",
+   "done"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] updateTask 1 {\"status\":\"done\"}\n✅ Task #1 updated\n",
+  "stderr": "⚠️  Portfolio context/progress sync was unavailable; run task portfolio:contexts && task portfolio:progress\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "update",
+   "1",
+   "--status",
+   "bogus"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 1,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n",
+  "stderr": "Invalid task status\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "update",
+   "1",
+   "--progress",
+   "150"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] updateTask 1 {\"progress_percent\":100}\n✅ Task #1 updated\n",
+  "stderr": "⚠️  Portfolio context/progress sync was unavailable; run task portfolio:contexts && task portfolio:progress\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "update",
+   "1",
+   "--progress",
+   "-5"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] updateTask 1 {\"progress_percent\":0}\n✅ Task #1 updated\n",
+  "stderr": "⚠️  Portfolio context/progress sync was unavailable; run task portfolio:contexts && task portfolio:progress\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "update",
+   "1",
+   "--progress",
+   "abc"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nProgress must be a number from 0 to 100\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "update",
+   "1",
+   "--progress",
+   "0"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] updateTask 1 {\"progress_percent\":0}\n✅ Task #1 updated\n",
+  "stderr": "⚠️  Portfolio context/progress sync was unavailable; run task portfolio:contexts && task portfolio:progress\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "update",
+   "2",
+   "--priority",
+   "5",
+   "--title",
+   "New",
+   "--due",
+   "2030-05-05",
+   "--project",
+   "gamma"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n[stub] updateTask 2 {\"priority\":5,\"title\":\"New\",\"due_date\":\"<DATE>\",\"project\":\"gamma\"}\n✅ Task #2 updated\n",
+  "stderr": "⚠️  Portfolio context/progress sync was unavailable; run task portfolio:contexts && task portfolio:progress\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "sync"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 1,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n🔄 Running bidirectional task sync...\n",
+  "stderr": "Task sync failed; no fallback generation was performed\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "push"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 1,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n📤 Pushing local tasks to external systems...\n",
+  "stderr": "Task push failed\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "pull"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 1,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n📥 Pulling tasks from external systems...\n",
+  "stderr": "Task pull failed\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "sync",
+   "--source",
+   "todoist"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 1,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n🔄 Running bidirectional task sync...\n",
+  "stderr": "Task sync failed; no fallback generation was performed\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "push",
+   "--source",
+   "jira"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 1,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n📤 Pushing local tasks to external systems...\n",
+  "stderr": "Task push failed\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "pull",
+   "--source",
+   "notion"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 1,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n📥 Pulling tasks from external systems...\n",
+  "stderr": "Task pull failed\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "sync",
+   "--source",
+   "leantime"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nLeantime sync disabled: employer work is managed in nexatech-empire\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "push",
+   "--source",
+   "leantime"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nLeantime push disabled: employer work is managed in nexatech-empire\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks",
+   "pull",
+   "--source",
+   "leantime"
+  ],
+  "env": {},
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\nLeantime pull disabled: employer work is managed in nexatech-empire\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "tasks"
+  ],
+  "env": {
+   "STUB_FAIL_TASKS": "1"
+  },
+  "drop": [],
+  "code": 1,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n",
+  "stderr": "Error: Error: stub: task store down\n"
+ },
+ {
+  "args": [
+   "tasks",
+   "sync"
+  ],
+  "env": {
+   "STUB_FAIL_TASKS": "1"
+  },
+  "drop": [],
+  "code": 1,
+  "stdout": "[stub] openTaskStore owner-cli {\"channel\":\"cli\"}\n",
+  "stderr": "Error: Error: stub: task store down\n"
+ },
+ {
+  "args": [
+   "revenue"
+  ],
+  "env": {
+   "STUB_LEDGER_DOWN": "1"
+  },
+  "drop": [],
+  "code": 0,
+  "stdout": "\n💰 REVENUE (CRM ledger)\n════════════════════════════════════════\n  unavailable (stub ledger down)\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "revenue",
+   "add",
+   "--amount",
+   "5",
+   "--type",
+   "service",
+   "--date",
+   "2030-01-02"
+  ],
+  "env": {
+   "STUB_LEDGER_DOWN": "1"
+  },
+  "drop": [],
+  "code": 1,
+  "stdout": "[stub] addRevenue {\"source_type\":\"service\",\"amount\":5,\"currency\":\"THB\",\"revenue_date\":\"<DATE>\",\"idempotency_key\":\"cli:aefd381c4e41a3efad040795dffbe918\"}\n",
+  "stderr": "CRM ledger unavailable: stub ledger down\n"
+ },
+ {
+  "args": [
+   "health"
+  ],
+  "env": {
+   "STUB_LEDGER_DOWN": "1"
+  },
+  "drop": [],
+  "code": 0,
+  "stdout": "[stub] openCellStore roles-skills owner-cli {\"channel\":\"cli\"}\n[stub] list skills {}\n[stub] openCellStore projects owner-cli {\"channel\":\"cli\"}\n[stub] list projects {}\n[stub] openHabitsStore owner-cli {\"channel\":\"cli\"}\n[stub] habits {\"status\":\"active\"}\n[stub] habitLogs {\"from\":\"<D>\",\"to\":\"<D>\",\"completed\":true}\n\n💊 BUSINESS HEALTH — <DATE>\n══════════════════════════════════════════════════\n  🎯 Skills:    3 total | avg 38% | 12h invested\n  🚀 Projects:  2 total | 1 active\n  💰 Revenue:   unavailable (CRM ledger)\n  🔥 Habits:    3 active | avg streak 3 | today: 2/3\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "delivery",
+   "overview"
+  ],
+  "env": {},
+  "drop": [
+   "delivery-context"
+  ],
+  "code": 2,
+  "stdout": "{\n  \"contract\": \"solo-empire.delivery-context.v1\",\n  \"status\": \"invalid\",\n  \"capabilities\": {\n    \"definition_available\": false,\n    \"runtime_integrated\": false\n  },\n  \"authority\": {\n    \"content_truth\": \"not_verified\",\n    \"live_readiness\": \"not_verified\",\n    \"business_acceptance\": \"not_verified\",\n    \"release_authorization\": \"not_verified\"\n  },\n  \"errors\": [\n    {\n      \"code\": \"delivery_cli_failure\"\n    }\n  ]\n}\n",
+  "stderr": ""
+ },
+ {
+  "args": [
+   "dashboard"
+  ],
+  "env": {},
+  "drop": [
+   "cell-store"
+  ],
+  "code": 2,
+  "stdout": "",
+  "stderr": "mcp-aggregator checkout not found at <TMP>/mcp-no-cells (set SOLO_MCP_ROOT); cannot load cell-store\n"
+ }
+]
