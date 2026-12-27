@@ -94,6 +94,7 @@ class AlertDeliveryTests(unittest.TestCase):
             patch.object(alerts, "open_habits_store", return_value=Habits()),
             patch.object(alerts, "open_cell_store", return_value=Empty()),
             patch.object(alerts, "open_task_store", return_value=Empty()),
+            patch("secret_resolver.probe_secrets", return_value={"status": "ok", "provider": "test"}),
             contextlib.redirect_stdout(output),
         ):
             alerts.check_alerts(json_mode=True)

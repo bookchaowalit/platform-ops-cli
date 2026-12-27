@@ -67,8 +67,9 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
         if habits_done == 0 and habits_total > 0:
             warnings.append(f"⚡ 0/{habits_total} habits done — start tracking")
     except (HabitsStoreError, ClientConfigError):
-        habits_api = None
-        warnings.append("⚠️ habits API unavailable — habit checks skipped")
+        warnings.append("⚠️ habits API unavailable — today's habit check skipped")
+    except Exception as exc:
+        _skipped(warnings, "Habits today", exc)
 
     # 7. Goals stuck at 0%
     try:
@@ -132,7 +133,7 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
     except Exception as exc:
         _skipped(warnings, "Goals at risk", exc)
 
-    # 7e. Habit consistency below 20% (30-day window); an unavailable API is already reported in 5
+    # 7e. Habit consistency below 20% (30-day window); a client that could not be made is reported in 5
     try:
         habits = habits_api.habits(status="active") if habits_api else []
         if habits:
@@ -166,6 +167,8 @@ def check_alerts(quiet=False, json_mode=False, telegram_mode=False):
             warnings.append(f"⚙️ Cron job '{fj['name']}' failed at {fj['last_run_at'] or 'unknown'}")
     except (CellStoreError, ClientConfigError):
         warnings.append("⚠️ automation API unavailable — failed-job check skipped")
+    except Exception as exc:
+        _skipped(warnings, "Failed jobs", exc)
 
     # 10b. Open tasks created by the Gmail pipeline
     try:
