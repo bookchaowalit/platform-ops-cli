@@ -837,6 +837,10 @@ class EndToEnd(unittest.TestCase):
         self.run_cards()
         self.assertTrue((folder / "handwritten.md").exists())
         self.assertTrue((folder / "lost.md").exists())
+        listed = (folder.parent / "REPOSITORIES.md").read_text()
+        self.assertIn("[lost](repos/lost.md)", listed)  # a page that stays keeps its link
+        self.assertIn("3 with a card", listed)
+        self.assertIn("## No clone found", listed)
         (folder / "shop.md").unlink()
         (folder / "shop.md").symlink_to(folder / "handwritten.md")
         with self.assertRaises(SystemExit):

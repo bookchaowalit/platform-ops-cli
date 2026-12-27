@@ -1767,6 +1767,11 @@ def fetch(clones: list[Path]) -> list[str]:
         return [name for name in pool.map(one, clones) if name]
 
 
+def kept_card(page: Path) -> bool:
+    """The card of a repository whose clone is missing now: ``apply`` keeps the page, so the lists keep its link."""
+    return page.is_file() and not page.is_symlink() and MARKER in page.read_text()
+
+
 def build(hub: Hub, docs: Path, update: bool = False) -> tuple[dict[str, str], list[str]]:
     paths: dict[str, str] = {}
     for name, row in hub.roadmap.items():
@@ -1794,9 +1799,10 @@ def build(hub: Hub, docs: Path, update: bool = False) -> tuple[dict[str, str], l
             raise SystemExit(f"repo_cards: {name} and {slugs[slug(name)]} would share one card")
         slugs[slug(name)] = name
     edges = find_edges(all_facts, hub)
+    carded = set(all_facts) | {name for name in missing if kept_card(docs / "docs/kb/repos" / f"{slug(name)}.md")}
     pages = {
-        "SYSTEMS.md": render_systems(hub, set(all_facts)),
-        "REPOSITORIES.md": render_repositories(hub, set(all_facts), missing),
+        "SYSTEMS.md": render_systems(hub, carded),
+        "REPOSITORIES.md": render_repositories(hub, carded, missing),
         "DEPENDENCIES.md": render_edges(edges, hub),
         "DRIFT.md": render_drift(find_drift(all_facts, hub, docs, edges)),
     }
