@@ -1,4 +1,4 @@
-/* design-floor aliases-shells 1.0.0 sha256:860d069139eaee01ecb9090c509d18353b20531a2605f3b66f055c0ee2cedb58 */
+/* design-floor aliases-shells 1.0.0 sha256:74086e7b24733baf032e6898df5d035b9569ae34a25707a49f73dc896db937a1 */
 /*
  * Base token names read from the App, Reader or Dashboard shell the page uses, so components/ui.css and
  * patterns/ work inside a shell app and follow its light and dark colours. Import after tokens.css and
@@ -7,18 +7,19 @@
  *   @import "./design-floor/shells/app.css";
  *   @import "./design-floor/aliases/shells.css";
  * The class sits on the shell's root element (.as, .rs or .ds), where its variables already have the
- * right value for the theme in use.
+ * right value for the theme in use. The accent is the shell's link colour: the shared pieces use it for text
+ * as well as for a filled button, and the shell's own button colour is too dark for text at night.
  */
 
 .as {
   --color-bg: var(--as-bg); --color-surface: var(--as-surface); --color-fg: var(--as-fg); --color-fg-muted: var(--as-muted);
-  --color-accent: var(--as-button); --color-accent-fg: #ffffff; --color-border: var(--as-line); --color-control-border: var(--as-field-line);
+  --color-accent: var(--as-accent); --color-accent-fg: var(--as-bg); --color-border: var(--as-line); --color-control-border: var(--as-field-line);
   --color-focus: var(--as-focus); --color-danger: var(--as-red); --color-success: var(--as-green); --color-warning: var(--as-amber);
   --radius-md: 10px; --radius-lg: 18px;
 }
 .rs {
   --color-bg: var(--rs-bg); --color-surface: var(--rs-surface); --color-fg: var(--rs-fg); --color-fg-muted: var(--rs-muted);
-  --color-accent: var(--rs-button); --color-accent-fg: var(--rs-on-button); --color-border: var(--rs-line); --color-control-border: var(--rs-field-line);
+  --color-accent: var(--rs-accent); --color-accent-fg: var(--rs-bg); --color-border: var(--rs-line); --color-control-border: var(--rs-field-line);
   --color-focus: var(--rs-focus); --radius-md: 10px; --radius-lg: 18px;
 }
 .ds {

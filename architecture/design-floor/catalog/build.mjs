@@ -37,7 +37,10 @@ for (const file of STYLES) {
 }
 for (const d of domains) {
   const preset = d.preset ? rootBlock(await read(d.preset)) : "";
-  const own = Object.entries(d.tokens).map(([k, v]) => `  ${k}: ${v};`).join("\n");
+  const lines = (/** @type {boolean} */ colour) => Object.entries(d.tokens).filter(([k]) => k.startsWith("--color-") === colour).map(([k, v]) => `  ${k}: ${v};`).join("\n");
+  const own = lines(true), face = lines(false);
+  // The dark set is shared here (an app writes its own), the face is the domain's in both.
+  if (face) css += `:root[data-domain="${d.id}"] {\n${face}\n}\n`;
   if (preset || own) css += `:root[data-domain="${d.id}"]:not([data-theme="dark"]) {\n${preset}\n${own}\n}\n`;
 }
 css += await readFile(path.join(HERE, "catalog.css"), "utf8");
@@ -81,13 +84,17 @@ const page = (/** @type {string} */ file, /** @type {string} */ title, /** @type
   return `${head(title)}<div class="ws"><div class="ws-side">
 <header class="ws-top"><a class="ws-brand" data-keep href="index.html">ดีไซน์กลาง</a></header>
 <nav class="ws-nav" aria-label="แคตตาล็อก"><details><summary>เมนู</summary><ul>${PLACES.map(([h, l]) => item(h, l)).join("")}${groups.map((g) => `<li><h2>${g}</h2><ul>${PIECES.filter((p) => p.group === g).map((p) => item(`${p.id}.html`, p.name)).join("")}</ul></li>`).join("")}</ul></details></nav>
-</div><div class="ws-page"><form class="cat-switch" aria-label="เปลี่ยนโลกที่แสดง"><label for="domain">ดูในโลกของ</label><select class="input" id="domain">${domains.map((/** @type {any} */ d) => `<option value="${d.id}">${d.name}</option>`).join("")}</select><label class="pick"><input type="checkbox" id="dark">โหมดมืด</label></form>
+</div><div class="ws-page"><form class="cat-switch" aria-label="เปลี่ยนโลกที่แสดง"><label for="domain">ดูในโลกของ</label><select class="input" id="domain">${domains.map((/** @type {any} */ d) => `<option value="${d.id}">${d.name}</option>`).join("")}</select><label class="pick"><input type="checkbox" id="dark">โหมดมืด (ใช้สีกลาง)</label></form>
 <main id="main-content" tabindex="-1">${body}</main></div></div>
 </body></html>
 `;
 };
 const top = (/** @type {string} */ h1, /** @type {string} */ lede) => `<div class="page-head"><div><h1>${h1}</h1><p>${lede}</p></div></div>`;
 const list = (/** @type {string[]} */ items) => `<ul class="cat-list">${items.map((i) => `<li>${i}</li>`).join("")}</ul>`;
+
+/** The table roles Safari needs once a phone shows the rows as blocks (see data-stack in components/ui.css). @param {string} html */
+const roles = (html) => html.replaceAll("<table class=\"data\" data-stack>", '<table class="data" data-stack role="table">').replace(/<(thead|tbody)>/g, '<$1 role="rowgroup">').replaceAll("<tr>", '<tr role="row">')
+  .replaceAll('<th scope="col"', '<th scope="col" role="columnheader"').replaceAll('<th scope="row"', '<th scope="row" role="rowheader"').replace(/<td\b/g, '<td role="cell"');
 
 for (const p of PIECES) {
   const states = p.states.map(([name, html], i) => `<section class="cat-state" aria-labelledby="s${i}"><h2 id="s${i}">${name}</h2><div class="cat-stage">${html}</div><details class="cat-code"><summary>ดูโค้ด</summary><pre tabindex="0" lang="en"><code>${esc(html)}</code></pre></details></section>`).join("\n");
@@ -96,7 +103,7 @@ for (const p of PIECES) {
 }
 for (const [file, title, body] of PAGES) await writeFile(path.join(DIST, file), `${head(title)}${body}\n</body></html>\n`);
 
-const files = `<table class="data" data-stack><caption>ไฟล์กลางและรุ่นล่าสุด</caption><thead><tr><th scope="col">ไฟล์</th><th scope="col">รุ่น</th></tr></thead><tbody>${versions.map(([f, v]) => `<tr><th scope="row" lang="en">${f}</th><td data-label="รุ่น">${v}</td></tr>`).join("")}</tbody></table>`;
+const files = roles(`<table class="data" data-stack><caption>ไฟล์กลางและรุ่นล่าสุด</caption><thead><tr><th scope="col">ไฟล์</th><th scope="col">รุ่น</th></tr></thead><tbody>${versions.map(([f, v]) => `<tr><th scope="row" lang="en">${f}</th><td data-label="รุ่น">${v}</td></tr>`).join("")}</tbody></table>`);
 await writeFile(path.join(DIST, "index.html"), page("index.html", "เริ่มต้น", `${top("ดีไซน์กลาง", "ทุกแอปใช้ง่ายแบบเดียวกัน แต่ไม่จำเป็นต้องหน้าตาเหมือนกัน")}
 <div class="stack">
 <section><h2>สามชั้น</h2>${list(["<strong>กฎคุณภาพ</strong> ทุกแอปต้องผ่าน: อ่านออก กดถูก ใช้คีย์บอร์ดได้ ใช้บนมือถือได้ ภาษาไทยไม่ถูกตัด", "<strong>ของกลาง</strong> ชื่อค่าสี ชิ้นส่วน โครงแอป และแบบเอกสาร ก๊อปไปใช้ทั้งไฟล์ ห้ามแก้ในแอป", "<strong>โลกของแอป</strong> สี ตัวอักษร ถ้อยคำ และหน้าแรก เป็นของแอปนั้น จดไว้ใน DESIGN.md"])}</section>
@@ -123,7 +130,7 @@ const SHELLS = [
   ["Dashboard", "shells/dashboard.css", "หน้าตัวเลขและเครื่องคิดเลข", "ช่วงเวลาหนึ่งชุด ตัวเลขไม่เกินสี่ กราฟหลักหนึ่งรูปที่เปลี่ยนเป็นตารางได้"],
 ];
 await writeFile(path.join(DIST, "shells.html"), page("shells.html", "โครงแอป", `${top("โครงแอป", "เลือกจากสิ่งที่คนมาทำ ไม่ใช่จากหน้าตา")}
-<div class="stack"><table class="data" data-stack><thead><tr><th scope="col">โครง</th><th scope="col">ใช้กับ</th><th scope="col">หน้าตา</th><th scope="col">ไฟล์</th></tr></thead><tbody>${SHELLS.map(([n, f, u, l]) => `<tr><th scope="row" lang="en">${n}</th><td data-label="ใช้กับ">${u}</td><td data-label="หน้าตา">${l}</td><td data-label="ไฟล์"><code lang="en">${f}</code></td></tr>`).join("")}</tbody></table>
+<div class="stack">${roles(`<table class="data" data-stack><thead><tr><th scope="col">โครง</th><th scope="col">ใช้กับ</th><th scope="col">หน้าตา</th><th scope="col">ไฟล์</th></tr></thead><tbody>${SHELLS.map(([n, f, u, l]) => `<tr><th scope="row" lang="en">${n}</th><td data-label="ใช้กับ">${u}</td><td data-label="หน้าตา">${l}</td><td data-label="ไฟล์"><code lang="en">${f}</code></td></tr>`).join("")}</tbody></table>`)}
 <section><h2>ลำดับเมนู</h2>${list(["ภาพรวมก่อน", "งานประจำวัน ตามลำดับที่เกิดจริง", "คนและข้อมูลหลัก", "ตั้งค่าและออกจากระบบท้ายสุด"])}</section></div>`));
 
 console.log(`catalog: ${PIECES.length} pieces, ${PAGES.length + 4} pages, ${domains.length} domains → ${path.relative(process.cwd(), DIST)}`);

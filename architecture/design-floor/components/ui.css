@@ -1,4 +1,4 @@
-/* design-floor ui 1.0.0 sha256:5fd6f0e8221a29ab5f964f6360189886db6485a8ca489f8bf167cf2af87375a4 */
+/* design-floor ui 1.0.0 sha256:c607cd85ea1373d883cef7a8ce274f113a9426fd6a159457df35ee20e445a6e5 */
 /*
  * Shared controls and content pieces, drawn only with the base tokens of tokens.css (1.1.0 or later),
  * so every app keeps its own colours, faces and corners. Plain CSS: works with or without Tailwind and
@@ -10,6 +10,9 @@
  * data-tone="ok | warn | bad | info" gives a badge, notice, meter or dot its meaning. Colour is never the
  * only sign: the text says it too.
  */
+
+/* Sizes include padding and border, also in an app without a reset. */
+:where(.btn, .input, .card, .stat, .notice, .empty, .dialog, .toast, .menu > ul, .segmented, .tab, .rows > li) { box-sizing: border-box; }
 
 /* ── Getting around ─────────────────────────────────────────────────────────────────────────────── */
 
@@ -70,7 +73,8 @@
 .btn-icon { width: var(--control-height); padding: 0; }
 .btn-block { display: flex; width: 100%; }
 .btn:disabled, .btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
-/* aria-busy="true" while saving: the label stays, a ring turns beside it, and a second press does nothing. */
+/* aria-busy="true" while saving: a ring turns beside the label. CSS stops only the pointer; Enter and Space still
+   press the button, so its handler returns early while it is busy. (disabled would drop the keyboard focus.) */
 .btn[aria-busy="true"] { cursor: progress; pointer-events: none; }
 .btn[aria-busy="true"]::before {
   content: ""; width: 1em; height: 1em; flex: none; border: 2px solid currentColor; border-right-color: transparent;
@@ -173,7 +177,8 @@ td.num, th.num { text-align: right; }
 .data tbody th { color: var(--color-fg); font-size: inherit; }
 .data tbody tr:hover { background: color-mix(in srgb, var(--color-fg) 3%, transparent); }
 .data tfoot th, .data tfoot td { border-top: 2px solid var(--color-fg); border-bottom: 0; color: var(--color-fg); font-weight: 700; }
-/* data-stack: on a phone each row becomes a block. Give every cell but the first data-label="column name". */
+/* data-stack: on a phone each row becomes a block. Give every cell but the first data-label="column name", and give
+   the table its roles by hand (table, rowgroup, row, columnheader, rowheader, cell): Safari forgets them with the display. */
 @media (max-width: 639px) {
   .data[data-stack] thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .data[data-stack], .data[data-stack] tbody, .data[data-stack] tfoot { display: block; }

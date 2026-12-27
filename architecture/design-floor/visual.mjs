@@ -33,7 +33,8 @@ export function pictureName(route, width) {
 
 /**
  * In the page: compares two PNGs pixel by pixel (colour distance as the eye weighs it, YIQ) and groups
- * what changed into boxes. A one-pixel shimmer on the edge of a letter is below the threshold.
+ * what changed into boxes. A faint shimmer on the edge of a letter is below the threshold, but a faint change
+ * that fills an area (a white panel gone light grey) counts: then most pixels of a 16 px cell differ.
  * @param {{ before: string, after: string }} arg
  */
 async function diffInPage({ before, after }) {
@@ -50,15 +51,22 @@ async function diffInPage({ before, after }) {
   const ctx = /** @type {OffscreenCanvasRenderingContext2D} */ (canvas.getContext("2d"));
   const out = ctx.createImageData(w, h);
   const CELL = 16, cols = Math.ceil(w / CELL), cells = new Set();
+  const faint = new Uint16Array(cols * Math.ceil(h / CELL));
   let changed = 0;
   for (let i = 0; i < p.length; i += 4) {
     const r = p[i] - q[i], g = p[i + 1] - q[i + 1], bl = p[i + 2] - q[i + 2];
     const y = 0.299 * r + 0.587 * g + 0.114 * bl, u = 0.596 * r - 0.274 * g - 0.322 * bl, v = 0.211 * r - 0.523 * g + 0.312 * bl;
-    const hit = p[i + 3] !== q[i + 3] || 0.5053 * y * y + 0.299 * u * u + 0.1957 * v * v > 35215 * 0.01;
+    const far = 0.5053 * y * y + 0.299 * u * u + 0.1957 * v * v, hit = p[i + 3] !== q[i + 3] || far > 35215 * 0.01;
+    const n = i / 4, cell = Math.floor(Math.floor(n / w) / CELL) * cols + Math.floor((n % w) / CELL);
+    if (far > 1) faint[cell]++;
     const grey = 255 - (255 - (q[i] + q[i + 1] + q[i + 2]) / 3) * 0.25;
     out.data.set(hit ? [220, 20, 60, 255] : [grey, grey, grey, 255], i);
-    if (hit) { changed++; const n = i / 4; cells.add(Math.floor(Math.floor(n / w) / CELL) * cols + Math.floor((n % w) / CELL)); }
+    if (hit) { changed++; cells.add(cell); }
   }
+  faint.forEach((count, cell) => {
+    if (count < 0.8 * CELL * CELL || cells.has(cell)) return;
+    cells.add(cell); changed += count;
+  });
   ctx.putImageData(out, 0, 0);
   // Join touching cells into regions, so a report says "one box here", not a thousand pixels.
   const regions = [];
@@ -124,7 +132,7 @@ export async function runVisual(opts) {
   const wanted = routes.flatMap((r) => widths.map((width) => ({ ...r, width, name: pictureName(r.path, width) })));
   const twice = wanted.find((a, i) => wanted.findIndex((b) => b.name === a.name) !== i);
   if (twice) throw new Error(`two routes would share the picture ${twice.name}`);
-  if (update && baseline) { if (!opts.routes) await rm(baseline, { recursive: true, force: true }); await mkdir(baseline, { recursive: true }); }
+  if (update && baseline) await mkdir(baseline, { recursive: true });
   if (out) await mkdir(out, { recursive: true });
 
   /** @type {Row[]} */
@@ -161,9 +169,13 @@ export async function runVisual(opts) {
     await target.stop();
   }
   // A picture nobody takes any more: the page went away, so the baseline must say so too.
-  if (baseline && !update && !opts.routes) {
+  // With --update it is deleted, but only once every new picture is safe.
+  if (baseline && !opts.routes && !(update && rows.some((r) => r.status === "failed"))) {
     const known = new Set(wanted.map((w) => w.name));
-    for (const f of await readdir(baseline).catch(() => /** @type {string[]} */ ([]))) if (f.endsWith(".png") && !known.has(f)) rows.push({ name: f, status: "missing" });
+    for (const f of await readdir(baseline).catch(() => /** @type {string[]} */ ([]))) {
+      if (known.has(f) || !widths.some((w) => f.endsWith(`.${w}.png`))) continue;
+      if (update) await rm(path.join(baseline, f)); else rows.push({ name: f, status: "missing" });
+    }
   }
   if (out) await writeFile(path.join(out, "report.json"), JSON.stringify(rows, null, 2) + "\n");
   return rows;

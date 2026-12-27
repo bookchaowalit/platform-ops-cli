@@ -38,6 +38,19 @@ test("visual: the same page is the same picture, a moved box is a change with it
   assert.ok(!kept.includes("b-html.390.png"));
 });
 
+test("visual: a faint change of a whole panel is a change, one width leaves the others alone, a failed update keeps the old pictures", async () => {
+  const panel = (/** @type {string} */ c) => `<div style="height:300px;background:${c}"></div>`;
+  const s = await site(panel("#ffffff"));
+  await s.run({ update: true });
+  await writeFile(path.join(s.dir, "out", "index.html"), s.page(panel("#f7f7f7")));
+  assert.equal(status(await s.run())["home.390.png"], "changed");
+  await writeFile(path.join(s.dir, "out", "index.html"), s.page(panel("#ffffff")));
+  assert.deepEqual(status(await s.run({ widths: [390] })), { "home.390.png": "same", "b-html.390.png": "same" });
+  await rm(path.join(s.dir, "out", "b.html"));
+  assert.equal(status(await s.run({ update: true }))["b-html.390.png"], "failed");
+  assert.equal((await readdir(path.join(s.dir, "base"))).length, 4);
+});
+
 test("visual: clocks and endless animation do not make a change", async () => {
   const s = await site('<p id="t"></p><div style="width:20px;height:20px;background:red;animation:m 1s linear infinite"></div><style>@keyframes m{to{transform:translateX(200px)}}</style><script>t.textContent=new Date().toISOString()+" "+Date.now()</script>');
   await s.run({ update: true });
@@ -75,6 +88,39 @@ test("catalog: every class the shared files define is shown on some page", async
     }
   }
   assert.deepEqual(missing, []);
+});
+
+test("catalog: a table that becomes blocks on a phone keeps its table roles", () => {
+  for (const [table] of JSON.stringify(PIECES).replaceAll('\\"', '"').matchAll(/<table class="data" data-stack[\s\S]*?<\/table>/g)) {
+    assert.match(table, /^<table class="data" data-stack role="table"/);
+    assert.equal((table.match(/<tr\b/g) ?? []).length, (table.match(/<tr role="row"/g) ?? []).length);
+    assert.equal((table.match(/<(td|th)\b/g) ?? []).length, (table.match(/<(td|th)[^>]* role="(cell|columnheader|rowheader)"/g) ?? []).length);
+  }
+});
+
+test("shells: a link and a button in the shared pieces reach 4.5:1 in light and dark", async () => {
+  const lum = (/** @type {string} */ hex) => {
+    const n = hex.slice(1).replace(/^(.)(.)(.)$/, "$1$1$2$2$3$3");
+    const [r, g, b] = [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  };
+  const ratio = (/** @type {string} */ a, /** @type {string} */ b) => { const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m); return (x + 0.05) / (y + 0.05); };
+  const alias = await readFile(path.join(ROOT, "aliases/shells.css"), "utf8");
+  for (const [shell, root] of [["app", "as"], ["reader", "rs"], ["dashboard", "ds"]]) {
+    const css = await readFile(path.join(ROOT, `shells/${shell}.css`), "utf8");
+    const rules = alias.slice(alias.indexOf(`.${root} {`)).split("}")[0];
+    const [light, dark] = [css.split("@media (prefers-color-scheme: dark)")[0], css.split("@media (prefers-color-scheme: dark)")[1].split("\n}")[0]];
+    for (const [theme, block] of [["light", light], ["dark", dark]]) {
+      const value = (/** @type {string} */ token) => {
+        const name = new RegExp(`${token}: var\\((--[a-z-]+)\\)`).exec(rules)?.[1];
+        const hex = new RegExp(`${name}: (#[0-9a-f]{3,6})`).exec(block) ?? new RegExp(`${name}: (#[0-9a-f]{3,6})`).exec(light);
+        assert.ok(hex, `${shell} ${theme} ${token}`);
+        return hex[1];
+      };
+      for (const ground of ["--color-bg", "--color-surface"]) assert.ok(ratio(value("--color-accent"), value(ground)) >= 4.5, `${shell} ${theme} link on ${ground}`);
+      assert.ok(ratio(value("--color-accent-fg"), value("--color-accent")) >= 4.5, `${shell} ${theme} button`);
+    }
+  }
 });
 
 test("shared files use only colours that come from tokens, except paper and shadows", async () => {

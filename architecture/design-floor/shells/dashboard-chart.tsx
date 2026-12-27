@@ -1,4 +1,4 @@
-/* design-floor shell-dashboard-chart 1.0.0 sha256:6dfcc607f7dadd41371f8029e9c30b24d5470333f8a0fe0146aadae41ddc438f */
+/* design-floor shell-dashboard-chart 1.0.0 sha256:e76905681bdacec50f4ab30a392ef3bc34149e960e09eb2dfb6fa9ac68a28254 */
 import { useId, type CSSProperties, type ReactNode } from "react";
 
 /** One grid gap (a quarter of the scale), rounded up to two significant digits: 25 → 25, 12.5 → 13, 0.75 → 0.75. */
@@ -78,6 +78,7 @@ type ChartProps = {
   subtitle?: ReactNode;
   /** What the chart shows, read out instead of the drawing. */
   summary: string;
+  /** Counts and amounts from 0 up. The scale starts at 0, so with a value below it the panel shows the table alone. */
   values: number[];
   /** Label for each value, used by the table and the x axis. */
   labels: string[];
@@ -105,6 +106,7 @@ type ChartProps = {
  */
 export function ChartPanel({ title, subtitle, summary, values, labels, ticks, tickLabels, max, unit, labelHeading, yUnit, buckets = false }: ChartProps) {
   const headingId = useId();
+  const drawn = !values.some((value) => value < 0);
   const points = linePoints(values, max, buckets);
   const dotY = points.split(",")[1];
   const x = (index: number) => pointAt(index, values.length, buckets) * 1000;
@@ -122,16 +124,16 @@ export function ChartPanel({ title, subtitle, summary, values, labels, ticks, ti
   // --ds-peak-at splits the room beside it in the peak's ratio, so it sits over the peak and never past either edge of the plot.
   const peakAt = peak >= 0 ? Number(pointAt(peak, values.length, buckets).toFixed(4)) : 0;
   return (
-    <section className="ds-panel ds-chart-panel" aria-labelledby={headingId}>
+    <section className={drawn ? "ds-panel ds-chart-panel" : "ds-panel"} aria-labelledby={headingId}>
       <div className="ds-panel-head">
         <div>
           <h2 id={headingId}>{title}</h2>
           {subtitle ? <p>{subtitle}</p> : null}
         </div>
-        <details className="ds-chart-switch">
+        {drawn ? <details className="ds-chart-switch">
           {/* The summary says what it will show next; the hidden half is display:none, so it is not in the name. */}
           <summary className="ds-plain"><span className="ds-show-table">Show table</span><span className="ds-show-chart">Show chart</span></summary>
-        </details>
+        </details> : null}
       </div>
       <div className="ds-table-wrap" tabIndex={0} role="region" aria-label={`${title} as a table`}>
         <table className="ds-table">
@@ -146,7 +148,7 @@ export function ChartPanel({ title, subtitle, summary, values, labels, ticks, ti
           </tbody>
         </table>
       </div>
-      <div className="ds-chart">
+      {drawn ? <div className="ds-chart">
         {yUnit ? <div className="ds-chart-unit" aria-hidden="true">{yUnit}</div> : null}
         <div className="ds-chart-peak-row" aria-hidden="true" style={{ "--ds-peak-at": peakAt } as CSSProperties}>
           {peak >= 0 ? <span>Peak {values[peak]}{yUnit ? ` ${yUnit}` : ""} · {labels[peak]}</span> : null}
@@ -167,7 +169,7 @@ export function ChartPanel({ title, subtitle, summary, values, labels, ticks, ti
             return <span key={tick} style={style} data-edge={at === 0 ? "start" : at === 1 ? "end" : undefined} data-phone={phone.has(index) ? undefined : "hide"}>{text}</span>;
           })}
         </div>
-      </div>
+      </div> : null}
     </section>
   );
 }

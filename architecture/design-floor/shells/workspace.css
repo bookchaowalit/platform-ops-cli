@@ -1,4 +1,4 @@
-/* design-floor shell-workspace 1.0.0 sha256:d83174cc1888bb7ceb7d79f440cba868c4b33a0aed30e9063a3d112c48a267f9 */
+/* design-floor shell-workspace 1.0.0 sha256:617497accbb7c31bac37302b407d44a65d509aa14a9c2e574686d88ee03411da */
 /*
  * Workspace shell: the frame of an app people sign in to and work in (back office, shop, books, property).
  * A side menu on wide screens. On phones: a bottom bar when the app has six places or fewer
@@ -12,7 +12,7 @@
  *       <div class="ws-side">
  *         <header class="ws-top"><a class="ws-brand" href="/app">ชื่อแอป</a><span class="ws-place">ชื่อร้าน</span></header>
  *         <nav class="ws-nav" aria-label="เมนูแอป"><ul><li><a href="/app" aria-current="page"><svg …/>ภาพรวม</a></li>…</ul></nav>
- *         <div class="ws-me">ชื่อผู้ใช้ · ออกจากระบบ</div>
+ *         <div class="ws-me"><span>ชื่อผู้ใช้</span><button>ออกจากระบบ</button></div>
  *       </div>
  *       <div class="ws-page"><p class="ws-banner">…</p><main id="main-content" tabindex="-1">…</main></div>
  *     </div>
@@ -22,6 +22,7 @@
  * More than seven places: group them, each group a <li> with <h2> and its own <ul>.
  */
 
+:where(.ws, .ws *, .ws *::before, .ws *::after) { box-sizing: border-box; }
 .ws { min-height: 100vh; min-height: 100dvh; background: var(--color-bg); color: var(--color-fg); }
 .ws-side { background: var(--color-surface); }
 .ws-top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 3.5rem; padding: var(--space-1) var(--space-4); border-bottom: 1px solid var(--color-border); }
@@ -48,7 +49,9 @@
 .ws-page > main[data-width="read"] { width: min(46rem, 100%); }
 
 @media (max-width: 1023px) {
-  .ws-me { display: none; }
+  /* Signing out stays in reach. data-phone="hide" only when the settings page has the same buttons. */
+  .ws-me { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 44px; padding: 0 var(--space-4); border-bottom: 1px solid var(--color-border); font-size: var(--text-sm); }
+  .ws-me[data-phone="hide"] { display: none; }
   .ws-nav { border-bottom: 1px solid var(--color-border); }
   /* The bar: every place is always one thumb away. */
   .ws[data-menu="bar"] .ws-nav { position: fixed; z-index: 20; right: 0; bottom: 0; left: 0; padding-bottom: env(safe-area-inset-bottom); border-top: 1px solid var(--color-border); border-bottom: 0; background: var(--color-surface); }

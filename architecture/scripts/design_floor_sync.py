@@ -25,10 +25,11 @@ from pathlib import Path
 
 import design_floor_drift as drift
 
-# Everything shared by value. The base tokens and mappings are left out: a new version of those only adds names.
+# The shared CSS. The base tokens and mappings are left out (a new version of those only adds names), and so are
+# the React parts of the shells: they import each other, and this tool opens one pull request per file.
 DEFAULT_THEMES = [
-    "preset-saas", "ui", "pattern-document", "aliases-shells", "shell-workspace", "shell-app", "shell-app-react",
-    "shell-reader", "shell-reader-react", "shell-dashboard", "shell-dashboard-react", "shell-dashboard-chart",
+    "preset-saas", "ui", "pattern-document", "aliases-shells", "shell-workspace", "shell-app",
+    "shell-reader", "shell-dashboard",
 ]
 NO_REMOTE = "no remote"
 LOCK = Path(tempfile.gettempdir()) / f"design-floor-sync-{os.getuid()}.lock"
