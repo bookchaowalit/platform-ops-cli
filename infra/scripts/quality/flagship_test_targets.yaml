@@ -19,8 +19,8 @@ targets:
     tier: A
     path: github/bookchaowalit-website/book-products/bookreading/backend
     kind: go
-    # Full ./... needs generated gRPC pb; unit packages are the offline gate.
-    command: ["go", "test", "./internal/usecase/"]
+    # Tests that need Postgres skip themselves without BOOKREADING_TEST_DATABASE_URL.
+    command: ["go", "test", "./..."]
     timeout_sec: 180
     required: true
 
@@ -36,8 +36,8 @@ targets:
     tier: A
     path: github/bookchaowalit-ai/book-products/booktrading/backend
     kind: go
-    # Exclude cmd/migrate which currently fails vet/build in this tree.
-    command: ["go", "test", "./internal/..."]
+    # Tests that need Postgres skip themselves without BOOKTRADING_TEST_DATABASE_URL.
+    command: ["go", "test", "./..."]
     timeout_sec: 180
     required: true
 
@@ -45,7 +45,7 @@ targets:
     tier: A
     path: github/bookchaowalit-ai/book-products/booktrading/strategy
     kind: python
-    # Offline unit subset: skip live HTTP contract + known product-drift safety suites.
+    # Offline: only the live HTTP contract test is skipped.
     command:
       - "python3"
       - "-m"
@@ -53,9 +53,6 @@ targets:
       - "tests"
       - "-q"
       - "--ignore=tests/test_command_center_contract.py"
-      - "--ignore=tests/test_grid_safety.py"
-      - "-k"
-      - "not (KillSwitchReset or KillSwitchRestore or MaxPositions)"
     timeout_sec: 180
     required: true
 
