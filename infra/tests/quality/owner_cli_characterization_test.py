@@ -242,7 +242,7 @@ def run_all() -> list[dict]:
         base.update(PATH=str(bin_dir),
                     SOLO_OPS_ROOT=str(ROOT), SOLO_KNOWLEDGE_ROOT=str(know), SOLO_BOOK_DEV_GITHUB_ROOT=str(dev),
                     EMPIRE_CLIENT_CONFIG="/nonexistent/client.env", EMPIRE_TASKS_API="", SOLO_EMPIRE_TASKS_BACKEND="",
-                    SOLO_DIARY_STORE="off", EMPIRE_KNOWLEDGE_API="", HOME=str(home), NO_COLOR="1", TZ="UTC",
+                    SOLO_DIARY_STORE="off", EMPIRE_KNOWLEDGE_API="", HOME=str(home), NO_COLOR="1", TZ="UTC", LC_ALL="C.UTF-8", LANG="C.UTF-8",
                     SOLO_ARCHITECTURE_TOOLS="")
         results = []
         for case in CASES:
