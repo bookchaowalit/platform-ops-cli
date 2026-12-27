@@ -64,7 +64,7 @@ def _store(db):
 def _api_request(req, max_retries=3):
     for attempt in range(max_retries):
         try:
-            return urllib.request.urlopen(req, timeout=30)
+            return urllib.request.urlopen(req, timeout=30)  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - fixed https host
         except urllib.error.HTTPError as e:
             if e.code in (429, 403, 500, 502, 503) and attempt < max_retries - 1:
                 wait = 2 ** (attempt + 1)
