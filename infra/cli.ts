@@ -468,7 +468,10 @@ function auditSummary(totalRepos: number, needsAction: number) {
   console.log(`  Total repos scanned:  ${totalRepos}`);
   console.log(`  Repos needing action: ${needsAction} (uncommitted changes)`);
 
-  const emptyFolders = WORKSPACE_FOLDERS.filter(({ dir }) => countFiles(join(KNOWLEDGE_ROOT, 'projects', dir)).total === 0);
+  const emptyFolders: typeof WORKSPACE_FOLDERS = [];
+  for (const folder of WORKSPACE_FOLDERS) {
+    if (countFiles(join(KNOWLEDGE_ROOT, 'projects', folder.dir)).total === 0) emptyFolders.push(folder);
+  }
   console.log(`  Empty work folders:   ${emptyFolders.length} — ${emptyFolders.map(f => f.dir.replace('book-', '')).join(', ')}`);
 
   if (needsAction > 0) {
