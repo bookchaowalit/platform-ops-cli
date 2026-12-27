@@ -16,7 +16,6 @@ Usage:
 import json
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "utils"))
@@ -255,7 +254,6 @@ def main():
             print(json.dumps(result, indent=2))
         else:
             print(f"\n📧 Gmail Server-Side Filters")
-            prefix = "🔍 DRY RUN — " if dry_run else ""
             print(f"   ✅ Created {created} filters")
             print(f"   ⏭️  Skipped {skipped} (already exist)")
             if errors:

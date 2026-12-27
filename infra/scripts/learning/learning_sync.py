@@ -23,7 +23,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utils"))
-from _env import KNOWLEDGE_ROOT, PROJECT_ROOT, repo_file, repo_rel  # noqa: E402
+from _env import KNOWLEDGE_ROOT, repo_file, repo_rel  # noqa: E402
 from quiz import discover_quizzes, load_quiz, validate_quiz  # noqa: E402
 
 

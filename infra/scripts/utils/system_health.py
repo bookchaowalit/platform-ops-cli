@@ -25,7 +25,7 @@ from habits_store import HabitsStoreError, completed_today, open_habits_store
 from secret_resolver import EnvProvider, resolve_active_provider
 import subprocess
 import sys
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from pathlib import Path
 
 for _stream in (sys.stdout, sys.stderr):

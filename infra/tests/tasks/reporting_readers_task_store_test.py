@@ -12,13 +12,11 @@ from __future__ import annotations
 import contextlib
 import os
 import io
-import json
 import sqlite3
 import sys
 import tempfile
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 # Google OAuth settings are read at import time by some scripts; never depend on a private infra/.env.
@@ -42,8 +40,6 @@ import task_email_digest  # noqa: E402
 import tasks_view  # noqa: E402
 sys.path.insert(0, str(ROOT / "infra" / "tests" / "support"))
 from sqlite_task_store import SqliteTaskStore, apply_legacy_task_tables  # noqa: E402
-from sqlite_decision_store import SqliteDecisionStore, apply_legacy_decision_tables  # noqa: E402  (isolates the decisions API)
-import decision_store  # noqa: E402
 from sqlite_habits_store import SqliteHabitsStore  # noqa: E402  (isolates the habits API)
 from sqlite_cell_store import sqlite_cell_opener  # noqa: E402  (isolates the goals, projects and roles-skills APIs)
 
@@ -132,7 +128,7 @@ def legacy(path: Path, sql: str, params: tuple = ()) -> list:
 @with_db
 def test_daily_diary_matches_legacy_sql_and_uses_store(path, tmp):
     calls: list = []
-    conn = connect(path)
+    connect(path)
     with spy(daily_diary, calls):
         payload = daily_diary.build_daily_diary(as_of=DAY, repo_root=tmp, entries_root=tmp / "entries")
     cols = "t.title, t.project, t.category, t.priority"
@@ -153,7 +149,7 @@ def test_daily_diary_matches_legacy_sql_and_uses_store(path, tmp):
 @with_db
 def test_diary_summary_matches_legacy_sql_and_uses_store(path, tmp):
     calls: list = []
-    conn = connect(path)
+    connect(path)
     with spy(diary_summary, calls):
         payload = diary_summary.build_diary_summary(cadence="weekly", as_of=DAY, repo_root=tmp,
                                                     entries_root=tmp / "entries")

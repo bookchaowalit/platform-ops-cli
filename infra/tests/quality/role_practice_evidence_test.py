@@ -5,7 +5,6 @@ import sys
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "utils"))
-from _env import PROJECT_ROOT  # noqa: E402
 
 from role_practice_evidence import parse_records, safe_evidence_path  # noqa: E402
 

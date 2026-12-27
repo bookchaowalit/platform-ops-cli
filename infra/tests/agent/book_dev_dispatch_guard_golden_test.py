@@ -197,7 +197,8 @@ def main() -> int:
     wanted = [None if i < 0 else want["reasons"][i] for i in want["outcomes"]]
     bad = [(cases[i], results[i], wanted[i]) for i in range(len(cases)) if results[i] != wanted[i]]
     assert not bad, f"{len(bad)} decisions changed, first: {bad[:3]}"
-    print(f"Book Dev dispatch guard golden test passed ({len(cases)} cases)")
+    print(f"{len(cases)} generated cases compared")
+    print("Book Dev dispatch guard golden test passed")
     return 0
 
 

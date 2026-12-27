@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utils"))
-from _env import KNOWLEDGE_ROOT, PROJECT_ROOT, repo_file, repo_rel  # noqa: E402
+from _env import KNOWLEDGE_ROOT, repo_file, repo_rel  # noqa: E402
 
 QUIZ_DIR = KNOWLEDGE_ROOT / "quiz"
 LEARNING_DIR = KNOWLEDGE_ROOT / "learning"

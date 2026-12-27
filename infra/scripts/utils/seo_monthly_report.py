@@ -1288,12 +1288,9 @@ def render_html(pack: dict[str, Any]) -> str:
     gsc_window = client_window_label(gsc)
     month_th = month_label(pack["month"])
     mobile = next((row for row in gsc.get("devices") or [] if row.get("key") == "Mobile"), None)
-    decline_queries = top_movers(gsc.get("queries") or [], positive=False)
-    growth_pages = top_movers(gsc.get("pages") or [], positive=True, limit=3)
     good_news_intro = seo_good_news_intro(gsc)
     good_news_items = seo_good_news(gsc)
     opportunities = seo_opportunities(gsc)
-    appearance = (gsc.get("search_appearance") or [None])[0]
     redirects = issue_count(ahrefs_verified, r"redirect")
     images = issue_count(ahrefs_verified, r"image file size|oversized")
     fourxx = issue_count(ahrefs_verified, r"4xx|404|broken page")

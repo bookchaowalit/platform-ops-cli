@@ -14,7 +14,6 @@ from task_store import ClientConfigError
 import crm_ledger
 import sys
 from datetime import datetime, timedelta
-import json
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "utils"))
@@ -57,7 +56,6 @@ def get_solo_empire_stats():
 
     return stats
 
-import os
 
 from _env import get_env
 

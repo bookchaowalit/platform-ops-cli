@@ -8,7 +8,7 @@ import os
 import re
 from pathlib import Path
 
-from _env import KNOWLEDGE_ROOT, PROJECT_ROOT, repo_file, display_path, skip_without_architecture  # noqa: E402
+from _env import KNOWLEDGE_ROOT, repo_file, display_path, skip_without_architecture  # noqa: E402
 
 
 CASE_DIR = KNOWLEDGE_ROOT / "roles" / "pilots" / "ai-doc-assistant"

@@ -10,7 +10,6 @@ import hashlib
 import io
 import json
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -19,7 +18,6 @@ import yaml
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS / "scripts"))
-from _env import PROJECT_ROOT as ROOT  # noqa: E402  (the document tree, SPEC-001)
 sys.path.insert(0, str(TOOLS / "scripts"))
 import delivery_document_pack as pack  # noqa: E402
 import product_delivery_flow_test as flow_tests  # noqa: E402

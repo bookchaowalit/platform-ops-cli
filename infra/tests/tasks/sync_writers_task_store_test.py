@@ -21,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "infra" / "scripts" / "utils"))
 sys.path.insert(0, str(ROOT / "infra" / "scripts" / "sync"))
 sys.path.insert(0, str(ROOT / "infra" / "tests" / "support"))
-from sqlite_cell_store import sqlite_cell_opener  # noqa: E402  (the roles-skills cell over the legacy tables)
 from sqlite_task_store import SqliteTaskStore, use_connection, uses_sqlite_store  # noqa: E402  (also isolates the test from the live Tasks API)
 
 SCHEMA = (ROOT / 'infra' / 'tests' / 'support' / 'sqlite_tasks_schema.sql')

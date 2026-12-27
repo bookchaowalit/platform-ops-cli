@@ -9,8 +9,7 @@ import tempfile
 import unittest
 import urllib.error
 from datetime import datetime, timezone
-from types import SimpleNamespace
-from contextlib import redirect_stdout, closing
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 

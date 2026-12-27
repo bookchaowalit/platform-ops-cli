@@ -23,7 +23,7 @@ if str(UTILS) not in sys.path:
 SUPPORT = ROOT / "tests" / "support"
 sys.path.insert(0, str(SUPPORT))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
-from siblings import ARCHITECTURE_ROOT, exit_unless_exists, requires  # noqa: E402
+from siblings import ARCHITECTURE_ROOT, requires  # noqa: E402
 ENGAGEMENT_REGISTRY = ARCHITECTURE_ROOT / "docs" / "registries" / "ENGAGEMENT-REGISTRY.yaml"
 
 import engagement_notifications as bridge  # noqa: E402

@@ -14,7 +14,6 @@ from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS / "scripts"))
-from _env import PROJECT_ROOT as ROOT  # noqa: E402  (the document tree, SPEC-001)
 sys.path.insert(0, str(TOOLS / "scripts"))
 import design_floor_drift as drift
 

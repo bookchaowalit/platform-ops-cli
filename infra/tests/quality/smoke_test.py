@@ -19,14 +19,12 @@ Exit code 0 = all pass, 1 = some failures.
 
 import os
 import sys
-import sqlite3
-import subprocess
 import re
 from pathlib import Path
 
 # Add utils directory to path for _env import
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts' / 'utils'))
-from _env import DB_PATH, PROJECT_ROOT
+from _env import PROJECT_ROOT
 
 SCRIPTS_DIR = PROJECT_ROOT / "infra" / "scripts"
 ENV_FILE = PROJECT_ROOT / "infra" / ".env"

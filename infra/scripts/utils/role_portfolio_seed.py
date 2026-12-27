@@ -15,7 +15,7 @@ from pathlib import Path
 
 import yaml
 
-from _env import PROJECT_ROOT, ARCHITECTURE_ROOT
+from _env import ARCHITECTURE_ROOT
 from cell_store import CellStoreError, open_cell_store
 from task_store import ClientConfigError, open_task_store
 

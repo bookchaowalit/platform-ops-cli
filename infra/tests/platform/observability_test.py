@@ -18,11 +18,10 @@ import subprocess
 import tempfile
 import json
 from pathlib import Path
-from datetime import datetime
 
 # Add scripts directory to path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'scripts' / 'utils'))
-from _env import PROJECT_ROOT, DB_PATH
+from _env import PROJECT_ROOT
 
 
 def test_logger_infrastructure():

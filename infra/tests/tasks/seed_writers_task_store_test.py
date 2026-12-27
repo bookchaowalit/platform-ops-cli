@@ -10,7 +10,6 @@ import contextlib
 import json
 import sqlite3
 import sys
-from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -161,7 +160,7 @@ def test_autonomous_ensure_task_is_idempotent():
 
 
 def test_autonomous_ensure_task_uses_store_calls():
-    conn = tasks_db()
+    tasks_db()
     values = autonomous_portfolio_seed.TASKS[0]
     fake = FakeTaskStore()
     with patch.object(autonomous_portfolio_seed, "open_task_store", return_value=fake):
@@ -251,7 +250,7 @@ def test_role_seed_dry_run_writes_nothing_to_the_cells():
 
 
 def test_role_task_uses_store_calls():
-    conn = tasks_db()
+    tasks_db()
     fake = FakeTaskStore()
     with patch.object(role_portfolio_seed, "open_task_store", return_value=fake):
         task_id, created = role_portfolio_seed.ensure_role_task(ROLE, 3, [], {})
