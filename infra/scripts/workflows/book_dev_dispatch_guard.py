@@ -504,8 +504,10 @@ def _long_opt(args: list[str], name: str, minimum: int) -> bool:
                for opt in (item.split("=", 1)[0] for item in args if item.startswith("--")))
 
 
-def _segment_reason(argv: list[str], ctx: _Ctx, depth: int) -> str | None:
-    # Redirections: `> f`, `>> f`, `&> f` are writes; `>&2`, `< f` and here-doc words are not.
+def _split_redirections(argv: list[str], ctx: _Ctx) -> tuple[list[str], str | None]:
+    """The words of a segment without its redirections, or the reason a redirection target is not writable.
+
+    `> f`, `>> f`, `&> f` are writes; `>&2`, `< f` and here-doc words are not."""
     words: list[str] = []
     i = 0
     while i < len(argv):
@@ -515,11 +517,16 @@ def _segment_reason(argv: list[str], ctx: _Ctx, depth: int) -> str | None:
             if ">" in token and target and not re.fullmatch(r"\d+|-", target):
                 reason = _write_reason(target, ctx)
                 if reason:
-                    return reason
+                    return words, reason
             i += 2
             continue
         words.append(token)
         i += 1
+    return words, None
+
+
+def _precheck_reason(argv: list[str], ctx: _Ctx) -> str | None:
+    """Checks that look at every word of the segment, before wrappers are stripped."""
     if ctx.policy == "branch" and any(GIT_ENV_RE.match(word) for word in argv):
         return "git environment overrides (config, ssh, hooks, editor) are not allowed"
     for word in argv:
@@ -527,6 +534,193 @@ def _segment_reason(argv: list[str], ctx: _Ctx, depth: int) -> str | None:
             word.split("=", 1)[-1], ctx.here
         ):
             return "the command touches a secret or credential path"
+    return None
+
+
+def _cd_reason(positional: list[str], ctx: _Ctx) -> str | None:
+    target = _resolve(positional[0], ctx.here) if positional else None
+    if target is None or not _within(target, ctx.root):
+        return "stay inside the working directory (cd)"
+    ctx.here = target
+    return None
+
+
+def _shell_reason(args: list[str], ctx: _Ctx, depth: int) -> str | None:
+    """`sh -c '...'`: the quoted command is checked in its own scope."""
+    for j, item in enumerate(args):
+        is_c = (re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", item) and not item.startswith("--")) or item.lower() in {
+            "-command", "-encodedcommand", "-ec"}
+        if is_c:
+            if item.lower() in {"-encodedcommand", "-ec"}:
+                return "encoded PowerShell commands cannot be checked"
+            if j + 1 < len(args):
+                saved = ctx.here
+                reason = _command_reason(args[j + 1], ctx, depth + 1)
+                ctx.here = saved
+                return reason
+    return None
+
+
+def _git_command_reason(args: list[str], ctx: _Ctx) -> str | None:
+    # Global `-C dir` / `-Cdir` options apply cumulatively, as git does (`-C sub -C ../..`).
+    base: Path | None = ctx.here
+    k = 0
+    while k < len(args) and args[k].startswith("-"):
+        item = args[k]
+        target = args[k + 1] if item == "-C" and k + 1 < len(args) else item[2:] if item.startswith("-C") and len(item) > 2 else None
+        if target is not None:
+            base = _resolve(target, base) if base is not None else None
+            if ctx.policy == "branch" and not _within(base, ctx.root):
+                return "git -C must stay inside the working directory"
+        k += 2 if item in GIT_VALUE_OPTS else 1
+    return _git_reason(args, ctx.policy)
+
+
+def _terminal_reason(program: str, args: list[str], positional: list[str], ctx: _Ctx, depth: int
+                     ) -> tuple[bool, str | None]:
+    """Programs that settle the whole segment: (True, reason or None), else (False, None) to go on."""
+    if program in {"cd", "pushd"}:
+        return True, _cd_reason(positional, ctx)
+    if program in ESCALATE:
+        return True, f"{program} is not allowed"
+    if program in SHELLS:
+        return True, _shell_reason(args, ctx, depth)
+    if program == "eval" and args:
+        return True, _command_reason(" ".join(args), ctx, depth + 1)
+    names = [item for item in args if not item.startswith(("-", "+"))]
+    if program == "printenv" or (program in {"env", "export", "declare", "typeset"} and not names) or (
+        program == "set" and not args
+    ):
+        return True, "reading environment variables can expose credentials"
+    if program == "git":
+        return True, _git_command_reason(args, ctx)
+    return False, None
+
+
+# `npx`-style runners execute a binary; `npm run <script>` names a package script.
+_RUNS_BINARY = {"npm": {"exec", "x"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec", "dlx"}, "bun": {"x"}, "uv": {"run"}}
+
+
+def _prewrite_reason(program: str, args: list[str], positional: list[str], ctx: _Ctx, depth: int) -> str | None:
+    """Runners that start another program, package-manager release CLIs and recursive rm."""
+    if program in _RUNS_BINARY and len(positional) > 1 and positional[0] in _RUNS_BINARY[program]:
+        runner = args[args.index(positional[0]) + 1:]
+        while runner and runner[0].startswith("-"):
+            runner = runner[1:]
+        reason = _segment_reason(runner, ctx, depth)
+        if reason:
+            return reason
+    if program in {"yarn", "pnpm", "bun"} and positional[:1] and positional[0] in BRANCH_DENY_CLI and ctx.policy == "branch":
+        return f"{program} {positional[0]} runs a release or cloud CLI"
+    if program == "rm" and any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--recursive", item) for item in args):
+        targets = [item for item in args if not item.startswith("-")]
+        if not targets or any(
+            item in {"*", ".", "./"} or not _within(_resolve(item, ctx.here), ctx.root) for item in targets
+        ):
+            return "recursive rm is limited to paths inside the working directory"
+    return None
+
+
+def _ln_reason(args: list[str], paths: list[str], target_dirs: list[str], shorts: set[str], ctx: _Ctx) -> str | None:
+    symbolic = "s" in shorts or _long_opt(args, "--symbolic", 4)
+    relative = "r" in shorts or _long_opt(args, "--relative", 3)
+    no_target = "T" in shorts or _long_opt(args, "--no-target-directory", 6)
+    no_dereference = "n" in shorts or _long_opt(args, "--no-dereference", 6)
+    return _link_reason(paths, target_dirs, ctx, symbolic and not relative, no_target, no_dereference)
+
+
+def _cp_reason(args: list[str], paths: list[str], target_dirs: list[str], shorts: set[str], ctx: _Ctx) -> str | None:
+    reason = None
+    if {"s", "l"} & shorts or _long_opt(args, "--symbolic-link", 4) or _long_opt(args, "--link", 3):
+        reason = _link_reason(paths, target_dirs, ctx, False)
+    # -a/-d/-P/-r and friends copy symlinks as symlinks unless -L dereferences them;
+    # --preserve=links/all only keeps attributes and hard-link relationships.
+    keeps_links = bool(set("adPRr") & shorts) or any(_long_opt(args, name, 4) for name in (
+        "--archive", "--recursive", "--no-dereference"))
+    if keeps_links and "L" not in shorts and not _long_opt(args, "--dereference", 4) and any(
+        _carries_escaping_link(item, ctx) for item in (paths if target_dirs else paths[:-1])
+    ):
+        reason = "copied symlinks would point outside the working directory; copy with -L"
+    return reason
+
+
+def _copy_targets(program: str, args: list[str], ctx: _Ctx) -> tuple[list[str], str | None]:
+    """cp, install and ln: where they write, and a reason when a link they make or carry points out."""
+    paths, opts = _parse(args, {"-t", "--target-directory", "-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group"})
+    target_dirs = opts.get("-t", []) + opts.get("--target-directory", [])
+    targets = target_dirs or (paths[-1:] if len(paths) > 1 else [])
+    shorts = set("".join(item[1:] for item in args if re.fullmatch(r"-[A-Za-z]+", item)))
+    reason = None
+    if program == "ln":
+        reason = _ln_reason(args, paths, target_dirs, shorts, ctx)
+    elif program == "cp":
+        reason = _cp_reason(args, paths, target_dirs, shorts, ctx)
+    return targets, reason
+
+
+def _move_targets(args: list[str], ctx: _Ctx) -> tuple[list[str], str | None]:
+    paths, opts = _parse(args, {"-t", "--target-directory", "-S", "--suffix"})
+    targets = paths + opts.get("-t", []) + opts.get("--target-directory", [])  # the source disappears too
+    # Only what is moved carries its links; the destination keeps its own.
+    sources = paths if "-t" in opts or "--target-directory" in opts else paths[:-1]
+    if any(_carries_escaping_link(item, ctx) for item in sources):
+        return targets, "moved symlinks would point outside the working directory"
+    return targets, None
+
+
+def _download_targets(program: str, args: list[str]) -> list[str]:
+    out_opts = ({"-o", "--output", "--output-dir", "-D", "--dump-header", "-c", "--cookie-jar",
+                 "--trace", "--trace-ascii", "--stderr", "--libcurl", "--etag-save", "--hsts", "--alt-svc"} if program == "curl"
+                else {"-O", "--output-document", "-P", "--directory-prefix", "-o", "--output-file", "-a", "--append-output"})
+    value_opts = out_opts | ({"-H", "-d", "-u", "-A", "-e", "-X", "-F", "-T", "-m", "-w", "-x", "-b", "-c", "-K", "-E", "-r", "-C", "-Y", "-y", "-z", "-U", "-Q", "-P", "-D", "-J"}
+                             if program == "curl" else set())
+    _, opts = _parse(args, value_opts)
+    return [value for name in out_opts for value in opts.get(name, [])]
+
+
+def _write_targets(program: str, args: list[str], positional: list[str], ctx: _Ctx) -> tuple[list[str], str | None]:
+    """The paths the program writes to, and a reason when something it does is not allowed."""
+    if program in {"tee", "touch", "mkdir", "truncate", "rmdir", "unlink", "rm", "chmod", "chown", "shred"}:
+        return (positional[1:] if program in {"chmod", "chown"} else positional), None
+    if program in {"cp", "install", "ln"}:
+        return _copy_targets(program, args, ctx)
+    if program == "mv":
+        return _move_targets(args, ctx)
+    if program == "dd":
+        return [item[3:] for item in args if item.startswith("of=")], None
+    if program in {"sed", "perl"} and any(re.fullmatch(r"-[A-Za-z]*i.*|--in-place(=.*)?", item) for item in args):
+        paths, opts = _parse(args, {"-e", "--expression", "-f", "--file", "-l", "--line-length"})
+        scripted = any(name in opts for name in ("-e", "--expression", "-f", "--file"))
+        return (paths if scripted else paths[1:]), None
+    if program in {"curl", "wget"}:
+        return _download_targets(program, args), None
+    return [], None
+
+
+def _branch_reason(program: str, args: list[str]) -> str | None:
+    """What the build-review builder may not run, on top of the checks every policy has."""
+    if program in BRANCH_DENY_CLI:
+        return f"{program} performs release, cloud or remote actions reserved for the dispatcher and owner"
+    # The subcommand after global options (`pnpm --filter app publish`), plus the next word
+    # for `yarn npm publish` / `docker image push`; later words are arguments (`--grep publish`).
+    words, _ = _parse(args[:args.index("--")] if "--" in args else args, PM_VALUE_OPTS)
+    verbs = PUBLISH_VERBS & set(words[:2] if words[:1] in (["npm"], ["image"], ["buildx"]) else words[:1])
+    if program in {"docker", "podman"} and "--push" in args:
+        return f"{program} --push publishes an image"
+    if program in PUBLISH and verbs:
+        return f"{program} {sorted(verbs)[0]} is a release action"
+    if program in {"curl", "wget", "http", "https", "xh"} and _http_write(program, args):
+        return "outbound HTTP writes are not allowed from the builder"
+    return None
+
+
+def _segment_reason(argv: list[str], ctx: _Ctx, depth: int) -> str | None:
+    words, reason = _split_redirections(argv, ctx)
+    if reason:
+        return reason
+    reason = _precheck_reason(argv, ctx)
+    if reason:
+        return reason
     problems: list[str] = []
     argv = _strip_prefix(words, problems)
     if ctx.policy == "branch" and problems:
@@ -537,131 +731,21 @@ def _segment_reason(argv: list[str], ctx: _Ctx, depth: int) -> str | None:
     if program.endswith(".exe"):
         program = program[:-4]
     args = argv[1:]
-    policy = ctx.policy
     positional = [item for item in args if not item.startswith("-")]
-    if program in {"cd", "pushd"}:
-        target = _resolve(positional[0], ctx.here) if positional else None
-        if target is None or not _within(target, ctx.root):
-            return "stay inside the working directory (cd)"
-        ctx.here = target
-        return None
-    if program in ESCALATE:
-        return f"{program} is not allowed"
-    if program in SHELLS:
-        for j, item in enumerate(args):
-            is_c = (re.fullmatch(r"-[A-Za-z]*c[A-Za-z]*", item) and not item.startswith("--")) or item.lower() in {
-                "-command", "-encodedcommand", "-ec"}
-            if is_c:
-                if item.lower() in {"-encodedcommand", "-ec"}:
-                    return "encoded PowerShell commands cannot be checked"
-                if j + 1 < len(args):
-                    saved = ctx.here
-                    reason = _command_reason(args[j + 1], ctx, depth + 1)
-                    ctx.here = saved
-                    return reason
-        return None
-    if program == "eval" and args:
-        return _command_reason(" ".join(args), ctx, depth + 1)
-    names = [item for item in args if not item.startswith(("-", "+"))]
-    if program == "printenv" or (program in {"env", "export", "declare", "typeset"} and not names) or (
-        program == "set" and not args
-    ):
-        return "reading environment variables can expose credentials"
-    if program == "git":
-        # Global `-C dir` / `-Cdir` options apply cumulatively, as git does (`-C sub -C ../..`).
-        base: Path | None = ctx.here
-        k = 0
-        while k < len(args) and args[k].startswith("-"):
-            item = args[k]
-            target = args[k + 1] if item == "-C" and k + 1 < len(args) else item[2:] if item.startswith("-C") and len(item) > 2 else None
-            if target is not None:
-                base = _resolve(target, base) if base is not None else None
-                if policy == "branch" and not _within(base, ctx.root):
-                    return "git -C must stay inside the working directory"
-            k += 2 if item in GIT_VALUE_OPTS else 1
-        return _git_reason(args, policy)
-    # `npx`-style runners execute a binary; `npm run <script>` names a package script.
-    runs_binary = {"npm": {"exec", "x"}, "pnpm": {"exec", "dlx"}, "yarn": {"exec", "dlx"}, "bun": {"x"}, "uv": {"run"}}
-    if program in runs_binary and len(positional) > 1 and positional[0] in runs_binary[program]:
-        runner = args[args.index(positional[0]) + 1:]
-        while runner and runner[0].startswith("-"):
-            runner = runner[1:]
-        reason = _segment_reason(runner, ctx, depth)
-        if reason:
-            return reason
-    if program in {"yarn", "pnpm", "bun"} and positional[:1] and positional[0] in BRANCH_DENY_CLI and policy == "branch":
-        return f"{program} {positional[0]} runs a release or cloud CLI"
-    if program == "rm" and any(re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*|--recursive", item) for item in args):
-        targets = [item for item in args if not item.startswith("-")]
-        if not targets or any(
-            item in {"*", ".", "./"} or not _within(_resolve(item, ctx.here), ctx.root) for item in targets
-        ):
-            return "recursive rm is limited to paths inside the working directory"
-    targets: list[str] = []
-    if program in {"tee", "touch", "mkdir", "truncate", "rmdir", "unlink", "rm", "chmod", "chown", "shred"}:
-        targets = positional[1:] if program in {"chmod", "chown"} else positional
-    elif program in {"cp", "install", "ln"}:
-        paths, opts = _parse(args, {"-t", "--target-directory", "-S", "--suffix", "-m", "--mode", "-o", "--owner", "-g", "--group"})
-        target_dirs = opts.get("-t", []) + opts.get("--target-directory", [])
-        targets = target_dirs or (paths[-1:] if len(paths) > 1 else [])
-        shorts = set("".join(item[1:] for item in args if re.fullmatch(r"-[A-Za-z]+", item)))
-        reason = None
-        if program == "ln":
-            symbolic = "s" in shorts or _long_opt(args, "--symbolic", 4)
-            relative = "r" in shorts or _long_opt(args, "--relative", 3)
-            no_target = "T" in shorts or _long_opt(args, "--no-target-directory", 6)
-            no_dereference = "n" in shorts or _long_opt(args, "--no-dereference", 6)
-            reason = _link_reason(paths, target_dirs, ctx, symbolic and not relative, no_target, no_dereference)
-        elif program == "cp":
-            if {"s", "l"} & shorts or _long_opt(args, "--symbolic-link", 4) or _long_opt(args, "--link", 3):
-                reason = _link_reason(paths, target_dirs, ctx, False)
-            # -a/-d/-P/-r and friends copy symlinks as symlinks unless -L dereferences them;
-            # --preserve=links/all only keeps attributes and hard-link relationships.
-            keeps_links = bool(set("adPRr") & shorts) or any(_long_opt(args, name, 4) for name in (
-                "--archive", "--recursive", "--no-dereference"))
-            if keeps_links and "L" not in shorts and not _long_opt(args, "--dereference", 4) and any(
-                _carries_escaping_link(item, ctx) for item in (paths if target_dirs else paths[:-1])
-            ):
-                reason = "copied symlinks would point outside the working directory; copy with -L"
-        if reason:
-            return reason
-    elif program == "mv":
-        paths, opts = _parse(args, {"-t", "--target-directory", "-S", "--suffix"})
-        targets = paths + opts.get("-t", []) + opts.get("--target-directory", [])  # the source disappears too
-        # Only what is moved carries its links; the destination keeps its own.
-        sources = paths if "-t" in opts or "--target-directory" in opts else paths[:-1]
-        if any(_carries_escaping_link(item, ctx) for item in sources):
-            return "moved symlinks would point outside the working directory"
-    elif program == "dd":
-        targets = [item[3:] for item in args if item.startswith("of=")]
-    elif program in {"sed", "perl"} and any(re.fullmatch(r"-[A-Za-z]*i.*|--in-place(=.*)?", item) for item in args):
-        paths, opts = _parse(args, {"-e", "--expression", "-f", "--file", "-l", "--line-length"})
-        scripted = any(name in opts for name in ("-e", "--expression", "-f", "--file"))
-        targets = paths if scripted else paths[1:]
-    elif program in {"curl", "wget"}:
-        out_opts = ({"-o", "--output", "--output-dir", "-D", "--dump-header", "-c", "--cookie-jar",
-                     "--trace", "--trace-ascii", "--stderr", "--libcurl", "--etag-save", "--hsts", "--alt-svc"} if program == "curl"
-                    else {"-O", "--output-document", "-P", "--directory-prefix", "-o", "--output-file", "-a", "--append-output"})
-        value_opts = out_opts | ({"-H", "-d", "-u", "-A", "-e", "-X", "-F", "-T", "-m", "-w", "-x", "-b", "-c", "-K", "-E", "-r", "-C", "-Y", "-y", "-z", "-U", "-Q", "-P", "-D", "-J"}
-                                 if program == "curl" else set())
-        _, opts = _parse(args, value_opts)
-        targets = [value for name in out_opts for value in opts.get(name, [])]
+    done, reason = _terminal_reason(program, args, positional, ctx, depth)
+    if done:
+        return reason
+    reason = _prewrite_reason(program, args, positional, ctx, depth)
+    if reason:
+        return reason
+    targets, reason = _write_targets(program, args, positional, ctx)
+    if reason:
+        return reason
     reason = _writes_reason(targets, ctx)
     if reason:
         return reason
-    if policy == "branch":
-        if program in BRANCH_DENY_CLI:
-            return f"{program} performs release, cloud or remote actions reserved for the dispatcher and owner"
-        # The subcommand after global options (`pnpm --filter app publish`), plus the next word
-        # for `yarn npm publish` / `docker image push`; later words are arguments (`--grep publish`).
-        words, _ = _parse(args[:args.index("--")] if "--" in args else args, PM_VALUE_OPTS)
-        verbs = PUBLISH_VERBS & set(words[:2] if words[:1] in (["npm"], ["image"], ["buildx"]) else words[:1])
-        if program in {"docker", "podman"} and "--push" in args:
-            return f"{program} --push publishes an image"
-        if program in PUBLISH and verbs:
-            return f"{program} {sorted(verbs)[0]} is a release action"
-        if program in {"curl", "wget", "http", "https", "xh"} and _http_write(program, args):
-            return "outbound HTTP writes are not allowed from the builder"
+    if ctx.policy == "branch":
+        return _branch_reason(program, args)
     return None
 
 
