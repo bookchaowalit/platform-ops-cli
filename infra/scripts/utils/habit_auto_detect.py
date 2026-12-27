@@ -46,7 +46,7 @@ def get_access_token():
         "grant_type": "refresh_token",
     }).encode()
     req = urllib.request.Request("https://oauth2.googleapis.com/token", data=data)
-    resp = json.loads(urllib.request.urlopen(req).read())
+    resp = json.loads(urllib.request.urlopen(req, timeout=30).read())  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - fixed https host
     return resp["access_token"]
 
 
@@ -65,7 +65,7 @@ def get_today_events(token):
     })
     url = f"https://www.googleapis.com/calendar/v3/calendars/primary/events?{params}"
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
-    resp = json.loads(urllib.request.urlopen(req).read())
+    resp = json.loads(urllib.request.urlopen(req, timeout=30).read())  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - fixed https host
     return resp.get("items", [])
 
 

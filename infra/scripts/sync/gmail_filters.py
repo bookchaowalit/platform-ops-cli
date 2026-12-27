@@ -254,7 +254,8 @@ def main():
             print(json.dumps(result, indent=2))
         else:
             print(f"\n📧 Gmail Server-Side Filters")
-            print(f"   ✅ Created {created} filters")
+            prefix = "🔍 DRY RUN — " if dry_run else ""
+            print(f"   {prefix}✅ {'Would create' if dry_run else 'Created'} {created} filters")
             print(f"   ⏭️  Skipped {skipped} (already exist)")
             if errors:
                 print(f"   ❌ Errors: {errors}")

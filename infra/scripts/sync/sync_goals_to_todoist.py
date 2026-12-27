@@ -65,7 +65,7 @@ def _api_request(req, max_retries=3):
     """HTTP request with retry on 429/500/502/503. 403 is NOT retried."""
     for attempt in range(max_retries):
         try:
-            return urllib.request.urlopen(req)
+            return urllib.request.urlopen(req, timeout=30)  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected - fixed https host
         except urllib.error.HTTPError as e:
             if e.code == 403:
                 raise  # Never retry 403 — could be auth error or project limit

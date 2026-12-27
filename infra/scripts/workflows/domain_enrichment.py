@@ -54,8 +54,8 @@ def scan_domain(domain_path):
             content = md.read_text(errors="ignore")
             if "TODO" in content or "placeholder" in content.lower() or len(content) < 100:
                 placeholder_count += 1
-        except:
-            pass
+        except OSError as exc:
+            print(f'⚠️ {md} not read: {type(exc).__name__}')
 
     # Calculate size
     total_size = 0
