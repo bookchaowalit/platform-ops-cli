@@ -14,7 +14,7 @@
 #     CI_RUNNER_SELINUX=1 ./run.sh up
 # Since 2026-12-10 instance 2 runs on VM 210 on asus-pve (SSH alias ci-s14, user ci), not on Fedora:
 #   DOCKER_HOST=ssh://ci-s14 CI_RUNNER_INSTANCE=2 CI_RUNNER_MEMORY=4200m CI_RUNNER_CPUS=6 \
-#     CI_RUNNER_WORK_TMPFS=2g CI_RUNNER_STATE=/home/ci/.local/share/ci-runner-local-2 ./run.sh up
+#     CI_RUNNER_STATE=/home/ci/.local/share/ci-runner-local-2 ./run.sh up
 # $HOME/STATE is resolved on the workstation; the user name and home path are the same on Fedora
 # (on ci-s14 they are not, hence CI_RUNNER_STATE). The workstation needs the docker CLI for this.
 # Never start it on two hosts at once: both would use the same registrations.
@@ -66,9 +66,10 @@ MEMORY=${CI_RUNNER_MEMORY:-8g}
 CPUS=${CI_RUNNER_CPUS:-6}
 # SELinux hosts (Fedora) need the volume relabelled for the container.
 RW=${CI_RUNNER_SELINUX:+:Z}
-# CI_RUNNER_WORK_TMPFS=<size> keeps the job work folder /_work in RAM: each job checks out and
-# installs dependencies there and deletes them afterwards, which wrote 140-300 GB a day to VM 210's
-# host SSD (2026-12-11). The tmpfs counts toward --memory, so keep it well below that.
+# The job work folder /_work is on disk. CI_RUNNER_WORK_TMPFS=<size> keeps it in RAM instead: VM 210 ran
+# so from 2026-12-11 to 2026-12-28 to spare its host SSD, but the runners' last checkouts filled it ("No
+# space left on device") and it took half of the container's memory (README "Work folder on disk"). The
+# tmpfs counts toward --memory, so keep it well below that.
 # With the tmpfs, each runner's temp folder (/_work/<name>/_temp, RUNNER_TEMP) is a bind mount of
 # $STATE/temp/<name> on disk: one Trivy fs job unpacks a ~1 GB vulnerability DB there, and two at once
 # filled the 2 GB tmpfs ("No space left on device", sales-crm PR 33, 2026-12-11). A mount, not a
