@@ -121,9 +121,9 @@ outside its checkout can stay longer, until the container is replaced. Seen on 2
 - Move a container that still has the tmpfs (new code alone does not: reconcile.py keeps the setting of the
   running container): `run.sh up` with the settings in the header of `local/run.sh`, `CI_RUNNER_WORK_TMPFS`
   unset and `CI_RUNNER_IDLE_WAIT=1800`.
-- To write less, the VM lets new files wait in memory for up to 10 minutes instead of 30 seconds
+- To write less, new files on the VM are due for writing to disk after about 10 minutes instead of 30 seconds
   (`local/vm210-sysctl.conf`, installed there as `/etc/sysctl.d/90-ci-runner.conf`, for the whole VM). Many temp
-  files are gone by then and are not written. It is no promise: the kernel writes earlier when much is
+  files are gone by then and are not written. It is no promise: the kernel may write a little later, and writes earlier when much is
   waiting, when memory runs short or when a program asks for it (`fsync`). The price: a crash of the VM loses
   the last minutes of files that were not yet written.
 - Check: `docker exec ci-runner-local-2 sh -c 'df -h /_work; du -sh /_work'` and
