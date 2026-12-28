@@ -109,18 +109,23 @@ minimum (not only `memory`) until `free -m` shows 800 MB more than the new limit
 time the container is made (`local/run.sh`).
 
 **Work folder on disk on VM 210 (2026-12-28):** `/_work` of `ci-runner-local-2` is on the VM's disk, as on
-Fedora. A runner's last checkout stays until its next job, whose checkout step cleans it, so the folder stays
-at a few GB (Fedora: 39 runners, 2.4 GB) of the VM's 77 GB disk.
+Fedora. A runner's last checkout stays until its next job, whose checkout step cleans it. Files a job writes
+outside its checkout can stay longer, until the container is replaced. Seen on 2026-12-28: 2.4 GB for Fedora's
+39 runners; the VM had 60 GB free. Nothing limits the folder, so look at it when the disk fills (Check below).
 
 - Why: from 2026-12-11 `/_work` was a 2 GB tmpfs, to spare asus-pve's only SSD the 140-300 GB a day that jobs
   wrote. The last checkouts of all 13 runners filled it (1.6-1.8 GB on 2026-12-28) and jobs failed in "Set up
   job" with "No space left on device". It also took about half of the container's 4200 MB: 12 processes were
   killed for memory in under three days. And the SSD was not spared: the VM wrote about 470 GB a day all the
   same (temp folders, `/tmp`, caches).
-- To write less, the VM keeps new files in memory for up to 10 minutes before they go to disk
-  (`local/vm210-sysctl.conf`, installed there as `/etc/sysctl.d/90-ci-runner.conf`). A temp file that is gone
-  before that is never written, and unlike a tmpfs the kernel writes files out early when memory runs short.
-  The price: a crash of the VM loses the last minutes of job files.
+- Move a container that still has the tmpfs (new code alone does not: reconcile.py keeps the setting of the
+  running container): `run.sh up` with the settings in the header of `local/run.sh`, `CI_RUNNER_WORK_TMPFS`
+  unset and `CI_RUNNER_IDLE_WAIT=1800`.
+- To write less, the VM lets new files wait in memory for up to 10 minutes instead of 30 seconds
+  (`local/vm210-sysctl.conf`, installed there as `/etc/sysctl.d/90-ci-runner.conf`, for the whole VM). Many temp
+  files are gone by then and are not written. It is no promise: the kernel writes earlier when much is
+  waiting, when memory runs short or when a program asks for it (`fsync`). The price: a crash of the VM loses
+  the last minutes of files that were not yet written.
 - Check: `docker exec ci-runner-local-2 sh -c 'df -h /_work; du -sh /_work'` and
   `docker exec ci-runner-local-2 grep oom_kill /sys/fs/cgroup/memory.events` (0 in a new container).
 - Undo: `run.sh up` with the settings in the header of `local/run.sh` plus `CI_RUNNER_WORK_TMPFS=2g` and
