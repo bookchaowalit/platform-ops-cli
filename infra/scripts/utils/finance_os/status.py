@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import datetime as dt
 import io
 from typing import Any, Mapping
 
@@ -16,15 +17,22 @@ READ = {"opened": "เปิดอ่านแล้ว", "search": "เห็�
 
 def rows_of(text: str) -> list[dict[str, Any]]:
     """CSV rows; true and false become booleans, an empty cell becomes None."""
-    words = {"": None, "true": True, "false": False}
-    return [{k: words.get(v, v) for k, v in row.items()} for row in csv.DictReader(io.StringIO(text))]
+    words, rows = {"": None, "true": True, "false": False}, []
+    for number, row in enumerate(csv.DictReader(io.StringIO(text)), 2):
+        if None in row:
+            raise ValueError(f"line {number} has more cells than the heading: put a text with a comma in quotes")
+        rows.append({k: words.get(v, v) for k, v in row.items()})
+    return rows
+
+
+LOOK_BACK = 120  # days: a duty that has passed with nothing on file must stay in sight
 
 
 def due_rows(country: Mapping[str, Any], profile: Mapping[str, Any], today: Any, until: Any) -> list[dict[str, Any]]:
     """The due dates with what the owner has confirmed (``done`` in the profile: id, period_end, evidence)."""
     done = {(d["id"], str(d["period_end"])): d for d in profile.get("done") or []}
     rows = []
-    for row in duedates.build(country, profile["facts"], today, until):
+    for row in duedates.build(country, profile["facts"], day(today) - dt.timedelta(days=LOOK_BACK), until):
         proof = done.get((row["id"], str(row["period_end"])))
         rows.append({**row, "status": proof.get("status", "done") if proof else "open", "evidence": (proof or {}).get("evidence", "")})
     return rows
@@ -47,8 +55,9 @@ def page(books: Mapping[str, Any], profile: Mapping[str, Any], country: Mapping[
     age = (today - summary["as_of"]).days
     aged = registers.aging([r for r in summary["receivables"] if r["currency"] == "THB"], today)
     soon = duedates.alerts(due, today, 45)
+    late = sum(r["days_left"] < 0 for r in soon)
     recurring = connect.recurring_costs(books)
-    flagged = [*registers.check_contracts(contracts, today), *registers.check_documents(documents, today, country["retention_years"])]
+    flagged = [*registers.check_contracts(contracts, today), *registers.check_documents(documents, today, country["retention_years"], country.get("retention_by_kind"))]
 
     def cell(name: str) -> str:
         got = cells.get(name)
@@ -71,7 +80,7 @@ def page(books: Mapping[str, Any], profile: Mapping[str, Any], country: Mapping[
         ["เอกสารธุรกิจ", "มีแม่แบบ ไทย/อังกฤษ", "ใบเสร็จและเอกสารภาษีรอผู้ทำบัญชีตรวจแบบ"],
         ["ค่าสมาชิกและค่าดำเนินงาน", f"จ่ายซ้ำ {len(recurring)} รายการ", f"ทะเบียน: {cell('subscriptions')}"],
         ["สินทรัพย์ สต็อก ค่าเสื่อม", cell("business-assets"), profile.get("assets_note", "ยังไม่มีทะเบียนสินทรัพย์ที่ยืนยัน")],
-        ["ภาษีและกำหนดยื่น", f"{len(due)} กำหนดในทะเบียน", f"{len(soon)} รายการภายใน 45 วัน"],
+        ["ภาษีและกำหนดยื่น", f"{len(due)} กำหนดในทะเบียน", f"{len(soon) - late} รายการภายใน 45 วัน. เลยกำหนดแต่ยังไม่มีหลักฐานว่าทำแล้ว {late} รายการ"],
         ["สัญญาและเอกสาร", f"สัญญาที่ยืนยัน {len(contracts)} ฉบับ เอกสาร {len(documents)} รายการ", f"{len(flagged)} เรื่อง"],
         ["กระทบยอดและ audit trail", f"ผ่าน {summary['checks'] - failed} จาก {summary['checks']}",
          f"ข้อยกเว้น {summary['exceptions']} รายการ. ยังไม่มีรายการเดินบัญชีธนาคาร"],
@@ -79,7 +88,8 @@ def page(books: Mapping[str, Any], profile: Mapping[str, Any], country: Mapping[
     watch = summary["vat_watch"]
     if watch:
         out += ["", f"เกณฑ์จดภาษีมูลค่าเพิ่ม: รายได้รวม {show(summary['income'])} บาท คิดเป็น {percent(watch['share'])} ของ {show(watch['limit'])} บาท"]
-    out += ["", "## กำหนดที่ใกล้ถึง (45 วัน)", ""]
+    out += ["", "## กำหนดที่ใกล้ถึง (45 วัน) และที่เลยแล้ว", "",
+            f"เลขติดลบคือเลยกำหนดแล้วและยังไม่มีหลักฐานในทะเบียน (ย้อนดู {LOOK_BACK} วัน) อาจยื่นไปแล้วก็ได้ ให้เจ้าของยืนยัน", ""]
     out += table(["วันที่", "เหลือ (วัน)", "งาน", "ใช้กับเราไหม", "แหล่ง", "หมายเหตุ"], [
         [r["due"], r["days_left"], r["th"], "ใช่" if r["applies"] == "yes" else "ต้องยืนยัน", READ[r["checked"]], r["note"]]
         for r in soon], left=6) if soon else ["ไม่มี"]

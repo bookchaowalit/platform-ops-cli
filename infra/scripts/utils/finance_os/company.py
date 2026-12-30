@@ -6,6 +6,7 @@ rules below are the only place that decides debit and credit, so a new system co
 
 from __future__ import annotations
 
+import copy
 import datetime as dt
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -21,6 +22,7 @@ from .money import ZERO, dec, money
 
 ASSET_ACCOUNTS = {"computer": "1510", "vehicle": "1520", "building": "1530", "leasehold": "1540", "land": "1550",
                   "intangible": "1560", "equipment": "1500"}
+REGISTERS = ("sales", "purchases", "fixed_assets", "spread", "vat_lines", "vat_returns", "withheld", "stock", "settled_to", "self_claim")
 SERVICE_ACCOUNTS = {"4000", "4020", "4040", "4060"}
 
 
@@ -38,6 +40,7 @@ class Bill:
     unit: str = ""
     currency: str = ""
     open_foreign: Decimal = ZERO
+    self_assessed: list[dict[str, Any]] = field(default_factory=list)  # VAT that we owe once we pay a supplier abroad
 
     @property
     def gross(self) -> Decimal:
@@ -58,6 +61,7 @@ class Company:
     vat_returns: list[dict[str, Any]] = field(default_factory=list)
     withheld: list[dict[str, Any]] = field(default_factory=list)
     settled_to: dt.date | None = None
+    self_claim: Decimal = ZERO  # the part of 1410 that the receipt of a PP.36 lets us claim
 
     def __post_init__(self) -> None:
         kind = self.facts["business_type"]
@@ -110,10 +114,24 @@ class Company:
             handler = getattr(self, f"on_{event['kind']}", None)
             if handler is None:
                 raise ValueError(f"unknown event kind {event['kind']!r}")
-            if self.registered(date):  # a VAT period closes before anything of the next one is posted
-                self.settle_vat(date - dt.timedelta(days=1))
-            handler(event, date)
+            kept = self._state()
+            try:
+                if self.registered(date):  # a VAT period closes before anything of the next one is posted
+                    self.settle_vat(date - dt.timedelta(days=1))
+                handler(event, date)
+            except Exception:  # a refused event leaves nothing behind, in the ledger or in a register
+                self._restore(kept)
+                raise
         return self
+
+    def _state(self) -> dict[str, Any]:
+        out = {name: copy.deepcopy(getattr(self, name)) for name in REGISTERS}
+        return {**out, "entries": len(self.journal.entries)}
+
+    def _restore(self, kept: dict[str, Any]) -> None:
+        for name in REGISTERS:
+            setattr(self, name, kept[name])
+        del self.journal.entries[kept["entries"]:]
 
     # ---- money of the owner and the bank
     def on_capital(self, e: Mapping[str, Any], date: dt.date) -> None:
@@ -227,10 +245,15 @@ class Company:
         got, fee = self.m(paid * dec(e["rate"])), self.m(e.get("fee"))
         settled = bill.open if paid == bill.open_foreign else self.m(bill.open * paid / bill.open_foreign)
         gap = got - settled
+        ready = bill.vat_waiting if paid == bill.open_foreign else self.m(bill.vat_waiting * paid / bill.open_foreign)
+        if ready:
+            self._vat_line("output", date, bill.doc, self.m(bill.net * ready / bill.vat), ready)
         self.post(e, date, [Line(self._money_account(e), debit=got - fee), Line("5420", debit=fee, unit=bill.unit),
                             Line("5710", debit=max(-gap, ZERO)), Line("4120", credit=max(gap, ZERO)),
-                            Line("1200", credit=settled, party=bill.party)], f"Received from {bill.party}")
+                            Line("1200", credit=settled, party=bill.party),
+                            Line("2110", debit=ready), Line("2100", credit=ready)], f"Received from {bill.party}")
         bill.open -= settled
+        bill.vat_waiting -= ready
         bill.open_foreign -= paid
 
     def on_credit_note(self, e: Mapping[str, Any], date: dt.date) -> None:
@@ -274,11 +297,17 @@ class Company:
             raise ValueError(f"{doc}: this bill is already in the books")
         claims = self.registered(date) and bool(self.country["vat"].get("input_credit", True))
         self_assess = bool(e.get("foreign_service")) and self._self_assesses(date)
-        lines, vat_all, own, net_all, waiting = [], ZERO, ZERO, ZERO, ZERO
+        at_payment = self_assess and self.country["vat"].get("service_tax_point") == "payment"
+        lines, vat_all, own, net_all, waiting, later = [], ZERO, ZERO, ZERO, ZERO, []
         for row in e["lines"]:
             net = self.m(row["net"])
             charged = ZERO if e.get("foreign_service") else self.m(net * self._rate({"vat": row.get("vat", "outside")}, date))
             reverse = self.m(net * self._rate({"vat": "standard"}, date)) if self_assess else ZERO
+            if at_payment and row.get("item"):
+                raise ValueError(f"{doc}: goods from abroad are taxed at the border, not as a foreign service")
+            if at_payment:
+                later.append({"account": str(row["account"]), "unit": unit, "vat": reverse, "claim": claims and not row.get("blocked")})
+                reverse = ZERO
             lost = ZERO if claims and not row.get("blocked") else charged + reverse
             account = self.items.get(row["item"], "1470") if row.get("item") else str(row["account"])
             cost = net + lost
@@ -298,22 +327,16 @@ class Company:
             if reverse:
                 own += reverse
                 if not lost:
-                    if self.country["vat"].get("reverse_charge_claim") == "after-payment":
-                        lines.append(Line("1410", debit=reverse))
-                    else:
-                        self._vat_line("input", date, doc, net, reverse)
-                        lines.append(Line("1400", debit=reverse))
+                    self._vat_line("input", date, doc, net, reverse)
+                    lines.append(Line("1400", debit=reverse))
             net_all += net
             vat_all += charged
         if own:
-            if self.country["vat"].get("reverse_charge_claim") == "after-payment":
-                lines.append(Line("2130", credit=own))
-            else:
-                self._vat_line("output", date, doc, net_all, own)
-                lines.append(Line("2100", credit=own))
+            self._vat_line("output", date, doc, net_all, own)
+            lines.append(Line("2100", credit=own))
         gross = net_all + vat_all
         by_owner = e.get("paid") == "owner"
-        bill = Bill(doc, e["party"], date, day(e.get("due", date)), net_all, vat_all, gross, waiting, unit)
+        bill = Bill(doc, e["party"], date, day(e.get("due", date)), net_all, vat_all, gross, waiting, unit, self_assessed=later)
         self.purchases[doc] = bill
         self.post(e, date, [*lines, Line("1410", debit=waiting), Line("2000", credit=gross, party=bill.party)], f"Bill from {bill.party}")
         if e.get("paid"):
@@ -337,7 +360,14 @@ class Company:
         ready = bill.vat_waiting if amount == bill.open else self.m(bill.vat_waiting * amount / bill.open)
         if ready:
             self._vat_line("input", date, bill.doc, base, ready)
-        self.post(e, date, [Line("2000", debit=amount, party=bill.party), Line("2200", credit=kept, party=bill.party),
+        own = []
+        for row in bill.self_assessed:
+            part = row["vat"] if amount == bill.open else self.m(row["vat"] * amount / bill.open)
+            row["vat"] -= part
+            own += [Line("1410", debit=part) if row["claim"] else Line(row["account"], debit=part, unit=row["unit"] if row["account"][0] == "5" else ""),
+                    Line("2130", credit=part)]
+            self.self_claim += part if row["claim"] else ZERO
+        self.post(e, date, [*own, Line("2000", debit=amount, party=bill.party), Line("2200", credit=kept, party=bill.party),
                             Line(self._money_account(e), credit=amount - kept),
                             Line("1400", debit=ready), Line("1410", credit=ready)], f"Paid {bill.party}")
         bill.open -= amount
@@ -347,9 +377,11 @@ class Company:
         """Thailand, form PP.36: pay the VAT on a foreign service; the receipt is what lets a registered buyer claim it."""
         amount = self.journal.balance("2130", end=date) if e.get("amount") is None else self.m(e["amount"])
         lines = [Line("2130", debit=amount), Line("1100", credit=amount)]
-        if self.registered(date):
-            lines += [Line("1400", debit=amount), Line("1410", credit=amount)]
-            self._vat_line("input", date, str(e.get("doc", "self-assessed VAT")), ZERO, amount)
+        claim = min(amount, self.self_claim) if self.registered(date) else ZERO  # blocked VAT was a cost and stays one
+        if claim:
+            lines += [Line("1400", debit=claim), Line("1410", credit=claim)]
+            self._vat_line("input", date, str(e.get("doc", "self-assessed VAT")), ZERO, claim)
+            self.self_claim -= claim
         self.post(e, date, lines, "Self-assessed VAT paid")
 
     # ---- people
@@ -472,7 +504,8 @@ class Company:
         """Close each VAT period: output less input. A credit is carried to the next period."""
         size = self.country["vat"].get("period", "month")
         start = min((e.date for e in self.journal.entries), default=until)
-        for end in period_ends(size, start, until, self.facts.get("year_end", "12-31")):
+        year_end = "12-31" if size == "month" else self.facts.get("year_end", "12-31")  # a monthly return is a calendar month
+        for end in period_ends(size, start, until, year_end):
             if self.settled_to and end <= self.settled_to:
                 continue
             output, claimed = self.journal.balance("2100", end=end), self.journal.balance("1400", end=end)
@@ -516,7 +549,7 @@ class Company:
         ask = [(a, v) for a, v in result["lines"] if a.type == "expense" and a.deductible in ("limited", "ask")]
         taxable = result["before_tax"] + sum((v for _, v in added), ZERO)
         company = self.facts.get("legal_form") == "company"
-        amount = tax.company_tax(self.country, taxable, end, small=bool(self.facts.get("small_company", True)),
+        amount = tax.company_tax(self.country, taxable, end, small=self.facts.get("small_company"),
                                  local_multiplier=self.facts.get("local_multiplier")) if company else None
         credit = self.journal.balance("1300", end=end)
         return {"profit": result["before_tax"], "added_back": added, "to_check": ask, "taxable": taxable, "tax": amount,

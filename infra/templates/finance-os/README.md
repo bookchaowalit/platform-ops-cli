@@ -30,13 +30,16 @@ $F status                      # the owner's page (private; --publish writes it 
 * Shop ERP -> `erp`: papers, counter sales, stock moves and withholding certificates become double entry. It has no supplier
   bills or bank lines, so the command lists what a person must add.
 * Finance books (`finance_books_sync.py`) -> `status`: figures, control sums and repeated costs, unchanged.
-* Finance registry (cells) -> `status`: list calls only. A cell that is down is shown as not read, never as empty.
+* Finance registry (cells) -> `status`: list calls only, as `reporting-reader`. A cell that is down or refuses is shown as not
+  read, never as empty. On 2026-12-31 the automation contract of `platform-empire` gives that reader no finance scope yet:
+  the owner decides whether to add the eight read scopes; until then these rows say why they were not read.
 * `status --publish` writes STATUS.md and due-dates.csv under `projects/money/finance/operating-system/` and nothing else.
 
 ## Keeping it right
 
 * A rate has the days it is valid. After its end the program refuses to calculate and `check` says ENDED: read the law, add a row.
 * `checked: search` marks a fact seen only in search results. Open its page before anyone relies on it.
+* A due date is the paper day. Set `files_online: true` in the facts when the business files online.
 * Public holidays are not in the data. A due date near one needs a second look.
 * Not computed: personal allowances, state, local and social taxes other than German trade tax, group and transfer rules, payroll rates.
 * A new country is one YAML file; a new business type is one entry and one scenario with figures by hand.

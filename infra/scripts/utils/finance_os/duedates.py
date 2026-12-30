@@ -67,25 +67,32 @@ def applies(obligation: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
     return "ask" if unknown else "yes"
 
 
+def _on(facts: Mapping[str, Any], date: dt.date) -> dict[str, Any]:
+    """The facts as they were on a day: ``vat_registered`` may be the day the business registered."""
+    since = facts.get("vat_registered")
+    if since is None or isinstance(since, bool):
+        return dict(facts)
+    return {**facts, "vat_registered": day(since) <= date}
+
+
 def build(country: Mapping[str, Any], facts: Mapping[str, Any], start: Any, until: Any) -> list[dict[str, Any]]:
     """Every due date from ``start`` to ``until``.
 
     facts: legal_form, vat_registered, employer, withholds ... and year_end (MM-DD). ``when`` of an obligation names the
-    facts that decide, and a prepayment is due before its period ends. The day given is the later electronic one only while the profile says that it is in force.
+    facts that decide, and a prepayment is due before its period ends. The later electronic day is used only with
+    ``files_online: true``, and only while the profile says that it is in force.
     """
     start, until = day(start), day(until)
     holidays = {day(x) for x in country.get("holidays") or []}
     known = {x.year for x in holidays}
     facts = {"year_end": country.get("tax_year_end", "12-31"), **facts}
-    if facts.get("vat_registered") is not None:  # a company gives the day it registered
-        facts["vat_registered"] = bool(facts["vat_registered"])
     rows = []
     for item in country["calendar"]:
-        verdict = applies(item, facts)
-        if verdict == "no":
-            continue
-        year_end = item.get("year_end") or facts["year_end"]
+        year_end = item.get("year_end") or ("12-31" if item.get("period") == "month" else facts["year_end"])
         if item.get("event"):
+            verdict = applies(item, _on(facts, start))
+            if verdict == "no":
+                continue
             rows.append({"id": item["id"], "title": item["title"], "th": item["th"], "period_end": None, "due": None,
                          "legal_due": None, "applies": verdict, "event": item["event"], "source": item["source"],
                          "checked": item.get("checked", "opened"), "note": item.get("note", ""), "holidays_known": True})
@@ -97,16 +104,25 @@ def build(country: Mapping[str, Any], facts: Mapping[str, Any], start: Any, unti
                 continue
             if (item.get("from") and end < day(item["from"])) or (item.get("until") and end > day(item["until"])):
                 continue
-            legal = due(item["due"], end)
+            verdict = applies(item, _on(facts, end))
+            if verdict == "no":
+                continue
+            other = next((x["due"] for x in item.get("exceptions") or [] if f"{end:%m-%d}" == x["period_end"] and end <= day(x["until"])), None)
+            legal = due(other or item["due"], end)
             moved = working_day(legal, holidays, item.get("weekend", country.get("weekend_rule", "none")))
             online = item.get("online")
+            note = item.get("note", "")
             if online and (not online.get("until") or legal <= day(online["until"])):
                 # Not moved over a weekend: no page says that the later online day moves too, so show the early one.
-                moved = max(moved, due(online["due"], end))
+                later = max(moved, due(online["due"], end))
+                if facts.get("files_online"):
+                    moved = later
+                elif later > moved:  # the paper day is the safe one until somebody says that this business files online
+                    note = "; ".join(x for x in (note, f"ยื่นออนไลน์ได้ถึง {later}") if x)
             if start <= moved <= until:
                 rows.append({"id": item["id"], "title": item["title"], "th": item["th"], "period_end": end, "due": moved,
                              "legal_due": legal, "applies": verdict, "event": "", "source": item["source"],
-                             "checked": item.get("checked", "opened"), "note": item.get("note", ""),
+                             "checked": item.get("checked", "opened"), "note": note,
                              "holidays_known": moved.year in known})
     return sorted(rows, key=lambda r: (r["due"] or dt.date.max, r["id"]))
 

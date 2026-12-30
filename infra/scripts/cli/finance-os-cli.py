@@ -231,7 +231,8 @@ def command_register(args: argparse.Namespace) -> int:
     elif name == "contracts":
         print_findings(registers.check_contracts(rows, args.today))
     elif name == "documents":
-        print_findings(registers.check_documents(rows, args.today, tax.profile(args.country)["retention_years"]))
+        print_findings(registers.check_documents(rows, args.today, tax.profile(args.country)["retention_years"],
+                                                 tax.profile(args.country).get("retention_by_kind")))
     elif name == "assets":
         for row in rows:
             schedule = assets.depreciation(row, dt.date(args.today.year, 12, 31))
@@ -294,7 +295,12 @@ def command_status(args: argparse.Namespace) -> int:
         cells = connect.read_cells(open_registry)
     country = status.tax_profile(profile)
     due = status.due_rows(country, profile, args.today, args.today + dt.timedelta(days=366))
-    csvs = {name: status.rows_of(read(f"{STORE_DIR}/{name}.csv") or "") for name in ("contracts", "documents")}
+    csvs = {}
+    for name in ("contracts", "documents"):
+        try:
+            csvs[name] = status.rows_of(read(f"{STORE_DIR}/{name}.csv") or "")
+        except ValueError as error:
+            raise ValueError(f"{name}.csv: {error}") from None
     pages = {"STATUS.md": status.page(books, profile, country, args.today, cells=cells, due=due, **csvs), "due-dates.csv": status.due_csv(due)}
     out = args.out or Path.home() / ".local" / "state" / "finance-os"
     for name, text in pages.items():

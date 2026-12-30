@@ -112,13 +112,14 @@ def test_company_and_personal_tax() -> None:
     def company(code: str, profit: int, **more) -> D:
         return tax.company_tax(tax.profile(code), profit, TODAY, **more)
 
-    assert company("TH", 1_000_000) == 105_000 and company("TH", 4_000_000) == 605_000
-    assert company("TH", 1_000_000, small=False) == 200_000 and company("TH", -5) == 0
+    assert company("TH", 1_000_000, small=True) == 105_000 and company("TH", 4_000_000, small=True) == 605_000
+    assert company("TH", 1_000_000, small=False) == 200_000 and company("TH", -5, small=True) == 0
     assert company("GB", 50_000) == 9_500 and company("GB", 100_000) == 22_750 and company("GB", 250_000) == 62_500
     assert company("SG", 300_000) == 33_575  # the example of partial exemption: 102,500 free
-    assert company("JP", 10_000_000) == 1_664_000 and company("US", 100_000) == 21_000
+    assert company("JP", 10_000_000, small=True) == 1_664_000 and company("US", 100_000) == 21_000
     assert company("DE", 100_000, local_multiplier="4.10") == 30_175  # 15% + 5.5% of it + 14.35% trade tax
     refused(lambda: company("DE", 100_000), "local_multiplier")
+    refused(lambda: tax.company_tax(tax.profile("TH"), 300_000, TODAY), "small_company")
 
     def person(code: str, income: int, day: dt.date = TODAY, **more) -> D:
         return tax.personal_tax(tax.profile(code), income, day, **more)
@@ -160,12 +161,12 @@ def due_days(code: str, facts: dict, start: str, until: str) -> dict[str, list[s
 
 
 def test_due_dates() -> None:
-    sole = due_days("TH", {"legal_form": "sole", "vat_registered": False, "employer": False, "withholds": False, "buys_foreign_services": True}, "2026-09-01", "2027-10-31")
+    sole = due_days("TH", {"legal_form": "sole", "vat_registered": False, "employer": False, "withholds": False, "buys_foreign_services": True, "files_online": True}, "2026-09-01", "2027-10-31")
     assert sole["th-pnd90"] == ["2027-03-31"], "the online extension covers legal days to 31 January 2027 only"
     assert sole["th-pnd94"] == ["2026-10-08", "2027-09-30"]
     assert sole["th-pp36"][3:6] == ["2026-12-15", "2027-01-15", "2027-02-08"], "7 February 2027 is a Sunday"
     assert "th-pp30" not in sole and "th-pnd50" not in sole and sole["th-vat-registration"] == ["None"]
-    firm = due_days("TH", {"legal_form": "company", "vat_registered": "2026-01-01", "employer": True, "withholds": True, "buys_foreign_services": False}, "2027-01-01", "2027-12-31")
+    firm = due_days("TH", {"legal_form": "company", "vat_registered": "2026-01-01", "employer": True, "withholds": True, "buys_foreign_services": False, "files_online": True}, "2027-01-01", "2027-12-31")
     assert firm["th-pp30"][:2] == ["2027-01-23", "2027-02-15"] and firm["th-pnd1k"] == ["2027-03-01"]
     assert firm["th-pnd50"] == ["2027-05-31"] and firm["th-pnd51"] == ["2027-08-31"], "the 150th day is a Sunday; the half year ends once"
     june = due_days("TH", {"legal_form": "company", "year_end": "06-30", "vat_registered": False, "employer": False, "withholds": False, "buys_foreign_services": False}, "2027-01-01", "2027-12-31")
@@ -187,6 +188,63 @@ def test_due_dates() -> None:
     assert japanese["jp-income-tax"] == ["2027-03-15"] and japanese["jp-consumption-person"] == ["2027-03-31"]
     asked = {r["id"]: r["applies"] for r in duedates.build(tax.profile("TH"), {"legal_form": "sole"}, "2027-01-01", "2027-02-28")}
     assert asked["th-pp30"] == "ask", "a fact nobody gave must not hide a duty"
+
+
+def test_due_dates_that_a_review_found() -> None:
+    thai = {"legal_form": "company", "employer": False, "withholds": False, "buys_foreign_services": False}
+    paper = [r for r in duedates.build(tax.profile("TH"), {**thai, "vat_registered": True}, "2027-01-01", "2027-01-31") if r["id"] == "th-pp30"]
+    assert [str(r["due"]) for r in paper] == ["2027-01-15"] and "2027-01-23" in paper[0]["note"], "the paper day unless it files online"
+    march = due_days("TH", {**thai, "vat_registered": "2027-03-01"}, "2027-01-01", "2027-05-31")
+    assert march["th-pp30"] == ["2027-04-15", "2027-05-17"], "no return for the months before it registered"
+    odd = duedates.build(tax.profile("TH"), {**thai, "vat_registered": True, "year_end": "06-15"}, "2027-02-01", "2027-02-28")
+    assert [str(r["period_end"]) for r in odd if r["id"] == "th-pp30"] == ["2027-01-31"], "a VAT month is a calendar month"
+    june = {"legal_form": "company", "year_end": "06-30", "vat_registered": False}
+    assert due_days("US", june, "2025-07-01", "2026-12-31")["us-1120"] == ["2025-09-15", "2026-09-15"]
+    assert due_days("US", june, "2027-07-01", "2027-12-31")["us-1120"] == ["2027-10-15"]
+
+
+def new_company(**facts) -> cli.company.Company:
+    base = {"business_type": "freelance-service", "country": "TH", "legal_form": "company", "vat_registered": True}
+    return cli.company.Company({**base, **facts}, tax.profile("TH"))
+
+
+def test_vat_when_the_money_moves() -> None:
+    sale = {"kind": "sale", "date": "2026-11-20", "doc": "S1", "party": "p", "currency": "USD", "rate": 35, "lines": [{"net": 1000}]}
+    abroad = new_company().run([sale, {"kind": "receipt", "date": "2026-12-05", "doc": "S1", "amount": 535, "rate": 35}], "2026-12-31")
+    assert abroad.journal.balance("2110") == 1225 and abroad.journal.balance("2100") == 1225, "half paid, half of the 2,450 is due"
+    bill = {"kind": "purchase", "date": "2026-12-01", "doc": "B1", "party": "cloud", "foreign_service": True, "lines": [{"net": 10000, "account": "5310"}]}
+    pay, remit = {"kind": "payment", "date": "2027-01-10", "doc": "B1"}, {"kind": "self_assessed_vat_paid", "date": "2027-02-05", "id": "P1"}
+    unpaid = new_company().run([bill], "2026-12-31")
+    assert unpaid.journal.balance("2130") == 0, "no payment, no PP.36"
+    paid = new_company().run([bill, pay], "2027-01-31")
+    assert paid.journal.balance("2130") == 700 and paid.journal.balance("1410") == 700 and paid.journal.balance("5310") == 10000
+    done = new_company().run([bill, pay, remit], "2027-02-05")
+    assert [done.journal.balance(a) for a in ("2130", "1410", "1400")] == [0, 0, 700]
+    blocked = {**bill, "lines": [{"net": 10000, "account": "5310", "blocked": True}]}
+    lost = new_company().run([blocked, pay, remit], "2027-02-05")
+    assert [lost.journal.balance(a) for a in ("2130", "1410", "1400", "5310")] == [0, 0, 0, 10700], "blocked VAT is a cost"
+    odd = new_company(year_end="06-15")
+    odd.run([{"kind": "sale", "date": d, "doc": d, "party": "p", "paid": "bank", "lines": [{"net": 10000}]} for d in ("2026-11-10", "2026-11-25")], "2026-11-30")
+    odd.settle_vat(dt.date(2026, 11, 30))
+    assert [(str(r["period_end"]), r["output"]) for r in odd.vat_returns] == [("2026-11-30", 1400)]
+
+
+def test_a_refused_event_leaves_nothing() -> None:
+    company = new_company()
+    company.journal.lock("2026-12-31")
+    sale = {"kind": "sale", "doc": "S1", "party": "p", "lines": [{"net": 120}]}
+    refused(lambda: company.run([{**sale, "date": "2026-12-31"}], "2027-01-31"), "closed period")
+    assert not company.sales and not company.journal.entries and not company.vat_lines
+    company.run([{**sale, "date": "2027-01-02"}], "2027-01-31")
+    assert company.sales["S1"].open == D("128.40")
+
+
+def test_sold_asset_in_the_cash_flow() -> None:
+    company = new_company(business_type="agency", vat_registered=False)
+    company.run([{"kind": "asset", "date": "2026-01-01", "id": "pc", "class": "computer", "net": 300_000},
+                 {"kind": "dispose", "date": "2026-12-31", "id": "pc", "net": 300_000}], TODAY)
+    flow = ledger.cash_flow(company.journal, "2026-01-01", TODAY)
+    assert company.journal.balance("4130") == 100_000 and flow["operating"] == 0 and flow["investing"] == 0 and not flow["difference"]
 
 
 def test_assets_and_stock() -> None:
@@ -244,6 +302,10 @@ def test_registers() -> None:
     papers = [{"id": "1", "kind": "invoice", "date": "2020-05-01", "title": "t", "location": "l"}, {"id": "2", "kind": "invoice", "date": "2020-05-01", "title": "t", "location": "l", "hold": "audit"},
               {"id": "3", "kind": "invoice", "date": "2021-05-01", "title": "t", "location": "l"}, {"id": "4", "kind": "", "date": "2026-05-01", "title": "t", "location": "l"}]
     assert [(p["id"], p["kind"]) for p in registers.check_documents(papers, TODAY, 5)] == [("1", "may-go"), ("2", "hold"), ("4", "missing")]
+    german = tax.profile("DE")
+    accounts = [{"id": k, "kind": k, "date": "2018-06-01", "title": "t", "location": "l"} for k in ("annual-accounts", "invoice")]
+    assert [p["id"] for p in registers.check_documents(accounts, "2027-01-01", german["retention_years"], german["retention_by_kind"])] == ["invoice"]
+    refused(lambda: status.rows_of("id,title\n1,a,b\n"), "line 2")
 
 
 def test_bank_reconciliation() -> None:
@@ -301,6 +363,11 @@ def test_erp_backup() -> None:
     assert sorted(r["open"] for r in found["receivables"]) == [1070, 10700] and len(found["withheld"]) == 2
     early = connect.erp_books(backup, "2026-12-09")
     assert not [c for c in early["checks"] if c["difference"]] and early["journal"].balance("1470") == 3300
+    later = copy.deepcopy(backup)
+    receipt = next(d for d in later["data"]["docs"] if d["number"] == "RC202612-0001")
+    receipt.update(status="void", voidReason="wrong", updatedAt="2027-01-05T03:00:00.000Z")
+    assert not [c for c in connect.erp_books(later, "2027-01-01")["checks"] if c["difference"]], "still paid on 1 January"
+    assert not [c for c in connect.erp_books(later)["checks"] if c["difference"]], "open again after the void"
     lost = copy.deepcopy(backup)
     lost["data"]["posSales"] = [s for s in lost["data"]["posSales"] if not s["id"].endswith("-0002")]
     assert any("-0002" in line for line in connect.erp_books(lost)["to_do"]), "a missing number is reported"
@@ -351,6 +418,11 @@ def test_registry_and_status() -> None:
         assert "th-pnd90,Personal income tax PND.90" in dues and ",done,receipt," in dues and (out / "STATUS.md").stat().st_mode & 0o077 == 0
     page = status.page(BOOKS, {"business_type": "agency", "facts": {}}, tax.profile("TH"), TODAY, cells=cells)
     assert "อ่านไม่ได้ (RuntimeError: tax API 503" in page and "| budgets | อ่านได้ 0 รายการ |" in page
+    bare = {**BOOKS, "combined_thb": None}
+    assert "เกณฑ์จดภาษี" not in status.page(bare, {"business_type": "agency", "facts": {}}, tax.profile("TH"), TODAY)
+    assert connect.books_summary(BOOKS, tax.profile("GB"))["vat_watch"] is None, "baht is not compared with pounds"
+    late = status.due_rows(tax.profile("TH"), {"facts": {"legal_form": "company", "vat_registered": True}}, "2027-02-16", "2027-03-01")
+    assert ("th-pp30", "2027-02-15") in [(r["id"], str(r["due"])) for r in late], "a day that has passed stays in sight"
     refused(lambda: connect.books_summary({"schema": "x"}, tax.profile("TH")), "finance-books.v1")
 
 

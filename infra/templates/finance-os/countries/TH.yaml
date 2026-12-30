@@ -14,7 +14,6 @@ vat:
   period: month
   service_tax_point: payment   # goods: delivery; services: payment, or the tax invoice if earlier (rd.go.th/5205.html)
   reverse_charge_services: all   # form PP.36, also for a payer who is not registered
-  reverse_charge_claim: after-payment
   rates:
     standard: [{from: 2026-10-01, until: 2027-09-30, rate: "0.07", source: "https://www.rd.go.th/fileadmin/user_upload/kormor/newlaw/dc807.pdf", note: "Royal Decree 807; what follows is not decided"},
       {from: 2025-10-01, until: 2026-09-30, rate: "0.07", source: "https://www.rd.go.th/fileadmin/user_upload/kormor/newlaw/dc807.pdf", checked: search, note: "the decree before it"}]

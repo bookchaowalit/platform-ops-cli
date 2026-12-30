@@ -7,6 +7,7 @@ read_on: 2026-12-31
 tax_year_end: "12-31"
 weekend_rule: next   # AO section 108
 retention_years: 8   # invoices and vouchers 8, books and year-end statements 10, letters 6
+retention_by_kind: {books: 10, annual-accounts: 10, letter: 6}
 retention_source: https://www.gesetze-im-internet.de/ao_1977/__147.html
 vat:
   name: Umsatzsteuer

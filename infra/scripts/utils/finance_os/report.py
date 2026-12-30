@@ -104,7 +104,7 @@ def pack(company: Company, result: Mapping[str, Any], scenario: Mapping[str, Any
         out += table(["เดือน", *(names.get(c, c) for c in plan)], [
             [row["month"], *(m(rows[i]["cash"]) + (" ⚠" if rows[i]["low"] else "") for rows in plan.values())] for i, row in enumerate(next(iter(plan.values())))])
         out += ["", "⚠ คือต่ำกว่าเงินสำรองที่ตั้งไว้"]
-    until = end.replace(year=end.year + 1)
+    until = duedates.add_months(end, 12)
     due = duedates.build(company.country, facts, end, until)
     out += ["", "## ปฏิทินภาษีและงานราชการ 12 เดือนข้างหน้า", ""]
     seen: dict[str, int] = {}

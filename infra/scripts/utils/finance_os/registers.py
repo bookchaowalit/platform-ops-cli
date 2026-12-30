@@ -119,7 +119,8 @@ def check_contracts(rows: Iterable[Mapping[str, Any]], today: Any, warn_days: in
     return out
 
 
-def check_documents(rows: Iterable[Mapping[str, Any]], today: Any, retention_years: int) -> list[dict[str, Any]]:
+def check_documents(rows: Iterable[Mapping[str, Any]], today: Any, retention_years: int,
+                    by_kind: Mapping[str, int] | None = None) -> list[dict[str, Any]]:
     """Missing papers and the day from which an old one may go. It never says to delete one under a hold."""
     today, out = day(today), []
     for row in rows:
@@ -128,7 +129,7 @@ def check_documents(rows: Iterable[Mapping[str, Any]], today: Any, retention_yea
             out.append({"id": row.get("id"), "kind": "missing", "detail": ", ".join(missing), "date": None})
             continue
         year_end = dt.date(day(row["date"]).year, 12, 31)
-        keep = add_months(year_end, 12 * int(row.get("retention_years") or retention_years))
+        keep = add_months(year_end, 12 * int(row.get("retention_years") or (by_kind or {}).get(row["kind"], retention_years)))
         if row.get("hold"):
             out.append({"id": row["id"], "kind": "hold", "detail": str(row["hold"]), "date": None})
         elif keep < today:

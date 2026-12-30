@@ -180,6 +180,10 @@ def balance_sheet(journal: Journal, end: Any) -> dict[str, Any]:
             "difference": totals["asset"] - totals["liability"] - totals["equity"] - unclosed}
 
 
+# The gain or loss on something sold belongs with the money the sale brought in.
+SALE_OF_ASSET = ("4130", "5720")
+
+
 def cash_flow(journal: Journal, start: Any, end: Any) -> dict[str, Decimal]:
     """Direct method: every movement of cash is named by the other side of its entry."""
     start, end = day(start), day(end)
@@ -192,7 +196,7 @@ def cash_flow(journal: Journal, start: Any, end: Any) -> dict[str, Decimal]:
                 continue
             account = journal.chart[line.account]
             kind = "operating"
-            if account.type == "asset" and account.section == "non-current":
+            if (account.type == "asset" and account.section == "non-current") or line.account in SALE_OF_ASSET:
                 kind = "investing"
             elif account.type == "equity" or line.account == "2300":
                 kind = "financing"

@@ -1,5 +1,5 @@
 # A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
-company: {name: "Example Kitchen Co., Ltd. (จำลอง)", business_type: restaurant, country: TH, legal_form: company, vat_registered: true, employer: true, withholds: true, buys_foreign_services: false, items: {rice: {account: 1450}, sauce: {account: 1450}}}
+company: {name: "Example Kitchen Co., Ltd. (จำลอง)", business_type: restaurant, country: TH, legal_form: company, small_company: true, vat_registered: true, employer: true, withholds: true, buys_foreign_services: false, items: {rice: {account: 1450}, sauce: {account: 1450}}}
 year: [2026-01-01, 2026-12-31]
 events:
   - {kind: capital, date: 2026-06-01, amount: 300000, id: capital}

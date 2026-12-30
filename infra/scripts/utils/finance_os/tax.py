@@ -73,7 +73,7 @@ def progressive(bands: list[Mapping[str, Any]], income: Any, currency: str) -> D
     return money(tax, currency)
 
 
-def company_tax(country: Mapping[str, Any], profit: Any, date: Any, *, small: bool = True,
+def company_tax(country: Mapping[str, Any], profit: Any, date: Any, *, small: bool | None = None,
                 local_multiplier: Any = None) -> Decimal:
     """Income tax of a company on a taxable profit, before credits. A loss is no tax."""
     currency, profit = country["currency"], max(dec(profit), ZERO)
@@ -85,6 +85,8 @@ def company_tax(country: Mapping[str, Any], profit: Any, date: Any, *, small: bo
         taxable -= max(min(profit, top) - floor, ZERO) * dec(step["share"])
         floor = top
     relief = rule.get("marginal_relief")
+    if small is None and rule.get("small_bands"):
+        raise ValueError(f"{country['country']}: say small_company true or false: {rule['small_when']}")
     if small and rule.get("small_bands"):
         tax = progressive(rule["small_bands"], taxable, currency)
     elif relief and taxable <= dec(relief["lower"]):  # United Kingdom: the small rate

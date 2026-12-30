@@ -49,6 +49,6 @@ documents:
 calendar:
   - {id: us-1040, title: "Form 1040 with Schedule C", th: "ยื่นภาษีบุคคล Form 1040", period: year, year_end: "12-31", when: {legal_form: sole}, due: {fixed: "04-15", years: 1}, source: "https://www.irs.gov/publications/p509"}
   - {id: us-estimated-person, title: "Estimated tax, person", th: "จ่ายภาษีบุคคลล่วงหน้า", period: month, only_months: [3, 5, 8, 12], when: {legal_form: sole}, due: {months: 1, day: 15}, source: "https://www.irs.gov/faqs/estimated-tax"}
-  - {id: us-1120, title: "Form 1120", th: "ยื่นภาษีบริษัท Form 1120", period: year, when: {legal_form: company}, due: {months: 4, day: 15}, source: "https://www.irs.gov/publications/p542"}
+  - {id: us-1120, title: "Form 1120", th: "ยื่นภาษีบริษัท Form 1120", period: year, when: {legal_form: company}, due: {months: 4, day: 15}, exceptions: [{period_end: "06-30", until: 2026-06-30, due: {months: 3, day: 15}}], source: "https://www.irs.gov/publications/p542"}
   - {id: us-estimated-company, title: "Estimated tax, company on the calendar year", th: "จ่ายภาษีบริษัทล่วงหน้า", period: month, only_months: [3, 5, 8, 11], when: {legal_form: company, year_end: "12-31"}, due: {months: 1, day: 15}, source: "https://www.irs.gov/publications/p542"}
   - {id: us-ca-sales-tax, title: "California sales tax return", th: "ยื่นภาษีขายแคลิฟอร์เนีย", period: quarter, year_end: "12-31", when: {vat_registered: true}, due: {months: 1}, source: "https://cdtfa.ca.gov/taxes-and-fees/sales-use-tax-returns-filing-dates.htm", note: "รอบยื่นเป็นไปตามที่ CDTFA กำหนดให้"}

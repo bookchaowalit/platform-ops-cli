@@ -70,6 +70,7 @@ def erp_books(backup: Mapping[str, Any], until: Any = None) -> dict[str, Any]:
     docs = {d["id"]: d for d in data["docs"]}
     events: list[tuple[dt.date, str, str, str, list[Line], str]] = []  # date, id, memo, source, lines, reverses
     open_invoices: dict[str, dict[str, Any]] = {}
+    settled: set[str] = set()
     vat_docs, withheld, to_do = ZERO, [], []
 
     def add(date: Any, key: str, memo: str, source: str, lines: list[Line], reverses: str = "") -> None:
@@ -106,11 +107,12 @@ def erp_books(backup: Mapping[str, Any], until: Any = None) -> dict[str, Any]:
                  Line("1200", credit=sums["total"], party=party), Line("2110", debit=moved), Line("2100", credit=moved)])
             if live:
                 vat_docs += moved
+                settled.add(source["id"])
         if live and sums["withheld"] and doc["type"] == "receipt":
             withheld.append({"side": "by customer", "date": day(doc["date"]), "doc": number, "party": party, "tax": sums["withheld"]})
         if gone:
             add(gone, f"erp:{number}/void", doc.get("voidReason") or "void", number, [], f"erp:{number}")
-    for invoice_id in [d.get("sourceId") for d in data["docs"] if d["type"] == "receipt" and d["status"] == "issued" and day(d["date"]) <= until]:
+    for invoice_id in settled:
         open_invoices.pop(invoice_id, None)
 
     for sale in data["posSales"]:
@@ -201,13 +203,17 @@ def books_summary(books: Mapping[str, Any], country: Mapping[str, Any]) -> dict[
         for unit, row in statement["by_business"].items():
             if dec(row["income"]) or dec(row["profit"]):
                 by_unit.setdefault(unit, {})[currency] = dec(row["profit"])
+    combined = books["combined_thb"]  # empty when a cost in another currency has no management rate yet
+    income = dec(combined["income"]) if combined else None
+    # The books are in baht, so only a limit in baht can be compared with them.
+    watch = tax.registration_watch(country, income, books["as_of"]) if combined and country["currency"] == "THB" else None
     return {"as_of": day(books["as_of"]), "checks": len(books["reconciliation"]), "failed": failed,
             "exceptions": len(books["exceptions"]), "to_review": len(books["review"]),
-            "income": dec(books["combined_thb"]["income"]), "profit": dec(books["combined_thb"]["profit"]),
+            "income": income,
             "by_unit": by_unit, "balanced": all(s["balance_sheet"]["balanced"] for s in books["statements"].values()),
             "receivables": [{"doc": r["ref"], "party": r["platform"], "due": r["paid"], "open": dec(r["gross"]), "currency": r["currency"]}
                             for r in books["receivables"]],
-            "vat_watch": tax.registration_watch(country, books["combined_thb"]["income"], books["as_of"])}
+            "vat_watch": watch}
 
 
 def read_cells(open_store: Callable[[str], Any], cells: Mapping[str, str] = CELLS) -> dict[str, dict[str, Any]]:
