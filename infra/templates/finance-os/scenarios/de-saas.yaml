@@ -1,0 +1,9 @@
+# A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
+company: {name: "Example Software GmbH (made up)", business_type: saas, country: DE, legal_form: company, vat_registered: true, vat_period: quarter, trade_tax: true, local_multiplier: "4.10", eu_oss: false}
+year: [2026-01-01, 2026-12-31]
+events:
+  - {kind: capital, date: 2026-10-01, amount: 25000, id: capital}
+  - {kind: sale, date: 2026-10-01, doc: RE-1, party: Business client, unit: app, paid: bank, lines: [{net: 12000, period: [2026-10-01, 2027-09-30]}]}
+  - {kind: sale, date: 2026-12-31, doc: RE-2, party: Monthly plans, unit: app, paid: bank, lines: [{net: 50000}]}
+  - {kind: purchase, date: 2026-12-01, doc: CLOUD-1, party: Foreign Cloud, unit: app, foreign_service: true, paid: bank, lines: [{net: 5000, account: 5310}]}
+expected: {revenue: "53024.66", before_tax: "48024.66", tax: "14491.44", cash: 93780, receivable: 0, payable: 0, vat_payable: 11780}

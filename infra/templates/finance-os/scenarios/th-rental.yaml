@@ -1,0 +1,12 @@
+# A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
+company: {name: "Example Rooms (จำลอง)", business_type: rental-property, country: TH, legal_form: sole, vat_registered: false, employer: false, withholds: false, buys_foreign_services: false}
+year: [2026-01-01, 2026-12-31]
+events:
+  - {kind: capital, date: 2026-01-01, amount: 500000, id: capital}
+  - {kind: loan, date: 2026-01-01, amount: 800000, id: loan}
+  - {kind: asset, date: 2026-01-01, id: building, class: building, net: 1000000}
+  - {kind: adjust, date: 2026-07-01, doc: SEC-1, memo: Security deposit of the tenant, lines: [{account: 1100, debit: 20000}, {account: 2420, credit: 20000}]}
+  - {kind: sale, date: 2026-07-01, doc: RENT-1, party: Tenant Co., unit: rooms, paid: bank, withholding: rent, lines: [{net: 120000, vat: exempt, period: [2026-07-01, 2027-06-30]}]}
+  - {kind: purchase, date: 2026-09-01, doc: FIX-1, party: Plumber, unit: rooms, paid: bank, lines: [{net: 8000, account: 5220}]}
+  - {kind: loan_payment, date: 2026-12-31, id: loan-26, principal: 20000, interest: 30000}
+expected: {revenue: "60493.15", before_tax: "-27506.85", tax: null, cash: 376000, receivable: 0, payable: 0, vat_payable: 0}

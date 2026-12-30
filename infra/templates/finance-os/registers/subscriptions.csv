@@ -1,0 +1,3 @@
+name,provider,account,unit,billing_interval,amount,average_month,currency,next_billing_date,auto_renew,status,owner_decision
+Example hosting,Example Cloud,5310,web,monthly,20,,USD,2027-01-14,true,active,keep
+Example AI usage,Example AI,5320,shared,usage,,15,USD,,false,active,review

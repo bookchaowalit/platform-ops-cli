@@ -1,0 +1,12 @@
+[Unit]
+Description=Finance status page every Monday morning, after the finance books
+
+[Timer]
+OnCalendar=Mon *-*-* 10:20:00 Asia/Bangkok
+# WSL sleeps with Windows: run at wake-up when a week was missed.
+Persistent=true
+RandomizedDelaySec=5min
+Unit=finance-os.service
+
+[Install]
+WantedBy=timers.target

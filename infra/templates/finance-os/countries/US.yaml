@@ -1,0 +1,54 @@
+# United States, with California sales tax. Read on 2026-12-31. Not legal or tax advice, and not yet checked by an accountant.
+country: US
+name: United States (California)
+th: สหรัฐอเมริกา (แคลิฟอร์เนีย)
+currency: USD
+read_on: 2026-12-31
+tax_year_end: "12-31"
+weekend_rule: next   # IRS publication 509
+retention_years: 7   # 3 years is the general rule, 4 for California sales tax, 7 covers bad debts
+retention_source: https://www.irs.gov/businesses/small-businesses-self-employed/how-long-should-i-keep-records
+vat:
+  name: Sales tax
+  period: quarter
+  service_tax_point: invoice
+  input_credit: false   # sales tax on a purchase is part of its cost; goods for resale are bought with a certificate
+  reverse_charge_services: none
+  rates:   # the state rate; a district adds up to several points, so give the real one of the place in the company facts
+    standard: [{rate: "0.0725", source: "https://cdtfa.ca.gov/taxes-and-fees/sales-use-tax-rates.htm"}]
+  threshold: [{amount: 500000, period: "this or the last calendar year, for a seller outside California", source: "https://cdtfa.ca.gov/industry/wayfair/getting-started.htm"}]
+withholding: {}
+income_tax:
+  company: [{rate: "0.21", source: "https://www.irs.gov/publications/p542", note: "federal only; the state tax is separate"}]
+  person:
+    - until: 2026-12-31
+      bands: [{upto: 12400, rate: "0.10"}, {upto: 50400, rate: "0.12"}, {upto: 105700, rate: "0.22"}, {upto: 201775, rate: "0.24"}, {upto: 256225, rate: "0.32"}, {upto: 640600, rate: "0.35"}, {rate: "0.37"}]
+      source: https://www.irs.gov/pub/irs-drop/rp-25-32.pdf
+      checked: search
+      note: single filer, on income after deductions; self-employment tax of 15.3% is separate
+    - from: 2027-01-01
+      until: 2027-12-31
+      bands: [{upto: 12800, rate: "0.10"}, {upto: 52025, rate: "0.12"}, {upto: 109125, rate: "0.22"}, {upto: 208325, rate: "0.24"}, {upto: 264550, rate: "0.32"}, {upto: 661375, rate: "0.35"}, {rate: "0.37"}]
+      source: https://www.irs.gov/newsroom/irs-releases-tax-inflation-adjustments-for-tax-year-2027-taxpayers-continue-to-benefit-from-the-working-families-tax-cuts
+      note: single filer
+assets:
+  source: https://www.irs.gov/publications/p946
+  small_asset_limit: 2500
+  tax_note: books use the useful life; tax uses MACRS, section 179 or 100% bonus depreciation
+  classes:
+    computer: {method: straight-line, life_years: 5}
+    equipment: {method: straight-line, life_years: 7}
+    vehicle: {method: straight-line, life_years: 5}
+    building: {method: straight-line, life_years: 39}
+    leasehold: {method: straight-line, life_years: 15}
+    intangible: {method: straight-line, life_years: 15}
+    land: {method: none}
+stock: {allowed: [fifo, average], lifo: allowed with form 970; not offered here, source: "https://www.irs.gov/publications/p538"}
+documents:
+  tax-invoice: {source: "https://www.irs.gov/businesses/small-businesses-self-employed/what-kind-of-records-should-i-keep", note: no federal form of invoice found}
+calendar:
+  - {id: us-1040, title: "Form 1040 with Schedule C", th: "ยื่นภาษีบุคคล Form 1040", period: year, year_end: "12-31", when: {legal_form: sole}, due: {fixed: "04-15", years: 1}, source: "https://www.irs.gov/publications/p509"}
+  - {id: us-estimated-person, title: "Estimated tax, person", th: "จ่ายภาษีบุคคลล่วงหน้า", period: month, only_months: [3, 5, 8, 12], when: {legal_form: sole}, due: {months: 1, day: 15}, source: "https://www.irs.gov/faqs/estimated-tax"}
+  - {id: us-1120, title: "Form 1120", th: "ยื่นภาษีบริษัท Form 1120", period: year, when: {legal_form: company}, due: {months: 4, day: 15}, exceptions: [{period_end: "06-30", until: 2026-06-30, due: {months: 3, day: 15}}], source: "https://www.irs.gov/publications/p542"}
+  - {id: us-estimated-company, title: "Estimated tax, company on the calendar year", th: "จ่ายภาษีบริษัทล่วงหน้า", period: month, only_months: [3, 5, 8, 11], when: {legal_form: company, year_end: "12-31"}, due: {months: 1, day: 15}, source: "https://www.irs.gov/publications/p542"}
+  - {id: us-ca-sales-tax, title: "California sales tax return", th: "ยื่นภาษีขายแคลิฟอร์เนีย", period: quarter, year_end: "12-31", when: {vat_registered: true}, due: {months: 1}, source: "https://cdtfa.ca.gov/taxes-and-fees/sales-use-tax-returns-filing-dates.htm", note: "รอบยื่นเป็นไปตามที่ CDTFA กำหนดให้"}

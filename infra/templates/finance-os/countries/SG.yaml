@@ -1,0 +1,50 @@
+# Singapore. Read on 2026-12-31. Not legal or tax advice, and not yet checked by an accountant.
+country: SG
+name: Singapore
+th: สิงคโปร์
+currency: SGD
+read_on: 2026-12-31
+tax_year_end: "12-31"
+weekend_rule: none   # no general rule was found, so the earlier day is shown
+retention_years: 5
+retention_source: https://www.iras.gov.sg
+vat:
+  name: GST
+  period: quarter
+  service_tax_point: invoice
+  reverse_charge_services: none   # only for a buyer that may not claim all its input tax
+  rates:
+    standard: [{from: 2024-01-01, rate: "0.09", source: "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/basics-of-gst/current-gst-rates"}]
+  threshold: [{amount: 1000000, period: calendar year or the next 12 months, source: "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/gst-registration-deregistration/do-i-need-to-register-for-gst"}]
+withholding: {}
+income_tax:
+  company:
+    - rate: "0.17"
+      exempt: [{upto: 10000, share: "0.75"}, {upto: 200000, share: "0.50"}]
+      source: https://www.iras.gov.sg/taxes/corporate-income-tax/basics-of-corporate-income-tax/corporate-income-tax-rate-rebates-and-tax-exemption-schemes
+      note: a new company may have a larger exemption in its first three years; a yearly rebate is not computed
+  person:
+    - bands: [{upto: 20000, rate: "0"}, {upto: 30000, rate: "0.02"}, {upto: 40000, rate: "0.035"}, {upto: 80000, rate: "0.07"}, {upto: 120000, rate: "0.115"}, {upto: 160000, rate: "0.15"},
+        {upto: 200000, rate: "0.18"}, {upto: 240000, rate: "0.19"}, {upto: 280000, rate: "0.195"}, {upto: 320000, rate: "0.20"}, {upto: 500000, rate: "0.22"}, {upto: 1000000, rate: "0.23"}, {rate: "0.24"}]
+      source: https://www.iras.gov.sg/taxes/individual-income-tax/basics-of-individual-income-tax/tax-residency-and-tax-rates/individual-income-tax-rates
+assets:
+  source: https://www.iras.gov.sg/taxes/corporate-income-tax/income-deductions-for-companies/claiming-allowances/capital-allowances
+  small_asset_limit: null
+  tax_note: tax lets computers be written off in one year and most equipment in three
+  classes:
+    computer: {method: straight-line, life_years: 3}
+    equipment: {method: straight-line, life_years: 5}
+    vehicle: {method: straight-line, life_years: 5}
+    building: {method: straight-line, life_years: 50}
+    leasehold: {method: straight-line, life_years: 5}
+    intangible: {method: straight-line, life_years: 5}
+    land: {method: none}
+stock: {allowed: [fifo, average], lifo: not offered; the rule was not confirmed, checked: search}
+documents:
+  tax-invoice: {source: "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/basics-of-gst/invoicing-price-display-and-record-keeping/invoicing-customers", simplified_upto: 1000}
+  e-invoice: {source: "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/gst-invoicenow-requirement", note: "InvoiceNow for new voluntary registrants from 2026-04-01, others in steps to 2031"}
+calendar:
+  - {id: sg-gst, title: "GST return F5 and payment", th: "ยื่นและจ่าย GST", period: quarter, when: {vat_registered: true}, due: {months: 1}, source: "https://www.iras.gov.sg/taxes/goods-services-tax-(gst)/filing-gst/gst-filing-due-dates-and-requests-for-extension"}
+  - {id: sg-eci, title: "Estimated chargeable income", th: "แจ้งกำไรประมาณการ (ECI)", period: year, when: {legal_form: company}, due: {months: 3}, source: "https://www.iras.gov.sg/taxes/corporate-income-tax/estimated-chargeable-income-(eci)-filing", note: "ไม่ต้องยื่นถ้ารายได้ไม่เกิน 5 ล้านและไม่มีกำไรที่ต้องเสียภาษี"}
+  - {id: sg-form-c, title: "Form C-S or C", th: "ยื่นภาษีบริษัท Form C-S/C", period: year, when: {legal_form: company}, due: {fixed: "11-30", years: 1}, source: "https://www.iras.gov.sg/due-dates", checked: search}
+  - {id: sg-form-b, title: "Form B, person", th: "ยื่นภาษีบุคคล Form B", period: year, year_end: "12-31", when: {legal_form: sole}, due: {fixed: "04-18", years: 1}, source: "https://www.iras.gov.sg/due-dates?dueYear=2027", checked: search}

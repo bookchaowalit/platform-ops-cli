@@ -1,0 +1,56 @@
+# Germany, with the EU one-stop shop. Read on 2026-12-31. Not legal or tax advice, and not yet checked by an accountant.
+country: DE
+name: Germany
+th: เยอรมนี
+currency: EUR
+read_on: 2026-12-31
+tax_year_end: "12-31"
+weekend_rule: next   # AO section 108
+retention_years: 8   # invoices and vouchers 8, books and year-end statements 10, letters 6
+retention_by_kind: {books: 10, annual-accounts: 10, letter: 6}
+retention_source: https://www.gesetze-im-internet.de/ao_1977/__147.html
+vat:
+  name: Umsatzsteuer
+  period: quarter
+  service_tax_point: invoice
+  reverse_charge_services: all   # UStG section 13b, a small business owes it too
+  rates:
+    standard: [{rate: "0.19", source: "https://www.gesetze-im-internet.de/ustg_1980/__12.html"}]
+    reduced: [{rate: "0.07", source: "https://www.gesetze-im-internet.de/ustg_1980/__12.html", note: "restaurant food, not drinks, from 2026"}]
+  threshold: [{amount: 25000, period: last calendar year (100000 in the running one), source: "https://www.gesetze-im-internet.de/ustg_1980/__19.html"}]
+withholding: {}
+income_tax:
+  company:
+    - until: 2027-12-31
+      rate: "0.15"
+      surcharge: "0.055"          # solidarity surcharge on the tax
+      local: {base_rate: "0.035"}   # trade tax: x the multiplier of the town (local_multiplier in the company facts)
+      source: https://www.gesetze-im-internet.de/kstg_1977/__23.html
+  person:
+    - until: 2026-12-31
+      zones: [{upto: 12348, tax: none}, {upto: 17799, from: 12348, a: "914.51", b: "1400", c: "0"}, {upto: 69878, from: 17799, a: "173.10", b: "2397", c: "1034.87"},
+        {upto: 277825, rate: "0.42", less: "11135.63"}, {rate: "0.45", less: "19470.38"}]
+      source: https://www.gesetze-im-internet.de/estg/__32a.html
+      note: a reform for 2027 was still a draft on 2026-12-18
+assets:
+  source: https://www.gesetze-im-internet.de/estg/__6.html
+  small_asset_limit: 800
+  classes:
+    computer: {method: straight-line, life_years: 3, prorate: month, note: "tax accepts one year (BMF, seen in search only)"}
+    equipment: {method: straight-line, life_years: 8, prorate: month}
+    vehicle: {method: straight-line, life_years: 6, prorate: month}
+    building: {method: straight-line, life_years: 33, prorate: month}
+    leasehold: {method: straight-line, life_years: 10, prorate: month}
+    intangible: {method: straight-line, life_years: 5, prorate: month}
+    land: {method: none}
+stock: {allowed: [fifo, average], lifo: allowed for tax under conditions; not offered here, source: "https://www.gesetze-im-internet.de/estg/__6.html"}
+documents:
+  tax-invoice: {source: "https://www.gesetze-im-internet.de/ustg_1980/__14.html", simplified_upto: 250}
+  e-invoice: {source: "https://www.gesetze-im-internet.de/ustg_1980/__27.html", note: "receive from 2025; issue from 2027 when last year's turnover was above EUR 800,000, others from 2028"}
+calendar:
+  - {id: de-ustva-quarter, title: "VAT advance return, quarterly", th: "ยื่น VAT ล่วงหน้ารายไตรมาส", period: quarter, year_end: "12-31", when: {vat_registered: true, vat_period: quarter}, due: {months: 1, day: 10}, source: "https://www.gesetze-im-internet.de/ustg_1980/__18.html"}
+  - {id: de-ustva-month, title: "VAT advance return, monthly", th: "ยื่น VAT ล่วงหน้ารายเดือน", period: month, when: {vat_registered: true, vat_period: month}, due: {months: 1, day: 10}, source: "https://www.gesetze-im-internet.de/ustg_1980/__18.html", note: "ภาษีปีก่อนเกิน 9,000 ยูโร"}
+  - {id: de-annual, title: "Yearly tax returns", th: "ยื่นแบบภาษีประจำปี", period: year, year_end: "12-31", due: {months: 7}, source: "https://www.gesetze-im-internet.de/ao_1977/__149.html", note: "ใช้ผู้สอบภาษียื่นแทนได้ถึงสิ้น ก.พ. ของปีถัดไปอีกปี"}
+  - {id: de-income-prepayment, title: "Income or corporation tax prepayment", th: "จ่ายภาษีเงินได้ล่วงหน้า", period: quarter, year_end: "12-31", due: {months: 0, day: 10}, source: "https://www.gesetze-im-internet.de/estg/__37.html", note: "ตามใบแจ้งของสรรพากร"}
+  - {id: de-trade-prepayment, title: "Trade tax prepayment", th: "จ่ายภาษีการค้าล่วงหน้า", period: quarter, year_end: "12-31", when: {trade_tax: true}, due: {months: -1, day: 15}, source: "https://www.gesetze-im-internet.de/gewstg/__19.html"}
+  - {id: eu-oss, title: "EU one-stop shop return", th: "ยื่น VAT ลูกค้าบุคคลใน EU (OSS)", period: quarter, year_end: "12-31", when: {eu_oss: true}, due: {months: 1}, weekend: none, source: "https://vat-one-stop-shop.ec.europa.eu/one-stop-shop/declare-and-pay-oss_en", note: "ไม่เลื่อนตามวันหยุด และต้องยื่นแม้ไม่มียอด"}

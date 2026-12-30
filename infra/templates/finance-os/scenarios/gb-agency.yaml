@@ -1,0 +1,10 @@
+# A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
+company: {name: "Example Agency Ltd (made up)", business_type: agency, country: GB, legal_form: company, vat_registered: true}
+year: [2026-01-01, 2026-12-31]
+events:
+  - {kind: capital, date: 2026-10-01, amount: 5000, id: capital}
+  - {kind: sale, date: 2026-10-15, doc: INV-1, party: Retail client, unit: brand, paid: bank, lines: [{net: 160000}]}
+  - {kind: purchase, date: 2026-11-01, doc: SUB-1, party: UK studio, unit: brand, paid: bank, lines: [{net: 15000, account: 5000, vat: standard}]}
+  - {kind: purchase, date: 2026-11-10, doc: TH-1, party: Thai developer, unit: brand, foreign_service: true, paid: bank, lines: [{net: 10000, account: 5000}]}
+  - {kind: payroll, date: 2026-11-30, id: pay-11, gross: 12000, tax: 1000}
+expected: {revenue: 160000, before_tax: 123000, tax: 28845, cash: 158000, receivable: 0, payable: 0, vat_payable: 29000}

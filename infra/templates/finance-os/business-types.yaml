@@ -1,0 +1,88 @@
+# What each kind of business adds to the common accounts, how it recognises revenue and what to watch.
+# revenue_at: delivery | service-done | over-time | on-receipt (what the books do; the tax point is in countries/*.yaml)
+version: 1
+common_accounts: [1000, 1100, 1200, 1205, 1240, 1290, 1300, 1400, 1410, 1420, 1430, 1500, 1510, 1590, 1600, 2000, 2050,
+  2100, 2110, 2120, 2130, 2200, 2210, 2220, 2300, 2400, 2900, 3000, 3010, 3100, 3110, 3200, 3210, 3900, 4090, 4100, 4120,
+  4130, 5100, 5110, 5200, 5210, 5220, 5230, 5300, 5310, 5320, 5330, 5340, 5350, 5360, 5370, 5400, 5410, 5420, 5500, 5600,
+  5700, 5710, 5720, 5800, 5810, 5820, 5900]
+types:
+  freelance-service:
+    name: Freelance and professional services
+    th: ฟรีแลนซ์และบริการวิชาชีพ
+    accounts: [1210, 1220, 1230, 1440, 4000, 4110, 5000]
+    revenue_account: 4000
+    revenue_at: service-done
+    stock: none
+    watch: [work done and not billed, customer deposits, tax withheld by the customer, platform commission, one customer above half of the revenue]
+  agency:
+    name: Agency and project work
+    th: เอเจนซีและงานโครงการ
+    accounts: [1230, 1440, 2410, 4000, 5000, 5020]
+    revenue_account: 4000
+    revenue_at: over-time
+    stock: none
+    watch: [profit of each project, subcontractor tax withheld, unbilled work, ad money that belongs to the client]
+  saas:
+    name: Software by subscription
+    th: ซอฟต์แวร์รายเดือน
+    accounts: [1230, 1560, 2410, 4000, 4020, 5000]
+    revenue_account: 4020
+    revenue_at: over-time
+    stock: none
+    watch: [deferred revenue, refunds and chargebacks, tax where the buyer lives, cloud cost of each customer]
+  digital-products:
+    name: Digital products
+    th: สินค้าดิจิทัล
+    accounts: [1230, 1560, 4030, 5000]
+    revenue_account: 4030
+    revenue_at: delivery
+    stock: none
+    watch: [the marketplace collects the buyer's VAT or does not, refunds, payout currency]
+  retail-ecommerce:
+    name: Shop and online shop
+    th: ร้านค้าและร้านออนไลน์
+    accounts: [1230, 1470, 4010, 5010, 5040, 5050]
+    revenue_account: 4010
+    revenue_at: delivery
+    stock: average
+    watch: [stock count, slow stock, returns, marketplace fees, cash drawer]
+  restaurant:
+    name: Restaurant and cafe
+    th: ร้านอาหารและคาเฟ่
+    accounts: [1450, 1470, 1540, 4050, 5010, 5040, 5050]
+    revenue_account: 4050
+    revenue_at: delivery
+    stock: fifo
+    watch: [food cost of sales, waste, daily cash, service charge, delivery app commission]
+  manufacturing:
+    name: Manufacturing
+    th: ผลิตสินค้า
+    accounts: [1450, 1460, 1470, 1520, 1530, 4010, 5010, 5020, 5030, 5040, 5050]
+    revenue_account: 4010
+    revenue_at: delivery
+    stock: average
+    watch: [labour and overhead in stock cost, scrap, work in progress at year end]
+  construction:
+    name: Construction and contracting
+    th: รับเหมาก่อสร้าง
+    accounts: [1440, 1450, 1460, 1520, 2410, 4060, 5000, 5020, 5030, 5040]
+    revenue_account: 4060
+    revenue_at: over-time
+    stock: average
+    watch: [percentage of completion, retention money, advance payments, subcontractors]
+  rental-property:
+    name: Rental and property
+    th: ให้เช่าและอสังหาริมทรัพย์
+    accounts: [1530, 1550, 2410, 2420, 4000, 4040, 5000]
+    revenue_account: 4040
+    revenue_at: over-time
+    stock: none
+    watch: [security deposits are not income, land and building tax, repairs or improvement, rent has no VAT in many countries]
+  education:
+    name: Courses and training
+    th: คอร์สและการสอน
+    accounts: [1210, 1230, 1470, 2410, 4000, 4030, 5000, 5010]
+    revenue_account: 4000
+    revenue_at: over-time
+    stock: none
+    watch: [course fees paid before the lessons, refunds, teacher fees and tax withheld]

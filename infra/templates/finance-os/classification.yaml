@@ -1,0 +1,51 @@
+# Which account a line of text goes to. The first match wins, so the narrow rules come first.
+# review: true sends the line to a person even when it matches. A line that nothing matches goes to 2900 and to a person.
+version: 1
+rules:
+  # ---- money in that is not income
+  - {id: owner-money-in, direction: in, match: 'owner (transfer|capital)|เจ้าของ(โอนเข้า|ใส่เงิน)|เพิ่มทุน', account: 3000, why: money the owner puts in is capital and not income}
+  - {id: loan-in, direction: in, match: 'loan (received|drawdown)|รับเงินกู้', account: 2300, why: a loan is a debt}
+  - {id: security-deposit-in, direction: in, match: 'security deposit|เงินประกัน', account: 2420, review: true, why: it goes back to the customer}
+  - {id: customer-deposit, direction: in, match: 'deposit|advance payment|มัดจำ|รับล่วงหน้า', account: 2400, why: income only when the work is done or the goods are delivered}
+  - {id: refund-from-supplier, direction: in, match: 'refund|คืนเงิน', account: 2900, review: true, why: lowers the cost it belongs to; find that cost}
+  # ---- income
+  - {id: subscription-income, direction: in, match: 'subscription|monthly plan|annual plan|ค่าสมาชิก|รายเดือน', account: 4020, why: a plan paid for the year is earned month by month}
+  - {id: rent-income, direction: in, match: '\brent(al)?\b|ค่าเช่า', account: 4040}
+  - {id: digital-income, direction: in, match: 'etsy|gumroad|download|e-?book|template|ไฟล์ดิจิทัล', account: 4030}
+  - {id: food-income, direction: in, match: 'food|beverage|dine-in|อาหาร|เครื่องดื่ม', account: 4050}
+  - {id: contract-income, direction: in, match: 'progress claim|งวดงาน|รับเหมา', account: 4060}
+  - {id: service-income, direction: in, match: 'service|consult|website|seo|course|ค่าบริการ|ค่าจ้าง|ทำเว็บ|สอน', account: 4000}
+  - {id: product-income, direction: in, match: 'product|goods|order #|ขายสินค้า|คำสั่งซื้อ', account: 4010}
+  - {id: interest-income, direction: in, match: 'interest|ดอกเบี้ยรับ', account: 4100, why: tax is often already taken from it}
+  # ---- money out that is not a cost
+  - {id: drawings, direction: out, match: 'owner (draw|withdraw)|personal|เจ้าของถอน|ใช้ส่วนตัว', account: 3200, why: private spending is never a business cost}
+  - {id: loan-repayment, direction: out, match: 'loan (repayment|principal)|คืนเงินกู้|เงินต้น', account: 2300, why: only the interest is a cost}
+  - {id: tax-payment, direction: out, match: '\b(vat|gst) (payment|return)|ภ\.?พ\.?30', account: 2120, why: settles a debt that is already in the books}
+  - {id: withholding-remittance, direction: out, match: 'withholding tax (payment|return)|ภ\.?ง\.?ด\.?(1|3|53)\b', account: 2200}
+  - {id: fines, direction: out, match: 'fine|penalty|surcharge|late fee to (revenue|tax)|ค่าปรับ|เงินเพิ่ม', account: 5810, why: most tax laws do not accept it as a cost}
+  - {id: rent-deposit-paid, direction: out, match: 'security deposit|เงินประกัน', account: 1600, why: it comes back}
+  # ---- things that last
+  - {id: computers, direction: out, match: 'laptop|macbook|notebook computer|computer|monitor|คอมพิวเตอร์|โน้ตบุ๊ก|จอภาพ', account: 1510, review: true, why: an asset when it is above the small-asset limit of the country}
+  - {id: vehicles, direction: out, match: '\b(car|truck|van|motorcycle)\b|รถยนต์|รถกระบะ|มอเตอร์ไซค์', account: 1520, review: true, why: many tax laws cap the cost of a passenger car}
+  - {id: equipment, direction: out, match: 'machine|equipment|furniture|camera|เครื่องจักร|อุปกรณ์|เฟอร์นิเจอร์|กล้อง', account: 1500, review: true, why: an asset when it is above the small-asset limit of the country}
+  # ---- costs
+  - {id: ai, direction: out, match: 'openai|chatgpt|anthropic|claude|z\.ai|gemini|midjourney|openrouter', account: 5320}
+  - {id: cloud, direction: out, match: 'aws|amazon web services|digitalocean|railway|vercel|cloudflare|hosting|domain|neon|render\.com|คลาวด์|โดเมน', account: 5310}
+  - {id: advertising, direction: out, match: 'google ads|facebook ads|meta ads|tiktok ads|advertis|sponsored|โฆษณา|ยิงแอด', account: 5330}
+  - {id: payment-fees, direction: out, match: 'stripe fee|payment fee|transfer fee|bank fee|payout fee|ค่าโอน|ค่าธรรมเนียมธนาคาร', account: 5420}
+  - {id: platform-commission, direction: out, match: 'commission|fastwork|upwork|fiverr|shopee fee|lazada fee|ค่าคอม', account: 5410}
+  - {id: professional, direction: out, match: 'accountant|audit|lawyer|legal|ผู้ทำบัญชี|สอบบัญชี|ทนาย', account: 5340}
+  - {id: subcontractor, direction: out, match: 'subcontract|freelancer|outsourc|จ้างช่วง|ฟรีแลนซ์', account: 5000, why: tax may have to be withheld when it is paid}
+  - {id: salaries, direction: out, match: 'salary|payroll|wages|เงินเดือน|ค่าแรง', account: 5100, why: tax and social security are taken at payment}
+  - {id: rent, direction: out, match: 'rent|ค่าเช่า', account: 5200, why: tax may have to be withheld when it is paid}
+  - {id: utilities, direction: out, match: 'electric|water bill|internet|phone bill|ค่าไฟ|ค่าน้ำ|อินเทอร์เน็ต|โทรศัพท์', account: 5210}
+  - {id: insurance, direction: out, match: 'insurance|ประกันภัย', account: 5230, why: a policy for next year is prepaid}
+  - {id: repairs, direction: out, match: 'repair|maintenance|ซ่อม|บำรุง', account: 5220, why: work that makes the asset better or last longer is part of the asset}
+  - {id: entertainment, direction: out, match: 'entertain|client dinner|gift|ค่ารับรอง|ของขวัญ', account: 5360, review: true, why: tax laws cap it}
+  - {id: travel, direction: out, match: 'flight|hotel|taxi|grab|fuel|toll|เครื่องบิน|โรงแรม|แท็กซี่|น้ำมัน|ทางด่วน', account: 5350}
+  - {id: freight, direction: out, match: 'freight|shipping|courier|kerry|flash express|ค่าส่ง|ขนส่ง', account: 5040}
+  - {id: goods, direction: out, match: 'inventory|goods for resale|สินค้าเข้า|ซื้อสินค้า', account: 1470, why: stock is an asset until it is sold}
+  - {id: materials, direction: out, match: 'raw material|ingredient|วัตถุดิบ', account: 1450, why: stock is an asset until it is used}
+  - {id: supplies, direction: out, match: 'stationery|office supplies|เครื่องเขียน|วัสดุสำนักงาน', account: 5370}
+  - {id: interest, direction: out, match: 'interest|ดอกเบี้ย', account: 5700}
+  - {id: software, direction: out, match: 'software|subscription|licen[cs]e|workspace|ซอฟต์แวร์|ค่าสมาชิก', account: 5300}

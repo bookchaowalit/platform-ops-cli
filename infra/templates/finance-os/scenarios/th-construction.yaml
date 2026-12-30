@@ -1,0 +1,15 @@
+# A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
+company: {name: "Example Builder Co., Ltd. (จำลอง)", business_type: construction, country: TH, legal_form: company, small_company: false, vat_registered: true, employer: false, withholds: true, buys_foreign_services: false}
+year: [2026-01-01, 2026-12-31]
+events:
+  - {kind: capital, date: 2026-08-01, amount: 100000, id: capital}
+  - {kind: deposit, date: 2026-08-10, doc: DEP-1, party: House owner Co., net: 100000}
+  - {kind: purchase, date: 2026-09-01, doc: MAT-1, party: Cement Co., paid: bank, unit: house, lines: [{net: 200000, account: 5000, vat: standard}]}
+  - {kind: purchase, date: 2026-10-01, doc: SUB-1, party: Electrician Co., due: 2026-10-31, unit: house, lines: [{net: 150000, account: 5000, vat: standard, service: true}]}
+  - {kind: payment, date: 2026-10-31, doc: SUB-1, amount: 80250, withholding: services}
+  - {kind: remit, date: 2026-11-09, id: pnd53-10, what: withholding}
+  - {kind: sale, date: 2026-11-15, doc: CLAIM-1, due: 2026-11-30, party: House owner Co., unit: house, deposit_net: 100000, lines: [{net: 500000}]}
+  - {kind: receipt, date: 2026-11-30, doc: CLAIM-1, amount: 214000, withholding: services}
+  - {kind: adjust, date: 2026-12-31, doc: WIP-26, memo: "Work done and measured, not billed yet", lines: [{account: 1440, debit: 50000}, {account: 4060, credit: 50000, unit: house}]}
+  - {kind: accrual, date: 2026-12-31, id: ACC-26, account: 5000, amount: 20000, unit: house}
+expected: {revenue: 550000, before_tax: 180000, tax: 36000, cash: 120750, receivable: 214000, payable: 80250, vat_payable: 1750}

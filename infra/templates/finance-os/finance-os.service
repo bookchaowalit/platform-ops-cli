@@ -1,0 +1,22 @@
+# Not installed by default. Writes the owner's finance status page and due-date list to the private knowledge store.
+# It reads the finance books and the finance cells (list calls only); it changes no ledger, book or registry row.
+# Install on the workstation (WSL):
+#   cp infra/templates/finance-os/finance-os.{service,timer} ~/.config/systemd/user/
+#   systemctl --user daemon-reload && systemctl --user start finance-os.service
+#   systemctl --user enable --now finance-os.timer
+[Unit]
+Description=Finance OS: status page and due dates from the real books
+Documentation=file://%h/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/templates/finance-os/README.md
+After=network-online.target finance-books.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/code/bookchaowalit-empire
+Environment=SECRETS_PROVIDER=infisical INFISICAL_CLI_ENABLED=1
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash -c '[ -r "$HOME/.config/solo-empire/environment.sh" ] && . "$HOME/.config/solo-empire/environment.sh"; exec secret run --from /empire-platform:EMPIRE_AUTOMATION_TOKEN_REPORTING_READER -- python3 "$HOME/code/bookchaowalit-empire/repositories/github/bookchaowalit/public/platform-ops-cli/infra/scripts/cli/finance-os-cli.py" status --publish'
+TimeoutStartSec=15min
+UMask=0077
+NoNewPrivileges=true
+StandardInput=null
