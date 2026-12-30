@@ -86,7 +86,7 @@ def pack(company: Company, result: Mapping[str, Any], scenario: Mapping[str, Any
     else:
         out += table(["รายการ", "จำนวน"], [["กำไรทางบัญชีก่อนภาษี", m(estimate["profit"])],
                      *[[f"บวกกลับ {a.name_th}", m(v)] for a, v in estimate["added_back"]], ["ฐานภาษี", m(estimate["taxable"])],
-                     ["ภาษีประมาณการ", m(estimate["tax"])], ["หักภาษีที่ถูกหักไว้แล้ว", m(estimate["withheld"])], ["คงเหลือต้องจ่าย (ติดลบคือขอคืน)", m(estimate["to_pay"])]])
+                     ["ภาษีประมาณการ", m(estimate["tax"])], ["หักภาษีที่ถูกหักไว้แล้ว", m(estimate["withheld"])], ["จ่ายล่วงหน้าแล้ว", m(estimate["prepaid"])], ["คงเหลือต้องจ่าย (ติดลบคือขอคืน)", m(estimate["to_pay"])]])
     if estimate["to_check"]:
         out += ["", "ให้ผู้ทำบัญชีดูเพดานหรือเงื่อนไข: " + ", ".join(f"{a.name_th} {m(v)}" for a, v in estimate["to_check"])]
     watch = tax.registration_watch(company.country, pl["revenue"], end)

@@ -47,9 +47,11 @@ def period_ends(kind: str, start: dt.date, until: dt.date, year_end: str) -> lis
     month, date = (int(x) for x in year_end.split("-"))
     size, ends = PERIODS[kind], []
     for year in range(start.year - 1, until.year + 2):
-        anchor = dt.date(year, month, min(date, calendar.monthrange(year, month)[1]))
+        last = calendar.monthrange(year, month)[1]
+        whole = date >= last or (month == 2 and date == 28)  # 28 February means the end of the month in a leap year too
+        anchor = dt.date(year, month, last if whole else date)
         for step in range(0, 12, size):
-            end = add_months(anchor, -step, "last" if anchor.day >= 28 else anchor.day)
+            end = add_months(anchor, -step, "last" if whole else anchor.day)
             if start <= end <= until:
                 ends.append(end)
     return sorted(set(ends))
@@ -64,7 +66,17 @@ def applies(obligation: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
             unknown = True
         elif have not in wanted if isinstance(wanted, list) else have != wanted:
             return "no"
-    return "ask" if unknown else "yes"
+    # Some returns are only for the months in which something was paid; a person knows which.
+    return "ask" if unknown or obligation.get("occasional") else "yes"
+
+
+def _year_end(item: Mapping[str, Any], facts: Mapping[str, Any]) -> str:
+    """A VAT return is for a calendar month or quarter, or the quarters the tax office gave; the rest follows the year."""
+    if item.get("period") == "month":
+        return "12-31"
+    if item.get("period") == "quarter" and "vat_registered" in (item.get("when") or {}):
+        return str(facts.get("vat_quarter_end", "12-31"))
+    return str(facts["year_end"])
 
 
 def _on(facts: Mapping[str, Any], date: dt.date) -> dict[str, Any]:
@@ -75,7 +87,7 @@ def _on(facts: Mapping[str, Any], date: dt.date) -> dict[str, Any]:
     return {**facts, "vat_registered": day(since) <= date}
 
 
-def build(country: Mapping[str, Any], facts: Mapping[str, Any], start: Any, until: Any) -> list[dict[str, Any]]:
+def build(country: Mapping[str, Any], facts: Mapping[str, Any], start: Any, until: Any, *, today: Any = None) -> list[dict[str, Any]]:
     """Every due date from ``start`` to ``until``.
 
     facts: legal_form, vat_registered, employer, withholds ... and year_end (MM-DD). ``when`` of an obligation names the
@@ -88,9 +100,9 @@ def build(country: Mapping[str, Any], facts: Mapping[str, Any], start: Any, unti
     facts = {"year_end": country.get("tax_year_end", "12-31"), **facts}
     rows = []
     for item in country["calendar"]:
-        year_end = item.get("year_end") or ("12-31" if item.get("period") == "month" else facts["year_end"])
+        year_end = item.get("year_end") or _year_end(item, facts)
         if item.get("event"):
-            verdict = applies(item, _on(facts, start))
+            verdict = applies(item, _on(facts, day(today) if today else start))
             if verdict == "no":
                 continue
             rows.append({"id": item["id"], "title": item["title"], "th": item["th"], "period_end": None, "due": None,
@@ -98,7 +110,7 @@ def build(country: Mapping[str, Any], facts: Mapping[str, Any], start: Any, unti
                          "checked": item.get("checked", "opened"), "note": item.get("note", ""), "holidays_known": True})
             continue
         for end in period_ends(item["period"], start - dt.timedelta(days=800), until + dt.timedelta(days=370), year_end):
-            if item.get("first_half_only") and f"{end:%m-%d}" == year_end:
+            if item.get("first_half_only") and end in period_ends("year", end, end, year_end):
                 continue
             if item.get("only_months") and end.month not in item["only_months"]:
                 continue

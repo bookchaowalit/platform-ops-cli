@@ -18,7 +18,7 @@ READ = {"opened": "เปิดอ่านแล้ว", "search": "เห็�
 def rows_of(text: str) -> list[dict[str, Any]]:
     """CSV rows; true and false become booleans, an empty cell becomes None."""
     words, rows = {"": None, "true": True, "false": False}, []
-    for number, row in enumerate(csv.DictReader(io.StringIO(text)), 2):
+    for number, row in enumerate(csv.DictReader(io.StringIO(text.lstrip("\ufeff"))), 2):
         if None in row:
             raise ValueError(f"line {number} has more cells than the heading: put a text with a comma in quotes")
         rows.append({k: words.get(v, v) for k, v in row.items()})
@@ -32,7 +32,7 @@ def due_rows(country: Mapping[str, Any], profile: Mapping[str, Any], today: Any,
     """The due dates with what the owner has confirmed (``done`` in the profile: id, period_end, evidence)."""
     done = {(d["id"], str(d["period_end"])): d for d in profile.get("done") or []}
     rows = []
-    for row in duedates.build(country, profile["facts"], day(today) - dt.timedelta(days=LOOK_BACK), until):
+    for row in duedates.build(country, profile["facts"], day(today) - dt.timedelta(days=LOOK_BACK), until, today=today):
         proof = done.get((row["id"], str(row["period_end"])))
         rows.append({**row, "status": proof.get("status", "done") if proof else "open", "evidence": (proof or {}).get("evidence", "")})
     return rows

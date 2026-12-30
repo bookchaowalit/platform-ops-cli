@@ -72,6 +72,8 @@ def render(kind: str, language: str = "th", data: Mapping[str, Any] | None = Non
             out += [f"| {_cell(r['text'])} | {r.get('qty', 1)} | {show(r['price'], currency)} | {_percent(r['rate'])} | {show(r['amount'], currency)} |"
                     for r in sums["rows"]]
             out += ["", "| | |", "|---|---:|", f"| {SUMS[language][0]} | {show(sums['net'], currency)} {currency} |"]
+            if len(sums["net_by_rate"]) > 1:  # each rate shows its own sum (Japan, Germany and the United Kingdom ask for it)
+                out += [f"| {SUMS[language][0]} {_percent(rate)} | {show(value, currency)} {currency} |" for rate, value in sums["net_by_rate"].items()]
             out += [f"| {SUMS[language][1]} {_percent(rate)} | {show(value, currency)} {currency} |" for rate, value in sums["tax_by_rate"].items() if rate]
             out.append(f"| **{SUMS[language][2]}** | **{show(sums['total'], currency)} {currency}** |")
         else:

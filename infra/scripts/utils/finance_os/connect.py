@@ -52,6 +52,15 @@ def _revenue(doc: Mapping[str, Any], net: Decimal) -> list[Line]:
     return [Line("4010", credit=goods), Line("4000", credit=net - goods)]
 
 
+def _waiting_vat(invoice: Mapping[str, Any]) -> Decimal:
+    """The VAT of an invoice that falls due with the payment: its services, unless it is a tax invoice already."""
+    if invoice["taxInvoice"]:
+        return ZERO
+    sums = erp_totals(invoice)
+    goods = _revenue(invoice, sums["net"])[0].credit
+    return sums["vat"] - (money(sums["vat"] * goods / sums["net"]) if sums["net"] else ZERO)
+
+
 def _local_day(moment: str) -> dt.date:
     return dt.datetime.fromisoformat(moment.replace("Z", "+00:00")).astimezone(BANGKOK).date()
 
@@ -83,25 +92,22 @@ def erp_books(backup: Mapping[str, Any], until: Any = None) -> dict[str, Any]:
         sums, number, party = erp_totals(doc), doc["number"], doc["buyer"]["name"]
         gone = _local_day(doc["updatedAt"]) if doc["status"] == "void" else None
         live = day(doc["date"]) <= until and not (gone and gone <= until)
-        goods = any(x.get("productId") for x in doc["lines"])
         if doc.get("posId"):  # a tax invoice for a counter sale: the money and the VAT are already in that sale
             continue
         if doc["type"] == "invoice" or not (source and source["type"] == "invoice"):
-            waits = doc["type"] == "invoice" and not goods and not doc["taxInvoice"]
+            waits = _waiting_vat(doc) if doc["type"] == "invoice" else ZERO
             if doc["type"] == "invoice":
                 first = [Line("1200", debit=sums["total"], party=party)]
             else:
                 first = [Line("1100", debit=sums["total"] - sums["withheld"]), Line("1300", debit=sums["withheld"], party=party)]
             add(doc["date"], f"erp:{number}", f"{doc['type']} to {party}", number,
-                [*first, *_revenue(doc, sums["net"]), Line("2110" if waits else "2100", credit=sums["vat"])])
-            if live and not waits:
-                vat_docs += sums["vat"]
+                [*first, *_revenue(doc, sums["net"]), Line("2110", credit=waits), Line("2100", credit=sums["vat"] - waits)])
+            if live:
+                vat_docs += sums["vat"] - waits
             if live and doc["type"] == "invoice":
                 open_invoices[doc["id"]] = {"doc": number, "party": party, "due": doc["dueDate"] or doc["date"], "open": sums["total"]}
         else:
-            first = erp_totals(source)
-            waits = not any(x.get("productId") for x in source["lines"]) and not source["taxInvoice"]
-            moved = first["vat"] if waits else ZERO
+            moved = _waiting_vat(source)
             add(doc["date"], f"erp:{number}", f"receipt from {party}", number,
                 [Line("1100", debit=sums["total"] - sums["withheld"]), Line("1300", debit=sums["withheld"], party=party),
                  Line("1200", credit=sums["total"], party=party), Line("2110", debit=moved), Line("2100", credit=moved)])
@@ -166,8 +172,9 @@ def erp_books(backup: Mapping[str, Any], until: Any = None) -> dict[str, Any]:
         to_do.append(f"goods received for {received:,} baht have no supplier bill in the ERP: enter the bills (account 2050)")
     if any(c["status"] == "issued" for c in data["certs"]):
         to_do.append("a certificate gives the cost before VAT only: add the input VAT from the supplier's tax invoice")
-    to_do += [f"number missing: {n}" for n in number_gaps([d["number"] for d in data["docs"] if d["number"]] + [s["id"] for s in data["posSales"]]
-                                                         + [c["number"] for c in data["certs"]])]
+    to_do += [f"number missing: {n}" for n in number_gaps(
+        [d["number"] for d in data["docs"] if d["number"] and day(d["date"]) <= until] + [s["id"] for s in data["posSales"] if day(s["date"]) <= until]
+        + [c["number"] for c in data["certs"] if day(c["date"]) <= until])]
     stock = sum((dec(b["value"]) for b in data["balances"]), ZERO) / SATANG
     moved = sum((dec(m["value"]) for m in data["moves"] if day(m["date"]) <= until), ZERO) / SATANG
     checks = [

@@ -229,6 +229,63 @@ def test_vat_when_the_money_moves() -> None:
     assert [(str(r["period_end"]), r["output"]) for r in odd.vat_returns] == [("2026-11-30", 1400)]
 
 
+def test_vat_corner_cases_from_the_review() -> None:
+    sale = {"kind": "sale", "date": "2026-10-20", "doc": "S1", "party": "p", "lines": [{"net": 1070}]}
+    paid = {"kind": "receipt", "date": "2026-11-20", "doc": "S1"}
+    refused(lambda: new_company(vat_registered="2026-11-01").run([sale, paid], TODAY), "paid after it")
+    late = new_company(vat_registered="2026-11-01").run([sale, {**paid, "vat_inside": True}], TODAY)
+    assert late.journal.balance("2100") == 70 and late.journal.balance("4000") == 1000
+    bill = {"kind": "purchase", "party": "cloud", "foreign_service": True, "paid": "bank"}
+    events = [{**bill, "date": "2026-09-05", "doc": "B1", "lines": [{"net": 1000, "account": "5310", "blocked": True}]},
+              {**bill, "date": "2026-10-05", "doc": "B2", "lines": [{"net": 1000, "account": "5310"}]},
+              {"kind": "self_assessed_vat_paid", "date": "2026-10-06", "id": "P", "amount": 70}]
+    pooled = new_company().run(events, "2026-10-31")
+    assert pooled.journal.balance("1400") == 0 and pooled.journal.balance("1410") == 70, "the blocked bill was the one paid"
+    unknown = [{**bill, "paid": None, "date": "2027-09-30", "doc": "B3", "lines": [{"net": 1000, "account": "5310"}]}, {"kind": "payment", "date": "2027-10-01", "doc": "B3"}]
+    refused(lambda: new_company().run(unknown, "2027-12-31"), "check the law")
+    dollars = {"kind": "sale", "date": "2026-11-20", "doc": "S2", "party": "p", "currency": "USD", "rate": 35, "lines": [{"net": 1000}]}
+    settled = new_company().run([dollars, {"kind": "receipt", "date": "2026-12-05", "doc": "S2", "rate": 36, "withholding": "services"}], TODAY)
+    got = {a: settled.journal.balance(a) for a in ("1100", "1200", "1300", "2100", "2110", "4120")}
+    assert got == {"1100": 38520 - 1080, "1200": 0, "1300": 1080, "2100": 2520, "2110": 0, "4120": 1000}, got
+    assert new_company().run([{**dollars, "paid": "bank"}], TODAY).journal.balance("1100") == 37450
+    cut = new_company().run([dollars, {"kind": "credit_note", "date": "2026-12-01", "doc": "C1", "for": "S2", "net": 17500}], TODAY)
+    cut.period_end(TODAY, closing_rates={"USD": 35})
+    assert cut.journal.balance("1200") == 18725 and cut.sales["S2"].open_foreign == 535
+    mixed = {"kind": "sale", "date": "2026-11-05", "doc": "S3", "party": "p", "lines": [{"net": 1000, "account": "4010"}, {"net": 1000, "account": "4000"}]}
+    shop = cli.company.full_chart_company({"business_type": "retail-ecommerce", "country": "TH", "legal_form": "company", "vat_registered": True}, tax.profile("TH"))
+    shop.run([mixed, {"kind": "receipt", "date": "2026-12-05", "doc": "S3"}], TODAY).period_end(TODAY)
+    assert [r["sales"] for r in shop.vat_returns] == [1000, 1000] and [r["output"] for r in shop.vat_returns] == [70, 70]
+
+
+def test_tax_estimate_corner_cases() -> None:
+    company = cli.company.full_chart_company({"business_type": "agency", "country": "TH", "legal_form": "company", "small_company": False}, tax.profile("TH"))
+    company.run([{"kind": "sale", "date": "2026-01-02", "doc": "S", "party": "p", "paid": "bank", "lines": [{"net": 1_000_000}]},
+                 {"kind": "asset", "date": "2026-01-01", "id": "car", "class": "vehicle", "net": 2_000_000},
+                 {"kind": "remit", "date": "2026-08-31", "id": "PND51", "what": "income-tax", "amount": 25_000}], TODAY)
+    company.period_end(TODAY)
+    estimate = company.book_income_tax("2026-01-01", TODAY)
+    # 1,000,000 less 400,000 in the books; the law counts 200,000 of it, so tax is 20% of 800,000
+    assert estimate["taxable"] == 800_000 and estimate["tax"] == 160_000 and estimate["to_pay"] == 135_000
+    assert company.journal.balance("2220") == 135_000
+
+
+def test_periods_and_facts() -> None:
+    odd = duedates.period_ends("year", dt.date(2026, 1, 1), dt.date(2026, 12, 31), "03-30")
+    assert odd == [dt.date(2026, 3, 30)]
+    leap = duedates.period_ends("year", dt.date(2028, 1, 1), dt.date(2028, 12, 31), "02-28")
+    assert leap == [dt.date(2028, 2, 29)]
+    halves = due_days("TH", {"legal_form": "company", "year_end": "03-30", "vat_registered": False}, "2026-04-01", "2027-03-31")
+    assert halves["th-pnd50"] == ["2026-08-27"] and len(halves["th-pnd51"]) == 1, halves
+    joined = {"facts": {"legal_form": "company", "vat_registered": "2026-11-15"}}
+    assert "th-vat-registration" not in [r["id"] for r in status.due_rows(tax.profile("TH"), joined, TODAY, "2027-03-01")]
+    german = {"business_type": "agency", "country": "DE", "legal_form": "company", "vat_registered": True, "year_end": "02-28"}
+    for more, ends in (({}, ["2026-03-31"]), ({"vat_period": "month"}, ["2026-02-28", "2026-03-31"])):
+        firm = cli.company.Company({**german, **more}, tax.profile("DE"))
+        firm.run([{"kind": "sale", "date": "2026-02-05", "doc": "S", "party": "p", "lines": [{"net": 100}]}], "2026-03-31")
+        firm.settle_vat(dt.date(2026, 3, 31))
+        assert [str(r["period_end"]) for r in firm.vat_returns] == ends
+
+
 def test_a_refused_event_leaves_nothing() -> None:
     company = new_company()
     company.journal.lock("2026-12-31")
@@ -305,7 +362,10 @@ def test_registers() -> None:
     german = tax.profile("DE")
     accounts = [{"id": k, "kind": k, "date": "2018-06-01", "title": "t", "location": "l"} for k in ("annual-accounts", "invoice")]
     assert [p["id"] for p in registers.check_documents(accounts, "2027-01-01", german["retention_years"], german["retention_by_kind"])] == ["invoice"]
+    short = [{**accounts[0], "retention_years": "5"}]
+    assert not registers.check_documents(short, "2027-01-01", german["retention_years"], german["retention_by_kind"]), "never shorter than the law"
     refused(lambda: status.rows_of("id,title\n1,a,b\n"), "line 2")
+    assert status.rows_of("\ufeffid,title\n1,a\n") == [{"id": "1", "title": "a"}], "Excel puts a mark in front"
 
 
 def test_bank_reconciliation() -> None:
@@ -338,6 +398,8 @@ def test_documents() -> None:
              "buyer": "ลูกค้าจำลอง", "buyer_address": "2 ถนนสมมติ", "lines": [{"text": "งาน | เว็บ", "qty": 3, "price": "33.33"}]}
     text = documents.render("tax-invoice", "th", paper)
     assert "ใบกำกับภาษี" in text and "99.99" in text and "| ภาษี 7% | 7.00 THB |" in text and "106.99" in text and "งาน \\| เว็บ" in text and "{{" not in text
+    japan = documents.totals([{"price": 1000, "vat": "reduced"}, {"price": 2000}], tax.profile("JP"), TODAY, registered=True, currency="JPY")
+    assert list(japan["net_by_rate"].values()) == [1000, 2000] and list(japan["tax_by_rate"].values()) == [80, 200]
     refused(lambda: documents.render("tax-invoice", "th", {**paper, "vat_registered": False}), "registered for VAT")
     refused(lambda: documents.render("tax-invoice", "th", {**paper, "buyer_address": ""}), "missing: buyer_address")
     refused(lambda: documents.render("tax-invoice", "en", paper, "GB"), "missing: supply_date")
@@ -368,6 +430,17 @@ def test_erp_backup() -> None:
     receipt.update(status="void", voidReason="wrong", updatedAt="2027-01-05T03:00:00.000Z")
     assert not [c for c in connect.erp_books(later, "2027-01-01")["checks"] if c["difference"]], "still paid on 1 January"
     assert not [c for c in connect.erp_books(later)["checks"] if c["difference"]], "open again after the void"
+    both = copy.deepcopy(backup)
+    invoice = next(d for d in both["data"]["docs"] if d["type"] == "invoice" and d["status"] == "issued" and not d["taxInvoice"]
+                   and not any(x.get("productId") for x in d["lines"]) and not any(r.get("sourceId") == d["id"] for r in both["data"]["docs"]))
+    before = connect.erp_books(both)["journal"].balance("2110")
+    invoice["lines"] += [{**invoice["lines"][0], "productId": "goods"}]
+    mixed = connect.erp_books(both)
+    assert mixed["journal"].balance("2110") == before and not [c for c in mixed["checks"][:3] if c["difference"]], "only the service waits"
+    new_year = copy.deepcopy(backup)
+    sale = new_year["data"]["posSales"][0]
+    new_year["data"]["posSales"] += [{**sale, "id": f"PS202701-000{n}", "date": "2027-01-05"} for n in (1, 3)]
+    assert not [x for x in connect.erp_books(new_year, "2026-12-31")["to_do"] if "202701" in x]
     lost = copy.deepcopy(backup)
     lost["data"]["posSales"] = [s for s in lost["data"]["posSales"] if not s["id"].endswith("-0002")]
     assert any("-0002" in line for line in connect.erp_books(lost)["to_do"]), "a missing number is reported"
