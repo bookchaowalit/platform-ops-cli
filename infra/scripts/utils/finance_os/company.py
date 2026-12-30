@@ -22,7 +22,7 @@ from .money import ZERO, dec, money
 
 ASSET_ACCOUNTS = {"computer": "1510", "vehicle": "1520", "building": "1530", "leasehold": "1540", "land": "1550",
                   "intangible": "1560", "equipment": "1500"}
-REGISTERS = ("sales", "purchases", "fixed_assets", "spread", "vat_lines", "vat_returns", "withheld", "settled_to", "self_due")
+REGISTERS = ("sales", "purchases", "fixed_assets", "spread", "vat_lines", "vat_returns", "withheld", "settled_to", "self_due", "prepaid")
 SERVICE_ACCOUNTS = {"4000", "4020", "4040", "4060"}
 
 
@@ -71,6 +71,7 @@ class Company:
     vat_returns: list[dict[str, Any]] = field(default_factory=list)
     withheld: list[dict[str, Any]] = field(default_factory=list)
     settled_to: dt.date | None = None
+    prepaid: list[dict[str, Any]] = field(default_factory=list)  # income tax paid during the year (PND.51)
     self_due: list[dict[str, Any]] = field(default_factory=list)  # PP.36 owed: vat, and whether we may claim it once paid
 
     def __post_init__(self) -> None:
@@ -190,7 +191,7 @@ class Company:
             if e.get("prices_include_vat") and row_rate:
                 net, _, _ = tax.take_vat(net, row_rate, self.currency)
             account = str(row.get("account", self.revenue))
-            if kind == "outside" and not self.registered(date) and row.get("vat") != "outside" and self._on_payment(account):
+            if kind == "outside" and not self.registered(date) and row.get("vat", "standard") == "standard" and self._on_payment(account):
                 early += net
             taxes.setdefault((row_rate, self._on_payment(account)), []).append((net, self.m(amount * rate)))
             net_all += net
@@ -233,6 +234,7 @@ class Company:
     def on_receipt(self, e: Mapping[str, Any], date: dt.date) -> None:
         """A customer pays all or part of an invoice. ``withholding`` is tax the customer kept back and certifies."""
         bill = self.sales[str(e["doc"])]
+        self._registered_since(date, bill)
         if bill.currency != self.currency:
             return self._foreign_receipt(e, date, bill)
         amount = self.m(e.get("amount", bill.open))
@@ -243,30 +245,21 @@ class Company:
         if kept:
             self.withheld.append({"side": "by customer", "date": date, "doc": bill.doc, "party": bill.party, "base": base, "tax": kept})
         fee, share = self.m(e.get("fee")), amount / bill.open
-        late = self._registered_since(e, date, bill, share)
         ready, on = bill.release(share, self.m)
         if ready:
             self._vat_line("output", date, bill.doc, on, ready)
-        self.post(e, date, [*late, Line(self._money_account(e), debit=amount - kept - fee), Line("1300", debit=kept, party=bill.party),
+        self.post(e, date, [Line(self._money_account(e), debit=amount - kept - fee), Line("1300", debit=kept, party=bill.party),
                             Line("5410" if e.get("by") == "platform" else "5420", debit=fee, unit=bill.unit),
                             Line("1200", credit=amount, party=bill.party),
                             Line("2110", debit=ready), Line("2100", credit=ready)], f"Received from {bill.party}")
         bill.open -= amount
 
-    def _registered_since(self, e: Mapping[str, Any], date: dt.date, bill: Bill, share: Decimal) -> list[Line]:
-        """A service sold before we registered and paid after it: the payment is the tax point, so it carries VAT.
-
-        Who bears that VAT is a matter of the contract, so a person says it: ``vat_inside: true`` takes it out of the price."""
-        part = bill.before_vat if share == 1 else self.m(bill.before_vat * share)
-        bill.before_vat -= part
-        if not part or not self.registered(date):
-            return []
-        if not e.get("vat_inside"):
-            raise ValueError(f"{bill.doc}: sold before the VAT registration and paid after it, so VAT is due: say vat_inside: true when "
-                             "the price holds it, or send an invoice for the VAT on top")
-        net, vat, _ = tax.take_vat(part, self._rate({"vat": "standard"}, date), self.currency)
-        self._vat_line("output", date, bill.doc, net, vat)
-        return [Line(self.revenue, debit=vat, unit=bill.unit), Line("2100", credit=vat)]
+    def _registered_since(self, date: dt.date, bill: Bill) -> None:
+        """A service sold before we registered and paid after it is taxed on the payment. Whether the price holds that VAT, and
+        what the withholding is on, depends on the contract: a person decides, and nothing is guessed."""
+        if bill.before_vat and self.registered(date):
+            raise ValueError(f"{bill.doc}: sold before the VAT registration and paid after it, so VAT is due on the payment: ask the accountant, "
+                             "then enter it as a new invoice in place of this one")
 
     def _foreign_receipt(self, e: Mapping[str, Any], date: dt.date, bill: Bill) -> None:
         paid = money(e.get("amount", bill.open_foreign), bill.currency)
@@ -279,13 +272,12 @@ class Company:
         kept = tax.withholding(self.country, e["withholding"], base, date, self.currency) if e.get("withholding") else ZERO
         if kept:
             self.withheld.append({"side": "by customer", "date": date, "doc": bill.doc, "party": bill.party, "base": base, "tax": kept})
-        late = self._registered_since(e, date, bill, share)
         ready, on = bill.release(share, self.m)
         owed = self.m(ready * rate / bill.rate)  # the tax point is the payment, so its rate counts
         if owed:
             self._vat_line("output", date, bill.doc, self.m(on * rate / bill.rate), owed)
         gap = got - settled - (owed - ready)
-        self.post(e, date, [*late, Line(self._money_account(e), debit=got - kept - fee), Line("1300", debit=kept, party=bill.party), Line("5420", debit=fee, unit=bill.unit),
+        self.post(e, date, [Line(self._money_account(e), debit=got - kept - fee), Line("1300", debit=kept, party=bill.party), Line("5420", debit=fee, unit=bill.unit),
                             Line("5710", debit=max(-gap, ZERO)), Line("4120", credit=max(gap, ZERO)),
                             Line("1200", credit=settled, party=bill.party),
                             Line("2110", debit=ready), Line("2100", credit=owed)], f"Received from {bill.party}")
@@ -343,12 +335,11 @@ class Company:
         for row in e["lines"]:
             net = self.m(row["net"])
             charged = ZERO if e.get("foreign_service") else self.m(net * self._rate({"vat": row.get("vat", "outside")}, date))
-            reverse = self.m(net * self._rate({"vat": "standard"}, date)) if self_assess else ZERO
+            reverse = self.m(net * self._rate({"vat": "standard"}, date)) if self_assess and not at_payment else ZERO  # else at the rate of the payment day
             if at_payment and row.get("item"):
                 raise ValueError(f"{doc}: goods from abroad are taxed at the border, not as a foreign service")
             if at_payment:
                 later.append({"account": str(row["account"]), "unit": unit, "net": net, "blocked": bool(row.get("blocked"))})
-                reverse = ZERO
             lost = ZERO if claims and not row.get("blocked") else charged + reverse
             account = self.items.get(row["item"], "1470") if row.get("item") else str(row["account"])
             cost = net + lost
@@ -407,7 +398,7 @@ class Company:
             row["net"] -= net
             part = self.m(net * self._rate({"vat": "standard"}, date))  # the law of the day we pay
             claim = self.registered(date) and not row["blocked"]
-            self.self_due.append({"vat": part, "claim": claim})
+            self.self_due.append({"doc": bill.doc, "vat": part, "claim": claim})
             own += [Line("1410", debit=part) if claim else Line(row["account"], debit=part, unit=row["unit"] if row["account"][0] == "5" else ""),
                     Line("2130", credit=part)]
         self.post(e, date, [*own, Line("2000", debit=amount, party=bill.party), Line("2200", credit=kept, party=bill.party),
@@ -420,7 +411,8 @@ class Company:
         amount = self.journal.balance("2130", end=date) if e.get("amount") is None else self.m(e["amount"])
         lines = [Line("2130", debit=amount), Line("1100", credit=amount)]
         claim, left = ZERO, amount
-        for row in self.self_due:  # the oldest first; blocked VAT was a cost and stays one
+        # The bill that the event names (``for``) comes first, then the oldest; blocked VAT was a cost and stays one.
+        for row in sorted(self.self_due, key=lambda r: r["doc"] != str(e.get("for", ""))):
             part = min(row["vat"], left)
             row["vat"], left = row["vat"] - part, left - part
             claim += part if row["claim"] else ZERO
@@ -440,11 +432,14 @@ class Company:
 
     def on_remit(self, e: Mapping[str, Any], date: dt.date) -> None:
         """Pay the state what is held for it: withholding (2200), payroll (2210), VAT (2120) or income tax (2220)."""
-        account = {"withholding": "2200", "payroll": "2210", "vat": "2120", "income-tax": "2220"}[e["what"]]
+        account = {"withholding": "2200", "payroll": "2210", "vat": "2120", "income-tax": "2220",
+                   "income-tax-prepaid": "2220"}[e["what"]]
         amount = self.journal.balance(account, end=date) if e.get("amount") is None else self.m(e["amount"])
         if amount < 0:
             raise ValueError(f"{e['what']}: nothing to pay, the state owes {-amount}")
         self.post(e, date, [Line(account, debit=amount), Line("1100", credit=amount)], f"Paid to the state: {e['what']}")
+        if e["what"] == "income-tax-prepaid":
+            self.prepaid.append({"date": date, "amount": amount})
 
     # ---- things
     def on_asset(self, e: Mapping[str, Any], date: dt.date) -> None:
@@ -593,7 +588,7 @@ class Company:
         """Accounting profit, what the tax law adds back, and the company tax on the rest. An estimate for the accountant."""
         result = income_statement(self.journal, start, end)
         added = [(a, v) for a, v in result["lines"] if a.type == "expense" and a.deductible == "no" and a.code != "5800"]
-        over = sum((self._over_tax_limit(a, day(end)) for a in self.fixed_assets.values()), ZERO)
+        over = sum((self._over_tax_limit(a, day(start), day(end)) for a in self.fixed_assets.values()), ZERO)
         if over:
             added.append((self.journal.chart["5500"], over))
         ask = [(a, v) for a, v in result["lines"] if a.type == "expense" and a.deductible in ("limited", "ask")]
@@ -602,16 +597,16 @@ class Company:
         amount = tax.company_tax(self.country, taxable, end, small=self.facts.get("small_company"),
                                  local_multiplier=self.facts.get("local_multiplier")) if company else None
         credit = self.journal.balance("1300", end=end)
-        prepaid = max(-self.journal.balance("2220", end=end), ZERO)  # paid during the year, before the tax of the year is booked
+        prepaid = sum((x["amount"] for x in self.prepaid if day(start) <= x["date"] <= day(end)), ZERO)
         return {"profit": result["before_tax"], "added_back": added, "to_check": ask, "taxable": taxable, "tax": amount,
                 "withheld": credit, "prepaid": prepaid, "to_pay": None if amount is None else amount - credit - prepaid}
 
-    def _over_tax_limit(self, asset: Mapping[str, Any], end: dt.date) -> Decimal:
+    def _over_tax_limit(self, asset: Mapping[str, Any], start: dt.date, end: dt.date) -> Decimal:
         """Depreciation of the year on the part of the cost that the tax law does not count (a car in Thailand)."""
         limit = dec(asset.get("tax_cost_limit"))
-        if not limit or asset["cost"] <= limit or asset["start"] > end:
+        if not limit or asset["cost"] <= limit or asset["start"] > end or (asset.get("disposed") or end) < start:
             return ZERO
-        books, law = (sum((r["charge"] for r in fixed.depreciation({**asset, "cost_limit": top}, end, self.currency) if r["year_end"] == end), ZERO)
+        books, law = (sum((r["charge"] for r in fixed.depreciation({**asset, "cost_limit": top, "residual": min(dec(asset.get("residual")), top or asset["cost"])}, end, self.currency) if r["year_end"] == end), ZERO)
                       for top in (None, limit))
         return books - law
 

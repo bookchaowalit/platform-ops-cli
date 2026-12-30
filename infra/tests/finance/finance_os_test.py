@@ -233,14 +233,19 @@ def test_vat_corner_cases_from_the_review() -> None:
     sale = {"kind": "sale", "date": "2026-10-20", "doc": "S1", "party": "p", "lines": [{"net": 1070}]}
     paid = {"kind": "receipt", "date": "2026-11-20", "doc": "S1"}
     refused(lambda: new_company(vat_registered="2026-11-01").run([sale, paid], TODAY), "paid after it")
-    late = new_company(vat_registered="2026-11-01").run([sale, {**paid, "vat_inside": True}], TODAY)
-    assert late.journal.balance("2100") == 70 and late.journal.balance("4000") == 1000
+    free = {**sale, "lines": [{"net": 1070, "vat": "exempt"}]}
+    assert new_company(vat_registered="2026-11-01").run([free, paid], TODAY).journal.balance("2100") == 0, "an exempt service stays exempt"
     bill = {"kind": "purchase", "party": "cloud", "foreign_service": True, "paid": "bank"}
     events = [{**bill, "date": "2026-09-05", "doc": "B1", "lines": [{"net": 1000, "account": "5310", "blocked": True}]},
               {**bill, "date": "2026-10-05", "doc": "B2", "lines": [{"net": 1000, "account": "5310"}]},
               {"kind": "self_assessed_vat_paid", "date": "2026-10-06", "id": "P", "amount": 70}]
     pooled = new_company().run(events, "2026-10-31")
     assert pooled.journal.balance("1400") == 0 and pooled.journal.balance("1410") == 70, "the blocked bill was the one paid"
+    named = new_company().run([*events[:2], {**events[2], "for": "B2"}], "2026-10-31")
+    assert named.journal.balance("1400") == 70 and named.journal.balance("1410") == 0, "the remittance names its bill"
+    old = new_company().run([{**bill, "paid": None, "date": "2025-09-30", "doc": "B0", "lines": [{"net": 1000, "account": "5310"}]},
+                             {"kind": "payment", "date": "2025-10-01", "doc": "B0"}], "2025-10-31")
+    assert old.journal.balance("2130") == 70
     unknown = [{**bill, "paid": None, "date": "2027-09-30", "doc": "B3", "lines": [{"net": 1000, "account": "5310"}]}, {"kind": "payment", "date": "2027-10-01", "doc": "B3"}]
     refused(lambda: new_company().run(unknown, "2027-12-31"), "check the law")
     dollars = {"kind": "sale", "date": "2026-11-20", "doc": "S2", "party": "p", "currency": "USD", "rate": 35, "lines": [{"net": 1000}]}
@@ -261,12 +266,15 @@ def test_tax_estimate_corner_cases() -> None:
     company = cli.company.full_chart_company({"business_type": "agency", "country": "TH", "legal_form": "company", "small_company": False}, tax.profile("TH"))
     company.run([{"kind": "sale", "date": "2026-01-02", "doc": "S", "party": "p", "paid": "bank", "lines": [{"net": 1_000_000}]},
                  {"kind": "asset", "date": "2026-01-01", "id": "car", "class": "vehicle", "net": 2_000_000},
-                 {"kind": "remit", "date": "2026-08-31", "id": "PND51", "what": "income-tax", "amount": 25_000}], TODAY)
+                 {"kind": "remit", "date": "2026-08-31", "id": "PND51", "what": "income-tax-prepaid", "amount": 25_000}], TODAY)
     company.period_end(TODAY)
     estimate = company.book_income_tax("2026-01-01", TODAY)
     # 1,000,000 less 400,000 in the books; the law counts 200,000 of it, so tax is 20% of 800,000
     assert estimate["taxable"] == 800_000 and estimate["tax"] == 160_000 and estimate["to_pay"] == 135_000
     assert company.journal.balance("2220") == 135_000
+    car = company.fixed_assets["car"]
+    assert company._over_tax_limit({**car, "disposed": dt.date(2026, 3, 31)}, dt.date(2026, 4, 1), TODAY) == 0
+    assert company._over_tax_limit({**car, "residual": 1_100_000}, dt.date(2026, 1, 1), TODAY) == 180_000
 
 
 def test_periods_and_facts() -> None:
