@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from finance_os.money import dec, show  # noqa: E402
 STORE_DIR = "projects/money/finance/operating-system"
 BOOKS_DIR = "projects/money/finance/books"
 READER = "reporting-reader"
+GATEWAY = "https://gateway.bookchaowalit.com"
 BANGKOK = dt.timezone(dt.timedelta(hours=7))
 EXPECTED = ("revenue", "before_tax", "tax", "cash", "receivable", "payable", "vat_payable")
 
@@ -250,6 +252,17 @@ def command_erp(args: argparse.Namespace) -> int:
     return 1 if any(c["difference"] for c in found["checks"]) else 0
 
 
+def open_registry(cell: str) -> Any:
+    """A client for one finance cell: at its own address when one is set, else through our gateway."""
+    from cell_store import api_key, cell_api_url, open_cell_store  # noqa: PLC0415
+    from task_store import ClientConfigError  # noqa: PLC0415
+    try:
+        cell_api_url(cell)
+    except ClientConfigError:
+        os.environ.setdefault(api_key(cell), f"{GATEWAY}/v1/{cell}")
+    return open_cell_store(cell, READER)
+
+
 def command_status(args: argparse.Namespace) -> int:
     import yaml  # noqa: PLC0415
     from finance_books_sync import write_private  # noqa: PLC0415
@@ -278,8 +291,7 @@ def command_status(args: argparse.Namespace) -> int:
         raise ValueError("no finance books found; run finance_books_sync.py first")
     cells = None
     if not args.no_cells:
-        from cell_store import open_cell_store  # noqa: PLC0415
-        cells = connect.read_cells(lambda cell: open_cell_store(cell, READER))
+        cells = connect.read_cells(open_registry)
     country = status.tax_profile(profile)
     due = status.due_rows(country, profile, args.today, args.today + dt.timedelta(days=366))
     csvs = {name: status.rows_of(read(f"{STORE_DIR}/{name}.csv") or "") for name in ("contracts", "documents")}
