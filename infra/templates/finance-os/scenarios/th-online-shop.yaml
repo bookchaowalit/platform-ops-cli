@@ -1,0 +1,17 @@
+# A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
+company: {name: "Example Shop Co., Ltd. (จำลอง)", business_type: retail-ecommerce, country: TH, legal_form: company, vat_registered: true, employer: false, withholds: false, buys_foreign_services: true, items: {A: {account: 1470}}}
+year: [2026-01-01, 2026-12-31]
+events:
+  - {kind: capital, date: 2026-09-01, amount: 200000, id: capital}
+  - {kind: purchase, date: 2026-10-02, doc: BUY-1, party: Maker, paid: bank, lines: [{item: A, qty: 100, net: 10000, vat: standard}]}
+  - {kind: purchase, date: 2026-10-20, doc: BUY-2, party: Maker, due: 2026-11-19, lines: [{item: A, qty: 100, net: 12000, vat: standard}]}
+  - {kind: sale, date: 2026-11-05, doc: TI-001, due: 2026-12-05, party: Reseller Co., unit: wholesale, lines: [{item: A, qty: 120, price: 250}]}
+  - {kind: credit_note, date: 2026-11-12, doc: CN-001, for: TI-001, net: 2500, item: A, qty: 10, cost: 1100}
+  - {kind: receipt, date: 2026-11-25, doc: TI-001, amount: 19425}
+  - {kind: stock_count, date: 2026-11-30, doc: COUNT-11, counted: {A: 89}}
+  - {kind: sale, date: 2026-12-02, doc: TI-002, party: Buyer abroad, unit: export, paid: bank, lines: [{item: A, qty: 10, price: 300, vat: zero}]}
+  - {kind: purchase, date: 2026-11-15, doc: ADS-11, party: Foreign Ads, unit: wholesale, foreign_service: true, paid: bank, lines: [{net: 5000, account: 5330}]}
+  - {kind: self_assessed_vat_paid, date: 2026-12-07, doc: PP36-11}
+  - {kind: purchase, date: 2026-12-10, doc: DINNER, party: Restaurant, paid: bank, lines: [{net: 1000, account: 5360}]}
+  - {kind: purchase, date: 2026-12-11, doc: FINE, party: Revenue Department, paid: bank, lines: [{net: 500, account: 5810}]}
+expected: {revenue: 30500, before_tax: 10690, tax: 0, cash: 204875, receivable: 10000, payable: 12840, vat_payable: 35}

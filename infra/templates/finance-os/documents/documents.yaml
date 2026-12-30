@@ -1,0 +1,68 @@
+# Standard business documents. infra/scripts/cli/finance-os-cli.py document <type> makes a blank form, or fills one from JSON.
+# fields: what the form always has. countries: what the law of a country adds; a filled document that lacks one is refused.
+# money: true gives the lines, the tax by rate and the total. needs_vat: only a business registered for VAT may issue it.
+version: 1
+labels:
+  number: {th: เลขที่, en: Number}
+  date: {th: วันที่, en: Date}
+  seller: {th: ผู้ขาย / ผู้ออกเอกสาร, en: From}
+  seller_address: {th: ที่อยู่ผู้ออก, en: Address of the issuer}
+  seller_tax_id: {th: เลขประจำตัวผู้เสียภาษีผู้ออก, en: Tax or VAT number of the issuer}
+  buyer: {th: ลูกค้า / ผู้รับเอกสาร, en: To}
+  buyer_address: {th: ที่อยู่ลูกค้า, en: Address of the customer}
+  buyer_tax_id: {th: เลขประจำตัวผู้เสียภาษีลูกค้า, en: Tax or VAT number of the customer}
+  due: {th: กำหนดชำระ, en: Payment due}
+  valid_until: {th: ยืนราคาถึง, en: Valid until}
+  supply_date: {th: วันที่ส่งมอบหรือให้บริการ, en: Date of supply}
+  reference: {th: อ้างอิงเอกสาร, en: Reference}
+  payment_method: {th: วิธีชำระเงิน, en: Payment method}
+  payment_details: {th: ช่องทางรับเงิน, en: Payment details}
+  terms: {th: เงื่อนไข, en: Terms}
+  reason: {th: เหตุผล, en: Reason}
+  original_value: {th: มูลค่าตามใบกำกับเดิม, en: Value on the original invoice}
+  correct_value: {th: มูลค่าที่ถูกต้อง, en: Correct value}
+  received_from: {th: รับเงินจาก, en: Received from}
+  paid_to: {th: จ่ายให้, en: Paid to}
+  account: {th: บัญชีที่บันทึก, en: Account}
+  prepared_by: {th: ผู้จัดทำ, en: Prepared by}
+  approved_by: {th: ผู้อนุมัติ, en: Approved by}
+  received_by: {th: ผู้รับ, en: Received by}
+  delivery_to: {th: สถานที่ส่งมอบ, en: Deliver to}
+  tax_type: {th: ประเภทเงินได้และอัตรา, en: Type of income and rate}
+  amount_paid: {th: จำนวนเงินที่จ่าย (ก่อน VAT), en: Amount paid before VAT}
+  tax_withheld: {th: ภาษีที่หักไว้, en: Tax withheld}
+  period: {th: รอบ, en: Period}
+  opening: {th: ยอดยกมา, en: Opening balance}
+  closing: {th: ยอดคงเหลือ, en: Closing balance}
+types:
+  quotation: {th: ใบเสนอราคา, en: Quotation, money: true, fields: [number, date, seller, seller_address, buyer, buyer_address, valid_until, terms]}
+  sales-order: {th: ใบสั่งขาย, en: Sales order, money: true, fields: [number, date, seller, buyer, reference, delivery_to, terms]}
+  delivery-note: {th: ใบส่งของ, en: Delivery note, money: false, fields: [number, date, seller, buyer, delivery_to, reference, received_by]}
+  invoice: {th: ใบแจ้งหนี้, en: Invoice, money: true, fields: [number, date, due, seller, seller_address, buyer, buyer_address, reference, payment_details, terms]}
+  tax-invoice:
+    th: ใบกำกับภาษี
+    en: Tax invoice
+    money: true
+    needs_vat: true
+    fields: [number, date, seller, seller_address, seller_tax_id, buyer, buyer_address]
+    countries:
+      TH: {fields: [], title: ใบกำกับภาษี}
+      GB: {fields: [supply_date], title: VAT invoice}
+      DE: {fields: [supply_date], title: Rechnung}
+      SG: {fields: [], title: Tax Invoice}
+      JP: {fields: [], title: Qualified invoice (適格請求書)}
+      US: {forbidden: there is no federal tax invoice; use the invoice and show the sales tax on its own line}
+  receipt: {th: ใบเสร็จรับเงิน, en: Receipt, money: true, fields: [number, date, seller, seller_address, seller_tax_id, received_from, payment_method, reference]}
+  credit-note: {th: ใบลดหนี้, en: Credit note, money: true, needs_vat: true, fields: [number, date, seller, seller_address, seller_tax_id, buyer, buyer_address, reference, original_value, correct_value, reason]}
+  debit-note: {th: ใบเพิ่มหนี้, en: Debit note, money: true, needs_vat: true, fields: [number, date, seller, seller_address, seller_tax_id, buyer, buyer_address, reference, original_value, correct_value, reason]}
+  purchase-order: {th: ใบสั่งซื้อ, en: Purchase order, money: true, fields: [number, date, seller, seller_address, buyer, delivery_to, due, terms, approved_by], swap: true}
+  payment-voucher: {th: ใบสำคัญจ่าย, en: Payment voucher, money: true, fields: [number, date, paid_to, account, payment_method, reference, prepared_by, approved_by, received_by]}
+  expense-claim: {th: ใบเบิกค่าใช้จ่าย, en: Expense claim, money: true, fields: [number, date, paid_to, reason, account, reference, approved_by]}
+  journal-voucher: {th: ใบสำคัญทั่วไป, en: Journal voucher, money: false, fields: [number, date, reason, reference, prepared_by, approved_by]}
+  withholding-certificate:
+    th: หนังสือรับรองการหักภาษี ณ ที่จ่าย (ข้อมูลสำหรับกรอกแบบ 50 ทวิ)
+    en: Withholding tax certificate (data for the official form)
+    money: false
+    fields: [number, date, seller, seller_address, seller_tax_id, buyer, buyer_address, buyer_tax_id, tax_type, amount_paid, tax_withheld]
+    only: [TH]
+  statement-of-account: {th: ใบแจ้งยอดบัญชีลูกค้า, en: Statement of account, money: false, fields: [date, seller, buyer, period, opening, closing, payment_details]}

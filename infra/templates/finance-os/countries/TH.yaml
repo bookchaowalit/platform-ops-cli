@@ -1,0 +1,66 @@
+# Thailand. Read on 2026-12-31. checked: opened = the official page was opened; search = seen only in search results.
+# Not legal or tax advice, and not yet checked by an accountant.
+country: TH
+name: Thailand
+th: ไทย
+currency: THB
+read_on: 2026-12-31
+tax_year_end: "12-31"
+weekend_rule: next   # rd.go.th/26886.html; public holidays are not listed here, so check a date that is near one
+retention_years: 5
+retention_source: https://www.rd.go.th/5209.html
+vat:
+  name: ภาษีมูลค่าเพิ่ม
+  period: month
+  service_tax_point: payment   # goods: delivery; services: payment, or the tax invoice if earlier (rd.go.th/5205.html)
+  reverse_charge_services: all   # form PP.36, also for a payer who is not registered
+  reverse_charge_claim: after-payment
+  rates:
+    standard: [{from: 2026-10-01, until: 2027-09-30, rate: "0.07", source: "https://www.rd.go.th/fileadmin/user_upload/kormor/newlaw/dc807.pdf", note: "Royal Decree 807; what follows is not decided"},
+      {from: 2025-10-01, until: 2026-09-30, rate: "0.07", source: "https://www.rd.go.th/fileadmin/user_upload/kormor/newlaw/dc807.pdf", checked: search, note: "the decree before it"}]
+  threshold: [{amount: 1800000, period: calendar year of a person or financial year of a company, source: "https://www.rd.go.th/22646.html"}]
+withholding:   # what a company or other juristic payer keeps back; a person who pays normally does not (see the law)
+  services: [{rate: "0.03", minimum: 1000, source: "https://www.rd.go.th/3479.html"}]
+  professional: [{rate: "0.03", minimum: 1000, source: "https://www.rd.go.th/3479.html"}]
+  rent: [{rate: "0.05", minimum: 1000, source: "https://www.rd.go.th/3479.html"}]
+  advertising: [{rate: "0.02", minimum: 1000, source: "https://www.rd.go.th/3479.html"}]
+  transport: [{rate: "0.01", minimum: 1000, source: "https://www.rd.go.th/3479.html"}]
+  electronic: [{from: 2026-01-01, until: 2027-12-31, rate: "0.01", minimum: 1000, source: "https://www.rd.go.th/fileadmin/user_upload/news/2569thai/news14_2569.pdf", note: "only through the e-Withholding Tax system"}]
+income_tax:
+  company:
+    - rate: "0.20"
+      small_bands: [{upto: 300000, rate: "0"}, {upto: 3000000, rate: "0.15"}, {rate: "0.20"}]
+      small_when: paid-up capital up to 5 million baht and revenue up to 30 million baht, in every year
+      source: https://www.rd.go.th/fileadmin/user_upload/lorkhor/newsbanner/2022/CIT_SME.pdf
+  person:
+    - bands: [{upto: 150000, rate: "0"}, {upto: 300000, rate: "0.05"}, {upto: 500000, rate: "0.10"}, {upto: 750000, rate: "0.15"},
+        {upto: 1000000, rate: "0.20"}, {upto: 2000000, rate: "0.25"}, {upto: 5000000, rate: "0.30"}, {rate: "0.35"}]
+      minimum: {share: "0.005", gross_from: 120000, waived_upto: 5000}
+      source: https://www.rd.go.th/5938.html
+assets:
+  source: https://www.rd.go.th/2369.html
+  small_asset_limit: null
+  classes:
+    computer: {method: straight-line, life_years: 3}
+    equipment: {method: straight-line, rate: "0.20"}
+    vehicle: {method: straight-line, rate: "0.20", tax_cost_limit: 1000000}
+    building: {method: straight-line, rate: "0.05"}
+    leasehold: {method: straight-line, rate: "0.20", note: or over the lease}
+    intangible: {method: straight-line, rate: "0.10", note: "10% when the use has no time limit, else over the time; ask"}
+    land: {method: none}
+stock: {allowed: [fifo, average], lifo: not allowed for books, source: "https://acpro-std.tfac.or.th", checked: search}
+documents:
+  tax-invoice: {source: "https://www.rd.go.th/5208.html"}
+  receipt: {source: "https://www.rd.go.th/5203.html"}
+calendar:   # online = the later day for filing and paying on the internet. The notice covers legal due days to 2027-01-31 only
+  - {id: th-pp30, title: "VAT return PP.30", th: "ยื่น ภ.พ.30", period: month, when: {vat_registered: true}, due: {months: 1, day: 15}, online: {due: {months: 1, day: 23}, until: 2027-01-31}, source: "https://www.rd.go.th/5207.html", note: "ยื่นแม้เดือนนั้นไม่มียอดขาย"}
+  - {id: th-pp36, title: "VAT on services from abroad PP.36", th: "ยื่น ภ.พ.36 บริการจากต่างประเทศ", period: month, when: {buys_foreign_services: true}, due: {months: 1, day: 7}, online: {due: {months: 1, day: 15}, until: 2027-01-31}, source: "https://www.rd.go.th/5207.html"}
+  - {id: th-withholding, title: "Withholding PND.1, 3 and 53", th: "นำส่งภาษีหัก ณ ที่จ่าย ภ.ง.ด.1/3/53", period: month, when: {withholds: true}, due: {months: 1, day: 7}, online: {due: {months: 1, day: 15}, until: 2027-01-31}, source: "https://www.rd.go.th/fileadmin/user_upload/kormor/newlaw/mofexpandfornet7A.pdf"}
+  - {id: th-social-security, title: "Social security contributions", th: "นำส่งประกันสังคมลูกจ้าง", period: month, when: {employer: true}, due: {months: 1, day: 15}, source: "https://www.mol.go.th", note: "การขยายเวลาจ่ายทางอิเล็กทรอนิกส์ยังไม่ยืนยัน"}
+  - {id: th-pnd1k, title: "Yearly payroll return PND.1 Kor", th: "ยื่น ภ.ง.ด.1ก", period: year, year_end: "12-31", when: {employer: true}, due: {months: 2, day: last}, online: {due: {fixed: "03-08", years: 1}, until: 2027-01-31}, source: "https://www.rd.go.th/fileadmin/user_upload/kormor/newlaw/mofexpandfornet7A.pdf"}
+  - {id: th-pnd90, title: "Personal income tax PND.90", th: "ยื่นภาษีเงินได้บุคคล ภ.ง.ด.90", period: year, year_end: "12-31", when: {legal_form: sole}, due: {months: 3, day: last}, online: {due: {fixed: "04-08", years: 1}, until: 2027-01-31}, source: "https://www.rd.go.th/558.html", note: "ยังไม่พบประกาศขยายวันยื่นออนไลน์ของปีนี้ ดูใหม่ในเดือน ม.ค."}
+  - {id: th-pnd94, title: "Half-year personal income tax PND.94", th: "ยื่นภาษีครึ่งปี ภ.ง.ด.94", period: year, year_end: "06-30", when: {legal_form: sole}, due: {months: 3, day: last}, online: {due: {fixed: "10-08"}, until: 2027-01-31}, source: "https://www.rd.go.th/558.html", note: "เมื่อเงินได้ 40(5)-(8) ครึ่งปีแรกเกิน 60,000 บาท (โสด)"}
+  - {id: th-pnd51, title: "Half-year company income tax PND.51", th: "ยื่นภาษีนิติบุคคลครึ่งปี ภ.ง.ด.51", period: half, first_half_only: true, when: {legal_form: company}, due: {months: 2}, online: {due: {months: 2, plus_days: 8}, until: 2027-01-31}, source: "https://www.rd.go.th/5939.html"}
+  - {id: th-pnd50, title: "Company income tax PND.50", th: "ยื่นภาษีนิติบุคคล ภ.ง.ด.50", period: year, when: {legal_form: company}, due: {days: 150}, online: {due: {days: 158}, until: 2027-01-31}, source: "https://www.rd.go.th/5939.html"}
+  - {id: th-financial-statements, title: "Financial statements to DBD", th: "ส่งงบการเงินกรมพัฒนาธุรกิจการค้า", period: year, when: {legal_form: company}, due: {months: 5}, source: "https://www.dbd.go.th", checked: search, note: "บริษัท: ประชุมอนุมัติใน 4 เดือน แล้วส่งใน 1 เดือนหลังประชุม"}
+  - {id: th-vat-registration, title: "Register for VAT", th: "จดทะเบียนภาษีมูลค่าเพิ่ม", event: "ภายใน 30 วันนับแต่วันที่รายรับเกิน 1.8 ล้านบาท", when: {vat_registered: false}, source: "https://www.rd.go.th/5208.html"}

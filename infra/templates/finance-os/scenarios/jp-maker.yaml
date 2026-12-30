@@ -1,0 +1,12 @@
+# A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
+company: {name: "Example Works K.K. (made up)", business_type: manufacturing, country: JP, legal_form: company, vat_registered: true, items: {steel: {account: 1450}, box: {account: 1470}}}
+year: [2026-01-01, 2026-12-31]
+events:
+  - {kind: capital, date: 2026-09-01, amount: 5000000, id: capital}
+  - {kind: asset, date: 2026-10-01, id: press, class: equipment, net: 600000, vat: standard}
+  - {kind: purchase, date: 2026-10-05, doc: STEEL-1, party: Steel shop, paid: bank, lines: [{item: steel, qty: 1000, net: 500000, vat: standard}]}
+  - {kind: payroll, date: 2026-10-31, id: pay-10, gross: 300000, tax: 10000, direct: true}
+  - {kind: purchase, date: 2026-10-31, doc: POWER-10, party: Power company, paid: bank, lines: [{net: 100000, account: 5030, vat: standard}]}
+  - {kind: produce, date: 2026-10-31, doc: RUN-10, item: box, qty: 800, materials: {steel: 800}, labour: 300000, overhead: 100000}
+  - {kind: sale, date: 2026-11-10, doc: INV-1, due: 2026-12-31, party: Wholesaler, unit: boxes, lines: [{item: box, qty: 600, price: 2000}]}
+expected: {revenue: 1200000, before_tax: 570000, tax: 85500, cash: 3390000, receivable: 1320000, payable: 0, vat_payable: 0}

@@ -1,0 +1,57 @@
+# United Kingdom. Read on 2026-12-31. Not legal or tax advice, and not yet checked by an accountant.
+country: GB
+name: United Kingdom
+th: สหราชอาณาจักร
+currency: GBP
+read_on: 2026-12-31
+tax_year_end: "12-31"
+weekend_rule: none   # a payment must arrive on the last working day before; a VAT deadline does not move
+retention_years: 6
+retention_source: https://www.gov.uk/running-a-limited-company/company-and-accounting-records
+vat:
+  name: VAT
+  period: quarter
+  service_tax_point: invoice
+  reverse_charge_services: registered
+  rates:
+    standard: [{from: 2011-01-04, rate: "0.20", source: "https://www.gov.uk/vat-rates"}]
+    reduced: [{from: 2011-01-04, rate: "0.05", source: "https://www.gov.uk/vat-rates"}]
+  threshold: [{amount: 90000, period: any 12 months, source: "https://www.gov.uk/register-for-vat"}]
+withholding: {}
+income_tax:
+  company:
+    - until: 2027-03-31
+      rate: "0.25"
+      marginal_relief: {lower: 50000, upper: 250000, small_rate: "0.19", fraction: "0.015"}
+      source: https://www.gov.uk/corporation-tax-rates
+      note: the limits are shared by associated companies and cut for a short period
+  person:
+    - until: 2027-04-05
+      bands: [{upto: 12570, rate: "0"}, {upto: 50270, rate: "0.20"}, {upto: 125140, rate: "0.40"}, {rate: "0.45"}]
+      income_limit: 100000   # above it the free amount shrinks: not computed here
+      source: https://www.gov.uk/income-tax-rates
+      note: not Scotland; National Insurance is separate
+assets:
+  source: https://www.gov.uk/work-out-capital-allowances/rates-and-pools
+  small_asset_limit: null
+  tax_note: books use the useful life; tax uses capital allowances (yearly investment allowance 100% to GBP 1,000,000, main pool 14% from April 2026)
+  classes:
+    computer: {method: straight-line, life_years: 3}
+    equipment: {method: straight-line, life_years: 5}
+    vehicle: {method: straight-line, life_years: 5}
+    building: {method: straight-line, life_years: 50}
+    leasehold: {method: straight-line, life_years: 10, note: or over the lease}
+    intangible: {method: straight-line, life_years: 5}
+    land: {method: none}
+stock: {allowed: [fifo, average], lifo: not accepted, source: "https://www.gov.uk/hmrc-internal-manuals/business-income-manual/bim33115"}
+documents:
+  tax-invoice: {source: "https://www.gov.uk/guidance/vat-guide-notice-700", simplified_upto: 250}
+calendar:
+  - {id: gb-vat, title: "VAT return and payment", th: "ยื่นและจ่าย VAT", period: quarter, when: {vat_registered: true}, due: {months: 1, plus_days: 7}, source: "https://www.gov.uk/submit-vat-return"}
+  - {id: gb-self-assessment, title: "Self Assessment return and balancing payment", th: "ยื่นและจ่ายภาษีบุคคล", period: year, year_end: "04-05", when: {legal_form: sole}, due: {fixed: "01-31", years: 1}, source: "https://www.gov.uk/self-assessment-tax-returns/deadlines", note: "เงินต้องถึงในวันทำการก่อนหน้า ถ้าตรงวันหยุด (ยกเว้น Faster Payments)"}
+  - {id: gb-payment-on-account, title: "Second payment on account", th: "จ่ายภาษีบุคคลล่วงหน้างวดสอง", period: year, year_end: "04-05", when: {legal_form: sole}, due: {fixed: "07-31"}, source: "https://www.gov.uk/understand-self-assessment-bill/payments-on-account"}
+  - {id: gb-mtd, title: "Making Tax Digital quarterly update", th: "ส่งข้อมูลภาษีรายไตรมาส (MTD)", period: quarter, year_end: "04-05", from: 2026-04-06, when: {legal_form: sole, mtd_income_tax: true}, due: {months: 1, day: 7}, source: "https://www.gov.uk/guidance/use-making-tax-digital-for-income-tax/send-quarterly-updates", note: "รายได้เกิน 50,000 ปอนด์เริ่ม 2026 เกิน 30,000 เริ่ม 2027 เกิน 20,000 เริ่ม 2028"}
+  - {id: gb-corporation-tax, title: "Pay corporation tax", th: "จ่ายภาษีบริษัท", period: year, when: {legal_form: company}, due: {months: 9, plus_days: 1}, source: "https://www.gov.uk/prepare-file-annual-accounts-for-limited-company"}
+  - {id: gb-accounts, title: "Accounts to Companies House", th: "ส่งงบการเงิน Companies House", period: year, when: {legal_form: company}, due: {months: 9}, source: "https://www.gov.uk/prepare-file-annual-accounts-for-limited-company"}
+  - {id: gb-ct600, title: "Company tax return CT600", th: "ยื่นแบบภาษีบริษัท CT600", period: year, when: {legal_form: company}, due: {months: 12}, source: "https://www.gov.uk/prepare-file-annual-accounts-for-limited-company"}
+  - {id: gb-vat-registration, title: "Register for VAT", th: "จดทะเบียน VAT", event: "ภายใน 30 วันหลังสิ้นเดือนที่ยอดขาย 12 เดือนเกิน 90,000 ปอนด์", when: {vat_registered: false}, source: "https://www.gov.uk/register-for-vat"}

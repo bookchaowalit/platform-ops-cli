@@ -1,0 +1,674 @@
+{
+ "format": "yaekchin-backup",
+ "version": 4,
+ "madeAt": "2026-12-30T18:02:23.335Z",
+ "data": {
+  "kv": [
+   {
+    "id": "seller",
+    "name": "ร้านตัวอย่าง (จำลอง)",
+    "address": "99 ถนนสมมติ",
+    "taxId": "1234567890121",
+    "branch": "00000",
+    "phone": "",
+    "vatRegistered": true,
+    "promptPay": "",
+    "footer": ""
+   }
+  ],
+  "parties": [
+   {
+    "name": "บริษัทขนส่งสมมติ",
+    "address": "2 ซอยสมมติ",
+    "taxId": "1234567890121",
+    "branch": "00000",
+    "phone": "",
+    "id": "646113db-7a0a-4bb3-98d1-be5418efbd8a"
+   },
+   {
+    "name": "ลูกค้าสมมติ",
+    "address": "1 ซอยสมมติ",
+    "taxId": "",
+    "branch": "00000",
+    "phone": "",
+    "id": "d0b79734-8fff-4dc8-a3cb-2c410009c386"
+   }
+  ],
+  "products": [
+   {
+    "id": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "sku": "EX-1",
+    "name": "เมล็ดกาแฟ",
+    "unit": "ถุง",
+    "price": 21400,
+    "min": 1000
+   }
+  ],
+  "docs": [
+   {
+    "id": "0186fa06-fc78-491d-a60a-94ca97f1418a",
+    "type": "invoice",
+    "status": "void",
+    "number": "INV202612-0004",
+    "date": "2026-12-10",
+    "dueDate": "",
+    "buyer": {
+     "name": "ลูกค้าสมมติ",
+     "address": "1 ซอยสมมติ",
+     "taxId": "",
+     "branch": "00000",
+     "phone": "",
+     "id": "d0b79734-8fff-4dc8-a3cb-2c410009c386"
+    },
+    "lines": [
+     {
+      "id": "g",
+      "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+      "name": "เมล็ดกาแฟ",
+      "unit": "ถุง",
+      "qty": 5000,
+      "price": 20000
+     }
+    ],
+    "discount": 0,
+    "vatMode": "exclusive",
+    "whtBp": 0,
+    "taxInvoice": true,
+    "note": "",
+    "updatedAt": "2026-12-30T18:02:23.320Z",
+    "seller": {
+     "id": "seller",
+     "name": "ร้านตัวอย่าง (จำลอง)",
+     "address": "99 ถนนสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "vatRegistered": true,
+     "promptPay": "",
+     "footer": ""
+    },
+    "issuedAt": "2026-12-30T18:02:23.318Z",
+    "voidReason": "ราคาผิด"
+   },
+   {
+    "id": "15e6f683-8e0e-41da-b5ba-29827e85d57c",
+    "type": "invoice",
+    "status": "draft",
+    "number": "",
+    "date": "2026-12-10",
+    "dueDate": "",
+    "buyer": {
+     "name": "ลูกค้าสมมติ",
+     "address": "1 ซอยสมมติ",
+     "taxId": "",
+     "branch": "00000",
+     "phone": ""
+    },
+    "lines": [
+     {
+      "id": "g",
+      "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+      "name": "เมล็ดกาแฟ",
+      "unit": "ถุง",
+      "qty": 5000,
+      "price": 20000
+     }
+    ],
+    "discount": 0,
+    "vatMode": "exclusive",
+    "whtBp": 0,
+    "taxInvoice": false,
+    "note": "",
+    "updatedAt": "2026-12-30T18:02:23.321Z"
+   },
+   {
+    "id": "33f1fbfc-a031-4f48-97e5-ce02cfbb7876",
+    "type": "quotation",
+    "status": "issued",
+    "number": "QT202612-0001",
+    "date": "2026-12-10",
+    "dueDate": "",
+    "buyer": {
+     "name": "ลูกค้าสมมติ",
+     "address": "1 ซอยสมมติ",
+     "taxId": "",
+     "branch": "00000",
+     "phone": "",
+     "id": "d0b79734-8fff-4dc8-a3cb-2c410009c386"
+    },
+    "lines": [
+     {
+      "id": "g",
+      "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+      "name": "เมล็ดกาแฟ",
+      "unit": "ถุง",
+      "qty": 5000,
+      "price": 20000
+     }
+    ],
+    "discount": 0,
+    "vatMode": "exclusive",
+    "whtBp": 0,
+    "taxInvoice": false,
+    "note": "",
+    "updatedAt": "2026-12-30T18:02:23.311Z",
+    "seller": {
+     "id": "seller",
+     "name": "ร้านตัวอย่าง (จำลอง)",
+     "address": "99 ถนนสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "vatRegistered": true,
+     "promptPay": "",
+     "footer": ""
+    },
+    "issuedAt": "2026-12-30T18:02:23.311Z"
+   },
+   {
+    "id": "a9cc2f1b-0e29-448c-a749-ee394e50966b",
+    "type": "receipt",
+    "status": "issued",
+    "number": "RC202612-0001",
+    "date": "2026-12-31",
+    "dueDate": "",
+    "buyer": {
+     "name": "ลูกค้าสมมติ",
+     "address": "1 ซอยสมมติ",
+     "taxId": "",
+     "branch": "00000",
+     "phone": "",
+     "id": "d0b79734-8fff-4dc8-a3cb-2c410009c386"
+    },
+    "lines": [
+     {
+      "id": "f01624b3-34d4-4b47-bb49-51e39e13fd7b",
+      "name": "สอนชงกาแฟ",
+      "unit": "ครั้ง",
+      "qty": 1000,
+      "price": 1000000
+     }
+    ],
+    "discount": 0,
+    "vatMode": "exclusive",
+    "whtBp": 300,
+    "taxInvoice": true,
+    "note": "",
+    "updatedAt": "2026-12-30T18:02:23.316Z",
+    "sourceId": "c7c2334d-5c07-4dc6-8729-c9622e59cc89",
+    "seller": {
+     "id": "seller",
+     "name": "ร้านตัวอย่าง (จำลอง)",
+     "address": "99 ถนนสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "vatRegistered": true,
+     "promptPay": "",
+     "footer": ""
+    },
+    "issuedAt": "2026-12-30T18:02:23.316Z"
+   },
+   {
+    "id": "c238fedd-dfd7-419a-8960-928d17fb3b4c",
+    "type": "invoice",
+    "status": "issued",
+    "number": "INV202612-0001",
+    "date": "2026-12-10",
+    "dueDate": "2026-12-20",
+    "buyer": {
+     "name": "ลูกค้าสมมติ",
+     "address": "1 ซอยสมมติ",
+     "taxId": "",
+     "branch": "00000",
+     "phone": "",
+     "id": "d0b79734-8fff-4dc8-a3cb-2c410009c386"
+    },
+    "lines": [
+     {
+      "id": "g",
+      "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+      "name": "เมล็ดกาแฟ",
+      "unit": "ถุง",
+      "qty": 5000,
+      "price": 20000
+     }
+    ],
+    "discount": 0,
+    "vatMode": "exclusive",
+    "whtBp": 0,
+    "taxInvoice": true,
+    "note": "",
+    "updatedAt": "2026-12-30T18:02:23.314Z",
+    "seller": {
+     "id": "seller",
+     "name": "ร้านตัวอย่าง (จำลอง)",
+     "address": "99 ถนนสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "vatRegistered": true,
+     "promptPay": "",
+     "footer": ""
+    },
+    "issuedAt": "2026-12-30T18:02:23.314Z"
+   },
+   {
+    "id": "c7c2334d-5c07-4dc6-8729-c9622e59cc89",
+    "type": "invoice",
+    "status": "issued",
+    "number": "INV202612-0002",
+    "date": "2026-12-10",
+    "dueDate": "",
+    "buyer": {
+     "name": "ลูกค้าสมมติ",
+     "address": "1 ซอยสมมติ",
+     "taxId": "",
+     "branch": "00000",
+     "phone": "",
+     "id": "d0b79734-8fff-4dc8-a3cb-2c410009c386"
+    },
+    "lines": [
+     {
+      "id": "w",
+      "name": "สอนชงกาแฟ",
+      "unit": "ครั้ง",
+      "qty": 1000,
+      "price": 1000000
+     }
+    ],
+    "discount": 0,
+    "vatMode": "exclusive",
+    "whtBp": 300,
+    "taxInvoice": false,
+    "note": "",
+    "updatedAt": "2026-12-30T18:02:23.315Z",
+    "seller": {
+     "id": "seller",
+     "name": "ร้านตัวอย่าง (จำลอง)",
+     "address": "99 ถนนสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "vatRegistered": true,
+     "promptPay": "",
+     "footer": ""
+    },
+    "issuedAt": "2026-12-30T18:02:23.315Z"
+   },
+   {
+    "id": "c99406a7-0d85-4d04-b514-6630718d8bff",
+    "type": "invoice",
+    "status": "issued",
+    "number": "INV202612-0003",
+    "date": "2026-12-10",
+    "dueDate": "2026-12-25",
+    "buyer": {
+     "name": "ลูกค้าสมมติ",
+     "address": "1 ซอยสมมติ",
+     "taxId": "",
+     "branch": "00000",
+     "phone": "",
+     "id": "d0b79734-8fff-4dc8-a3cb-2c410009c386"
+    },
+    "lines": [
+     {
+      "id": "w",
+      "name": "สอนชงกาแฟ",
+      "unit": "ครั้ง",
+      "qty": 1000,
+      "price": 1000000
+     }
+    ],
+    "discount": 0,
+    "vatMode": "exclusive",
+    "whtBp": 0,
+    "taxInvoice": false,
+    "note": "",
+    "updatedAt": "2026-12-30T18:02:23.317Z",
+    "seller": {
+     "id": "seller",
+     "name": "ร้านตัวอย่าง (จำลอง)",
+     "address": "99 ถนนสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "vatRegistered": true,
+     "promptPay": "",
+     "footer": ""
+    },
+    "issuedAt": "2026-12-30T18:02:23.317Z"
+   }
+  ],
+  "counters": [
+   {
+    "id": "INV202612",
+    "last": 4
+   },
+   {
+    "id": "PS202612",
+    "last": 3
+   },
+   {
+    "id": "QT202612",
+    "last": 1
+   },
+   {
+    "id": "RC202612",
+    "last": 1
+   },
+   {
+    "id": "WT202612",
+    "last": 1
+   },
+   {
+    "id": "last:invoice",
+    "date": "2026-12-10"
+   },
+   {
+    "id": "last:quotation",
+    "date": "2026-12-10"
+   },
+   {
+    "id": "last:receipt",
+    "date": "2026-12-31"
+   }
+  ],
+  "balances": [
+   {
+    "id": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "qty": 21000,
+    "value": 231000,
+    "lastCost": 11000
+   }
+  ],
+  "moves": [
+   {
+    "id": "25b3ef97-2232-46e1-b260-5eb3e81f1887",
+    "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "kind": "sale-void",
+    "qty": 5000,
+    "value": 55000,
+    "after": 25000,
+    "date": "2026-12-31",
+    "at": "2026-12-30T18:02:23.320Z",
+    "note": "ยกเลิก INV202612-0004",
+    "docId": "0186fa06-fc78-491d-a60a-94ca97f1418a"
+   },
+   {
+    "id": "4bbd59c2-4e19-4de9-a986-346e15c3c0da",
+    "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "kind": "sale",
+    "qty": -1000,
+    "value": -11000,
+    "after": 21000,
+    "date": "2026-12-31",
+    "at": "2026-12-30T18:02:23.326Z",
+    "note": "PS202612-0003",
+    "docId": "PS202612-0003"
+   },
+   {
+    "id": "54f5ae96-ed16-4fc0-bcd5-48fd734e709a",
+    "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "kind": "sale",
+    "qty": -5000,
+    "value": -55000,
+    "after": 25000,
+    "date": "2026-12-10",
+    "at": "2026-12-30T18:02:23.314Z",
+    "note": "INV202612-0001",
+    "docId": "c238fedd-dfd7-419a-8960-928d17fb3b4c"
+   },
+   {
+    "id": "59612e2b-5277-49b5-bc93-6e2d71892b2d",
+    "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "kind": "count",
+    "qty": -1000,
+    "value": -11000,
+    "after": 21000,
+    "date": "2026-12-31",
+    "at": "2026-12-30T18:02:23.327Z",
+    "note": ""
+   },
+   {
+    "id": "6a707808-bc04-4182-a962-ac003598955b",
+    "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "kind": "sale-void",
+    "qty": 1000,
+    "value": 11000,
+    "after": 22000,
+    "date": "2026-12-31",
+    "at": "2026-12-30T18:02:23.327Z",
+    "note": "ยกเลิก PS202612-0003",
+    "docId": "PS202612-0003"
+   },
+   {
+    "id": "6c23478d-b538-4a97-81bc-e48e2aac37f2",
+    "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "kind": "in",
+    "qty": 10000,
+    "value": 130000,
+    "after": 30000,
+    "date": "2026-12-02",
+    "at": "2026-12-30T18:02:23.310Z",
+    "note": ""
+   },
+   {
+    "id": "8261b0c8-1e81-45a5-9205-02b26f81d6c3",
+    "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "kind": "sale",
+    "qty": -5000,
+    "value": -55000,
+    "after": 20000,
+    "date": "2026-12-10",
+    "at": "2026-12-30T18:02:23.318Z",
+    "note": "INV202612-0004",
+    "docId": "0186fa06-fc78-491d-a60a-94ca97f1418a"
+   },
+   {
+    "id": "a6112714-52fa-46c9-b0eb-a937286990d8",
+    "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "kind": "sale",
+    "qty": -1000,
+    "value": -11000,
+    "after": 22000,
+    "date": "2026-12-31",
+    "at": "2026-12-30T18:02:23.325Z",
+    "note": "PS202612-0002",
+    "docId": "PS202612-0002"
+   },
+   {
+    "id": "bf4b2702-62c3-4704-bb4d-b361c4a64a6e",
+    "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "kind": "sale",
+    "qty": -2000,
+    "value": -22000,
+    "after": 23000,
+    "date": "2026-12-31",
+    "at": "2026-12-30T18:02:23.324Z",
+    "note": "PS202612-0001",
+    "docId": "PS202612-0001"
+   },
+   {
+    "id": "c3cd096f-30b7-4822-bc0b-612be2b4bb9f",
+    "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+    "kind": "in",
+    "qty": 20000,
+    "value": 200000,
+    "after": 20000,
+    "date": "2026-12-01",
+    "at": "2026-12-30T18:02:23.307Z",
+    "note": ""
+   }
+  ],
+  "certs": [
+   {
+    "date": "2026-12-15",
+    "payeeType": "company",
+    "lines": [
+     {
+      "id": "c",
+      "kind": "transport",
+      "detail": "ส่งของ",
+      "amount": 200000,
+      "rateBp": 100
+     }
+    ],
+    "payee": {
+     "name": "บริษัทขนส่งสมมติ",
+     "address": "2 ซอยสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "id": "646113db-7a0a-4bb3-98d1-be5418efbd8a"
+    },
+    "id": "6760d1cd-286e-41ec-8ce3-14636d336e6e",
+    "status": "issued",
+    "number": "WT202612-0001",
+    "issuedOn": "2026-12-31",
+    "payer": {
+     "id": "seller",
+     "name": "ร้านตัวอย่าง (จำลอง)",
+     "address": "99 ถนนสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "vatRegistered": true,
+     "promptPay": "",
+     "footer": ""
+    },
+    "updatedAt": "2026-12-30T18:02:23.334Z"
+   }
+  ],
+  "staff": [],
+  "workdays": [],
+  "leaves": [],
+  "timeSettings": [],
+  "posSales": [
+   {
+    "id": "PS202612-0001",
+    "status": "paid",
+    "date": "2026-12-31",
+    "at": "2026-12-30T18:02:23.323Z",
+    "shiftId": "cd23db97-bf5f-478f-895d-11932f2f4262",
+    "cartId": "84b06443-7eb7-4a40-b582-7b484174a8ce",
+    "lines": [
+     {
+      "id": "7763c487-fb8d-49ad-bb9c-bf4d0f37ef98",
+      "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+      "name": "เมล็ดกาแฟ",
+      "unit": "ถุง",
+      "qty": 2000,
+      "price": 21400
+     }
+    ],
+    "discount": 0,
+    "vatMode": "inclusive",
+    "pay": "cash",
+    "received": 42800,
+    "seller": {
+     "id": "seller",
+     "name": "ร้านตัวอย่าง (จำลอง)",
+     "address": "99 ถนนสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "vatRegistered": true,
+     "footer": ""
+    }
+   },
+   {
+    "id": "PS202612-0002",
+    "status": "paid",
+    "date": "2026-12-31",
+    "at": "2026-12-30T18:02:23.324Z",
+    "shiftId": "cd23db97-bf5f-478f-895d-11932f2f4262",
+    "cartId": "07fa1cbd-22d4-4927-9140-14334c3217b3",
+    "lines": [
+     {
+      "id": "a0148b72-8695-4873-8290-368e8910de4f",
+      "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+      "name": "เมล็ดกาแฟ",
+      "unit": "ถุง",
+      "qty": 1000,
+      "price": 21400
+     }
+    ],
+    "discount": 0,
+    "vatMode": "inclusive",
+    "pay": "promptpay",
+    "received": 21400,
+    "seller": {
+     "id": "seller",
+     "name": "ร้านตัวอย่าง (จำลอง)",
+     "address": "99 ถนนสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "vatRegistered": true,
+     "footer": ""
+    }
+   },
+   {
+    "id": "PS202612-0003",
+    "status": "void",
+    "date": "2026-12-31",
+    "at": "2026-12-30T18:02:23.325Z",
+    "shiftId": "cd23db97-bf5f-478f-895d-11932f2f4262",
+    "cartId": "7c8faa8f-32ef-4b0b-b161-7b1f2f1dbe8b",
+    "lines": [
+     {
+      "id": "ae9139dc-877f-4c71-b3d2-0fd1473056fc",
+      "productId": "9b7d3d21-cc5a-4a98-9ff4-8929c9703473",
+      "name": "เมล็ดกาแฟ",
+      "unit": "ถุง",
+      "qty": 1000,
+      "price": 21400
+     }
+    ],
+    "discount": 0,
+    "vatMode": "inclusive",
+    "pay": "cash",
+    "received": 21400,
+    "seller": {
+     "id": "seller",
+     "name": "ร้านตัวอย่าง (จำลอง)",
+     "address": "99 ถนนสมมติ",
+     "taxId": "1234567890121",
+     "branch": "00000",
+     "phone": "",
+     "vatRegistered": true,
+     "footer": ""
+    },
+    "voidReason": "ลูกค้าคืน",
+    "voidedAt": "2026-12-30T18:02:23.327Z",
+    "voidShiftId": "cd23db97-bf5f-478f-895d-11932f2f4262",
+    "refund": "cash"
+   }
+  ],
+  "shifts": [
+   {
+    "id": "cd23db97-bf5f-478f-895d-11932f2f4262",
+    "status": "open",
+    "openedAt": "2026-12-30T18:02:23.321Z",
+    "shop": "ร้านตัวอย่าง (จำลอง)",
+    "float": 50000,
+    "cash": [],
+    "tally": {
+     "bills": 3,
+     "voids": 1,
+     "taken": {
+      "cash": 64200,
+      "promptpay": 21400,
+      "other": 0
+     },
+     "refunded": {
+      "cash": 21400,
+      "promptpay": 0,
+      "other": 0
+     }
+    }
+   }
+  ]
+ }
+}

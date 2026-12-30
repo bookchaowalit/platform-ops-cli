@@ -1,0 +1,10 @@
+# A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
+company: {name: "Example Templates Inc. (made up)", business_type: digital-products, country: US, legal_form: company, vat_registered: true}
+year: [2026-01-01, 2026-12-31]
+events:
+  - {kind: capital, date: 2026-10-01, amount: 1000, id: capital}
+  - {kind: sale, date: 2026-11-01, doc: MKT-1, party: Marketplace buyers, unit: downloads, paid: platform, fee: 8000, lines: [{net: 100000, vat: outside}]}
+  - {kind: payout, date: 2026-11-15, id: payout-1, amount: 90000}
+  - {kind: sale, date: 2026-11-20, doc: KIT-1, party: California buyer, unit: printed kits, paid: bank, lines: [{net: 1000}]}
+  - {kind: purchase, date: 2026-12-01, doc: SOFT-1, party: Software shop, paid: bank, lines: [{net: 2000, account: 5300, vat: standard}]}
+expected: {revenue: 101000, before_tax: 90855, tax: "19079.55", cash: "89927.50", receivable: 0, payable: 0, vat_payable: "72.50"}

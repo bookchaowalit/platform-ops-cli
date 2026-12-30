@@ -1,0 +1,53 @@
+# Japan. Read on 2026-12-31. Not legal or tax advice, and not yet checked by an accountant.
+country: JP
+name: Japan
+th: ญี่ปุ่น
+currency: JPY
+read_on: 2026-12-31
+tax_year_end: "12-31"
+weekend_rule: next
+retention_years: 7   # 10 for the books of a loss year
+retention_source: https://www.nta.go.jp/taxes/shiraberu/taxanswer/hojin/5930.htm
+vat:
+  name: Consumption tax
+  period: year
+  service_tax_point: invoice
+  reverse_charge_services: none   # skipped for now by a buyer with 95% or more taxable sales
+  rates:
+    standard: [{from: 2019-10-01, rate: "0.10", source: "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6303.htm"}]
+    reduced: [{from: 2019-10-01, until: 2027-03-31, rate: "0.08", source: "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6303.htm", note: "food; a lower rate starts on 2027-04-01 and must be read again before use"}]
+  threshold: [{amount: 10000000, period: two years before, source: "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6501.htm"}]
+withholding: {}
+income_tax:
+  company:
+    - until: 2027-03-31
+      rate: "0.232"
+      small_bands: [{upto: 8000000, rate: "0.15"}, {rate: "0.232"}]
+      small_when: capital up to 100 million yen
+      source: https://www.nta.go.jp/taxes/shiraberu/taxanswer/hojin/5759.htm
+      note: national tax only; local taxes are separate, and the day the 15% rate ends was not confirmed
+  person:
+    - bands: [{upto: 1950000, rate: "0.05"}, {upto: 3300000, rate: "0.10"}, {upto: 6950000, rate: "0.20"}, {upto: 9000000, rate: "0.23"}, {upto: 18000000, rate: "0.33"}, {upto: 40000000, rate: "0.40"}, {rate: "0.45"}]
+      source: https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/2260.htm
+      note: a surtax of 2.1% of the tax and the local tax are separate
+assets:
+  source: https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/2100.htm
+  small_asset_limit: 100000
+  classes:
+    computer: {method: straight-line, life_years: 4, prorate: month, note: usual life; not confirmed on the official page}
+    equipment: {method: straight-line, life_years: 5, prorate: month}
+    vehicle: {method: straight-line, life_years: 6, prorate: month}
+    building: {method: straight-line, life_years: 47, prorate: month}
+    leasehold: {method: straight-line, life_years: 10, prorate: month}
+    intangible: {method: straight-line, life_years: 5, prorate: month}
+    land: {method: none}
+stock: {allowed: [fifo, average], lifo: removed in 2009, source: "https://www.nta.go.jp/law/tsutatsu/kihon/hojin/kaisei/091228/pdf/02.pdf", checked: search}
+documents:
+  tax-invoice: {source: "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6625.htm"}
+calendar:
+  - {id: jp-income-tax, title: "Personal income tax return", th: "ยื่นภาษีบุคคล", period: year, year_end: "12-31", when: {legal_form: sole}, due: {fixed: "03-15", years: 1}, source: "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/2024.htm"}
+  - {id: jp-consumption-person, title: "Consumption tax return, person", th: "ยื่นภาษีการบริโภค (บุคคล)", period: year, year_end: "12-31", when: {legal_form: sole, vat_registered: true}, due: {fixed: "03-31", years: 1}, source: "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6601.htm"}
+  - {id: jp-consumption-company, title: "Consumption tax return, company", th: "ยื่นภาษีการบริโภค (บริษัท)", period: year, when: {legal_form: company, vat_registered: true}, due: {months: 2}, source: "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shohi/6601.htm"}
+  - {id: jp-corporate-tax, title: "Corporate tax return", th: "ยื่นภาษีบริษัท", period: year, when: {legal_form: company}, due: {months: 2}, source: "https://www.nta.go.jp/publication/pamph/hojin/aramashi2026/pdf/01-03.pdf", checked: search}
+  - {id: jp-prepay-1, title: "Income tax prepayment, first", th: "จ่ายภาษีบุคคลล่วงหน้างวดแรก", period: year, year_end: "12-31", when: {legal_form: sole}, due: {fixed: "07-31"}, source: "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/2040.htm"}
+  - {id: jp-prepay-2, title: "Income tax prepayment, second", th: "จ่ายภาษีบุคคลล่วงหน้างวดสอง", period: year, year_end: "12-31", when: {legal_form: sole}, due: {fixed: "11-30"}, source: "https://www.nta.go.jp/taxes/shiraberu/taxanswer/shotoku/2040.htm"}

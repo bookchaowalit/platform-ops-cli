@@ -1,0 +1,101 @@
+# Standard chart of accounts. 1 asset, 2 liability, 3 equity, 4 income, 5 expense.
+# Codes that infra/scripts/utils/finance_books.py and finance-ledger-core use keep their code, type and English name.
+# deductible is a hint for the tax pack, never a ruling: yes | limited (a cap or a condition) | no | ask (an accountant).
+version: 1
+accounts:
+  "1000": {name: Cash, th: เงินสด, type: asset, section: current}
+  "1100": {name: Bank, th: เงินฝากธนาคาร, type: asset, section: current}
+  "1200": {name: Accounts receivable, th: ลูกหนี้การค้า, type: asset, section: current}
+  "1205": {name: Allowance for doubtful accounts, th: ค่าเผื่อหนี้สงสัยจะสูญ, type: asset, section: current, contra: true}
+  "1210": {name: Fastwork clearing, th: เงินที่ Fastwork ถืออยู่, type: asset, section: current}
+  "1220": {name: Upwork clearing, th: เงินที่ Upwork ถืออยู่, type: asset, section: current}
+  "1230": {name: Stripe clearing, th: เงินที่ Stripe ถืออยู่, type: asset, section: current}
+  "1240": {name: Other platform clearing, th: เงินที่แพลตฟอร์มอื่นถืออยู่, type: asset, section: current}
+  "1290": {name: Currency exchange clearing, th: บัญชีพักแลกเงิน, type: asset, section: current}
+  "1300": {name: Withholding tax receivable, th: ภาษีถูกหัก ณ ที่จ่าย, type: asset, section: current}
+  "1400": {name: Input VAT, th: ภาษีซื้อ, type: asset, section: current}
+  "1410": {name: Input VAT not yet claimable, th: ภาษีซื้อยังไม่ถึงกำหนด, type: asset, section: current}
+  "1420": {name: Prepaid expenses, th: ค่าใช้จ่ายจ่ายล่วงหน้า, type: asset, section: current}
+  "1430": {name: Advances to suppliers, th: เงินจ่ายล่วงหน้าผู้ขาย, type: asset, section: current}
+  "1440": {name: Contract assets, th: รายได้ค้างรับตามงานที่ทำแล้ว, type: asset, section: current}
+  "1450": {name: Raw materials, th: วัตถุดิบ, type: asset, section: current}
+  "1460": {name: Work in progress, th: งานระหว่างทำ, type: asset, section: current}
+  "1470": {name: Merchandise and finished goods, th: สินค้าคงเหลือ, type: asset, section: current}
+  "1500": {name: Equipment, th: อุปกรณ์, type: asset, section: non-current}
+  "1510": {name: Computers, th: คอมพิวเตอร์, type: asset, section: non-current}
+  "1520": {name: Vehicles, th: ยานพาหนะ, type: asset, section: non-current}
+  "1530": {name: Buildings, th: อาคาร, type: asset, section: non-current}
+  "1540": {name: Leasehold improvements, th: ส่วนปรับปรุงสถานที่เช่า, type: asset, section: non-current}
+  "1550": {name: Land, th: ที่ดิน, type: asset, section: non-current}
+  "1560": {name: Intangible assets, th: สินทรัพย์ไม่มีตัวตน, type: asset, section: non-current}
+  "1590": {name: Accumulated depreciation, th: ค่าเสื่อมราคาสะสม, type: asset, section: non-current, contra: true}
+  "1600": {name: Deposits paid, th: เงินประกันที่จ่ายไป, type: asset, section: non-current}
+
+  "2000": {name: Accounts payable, th: เจ้าหนี้การค้า, type: liability, section: current}
+  "2050": {name: Accrued expenses, th: ค่าใช้จ่ายค้างจ่าย, type: liability, section: current}
+  "2100": {name: Output VAT, th: ภาษีขาย, type: liability, section: current}
+  "2110": {name: Output VAT not yet due, th: ภาษีขายยังไม่ถึงกำหนด, type: liability, section: current}
+  "2120": {name: VAT payable, th: ภาษีมูลค่าเพิ่มค้างชำระ, type: liability, section: current}
+  "2130": {name: Self-assessed VAT payable, th: ภาษีมูลค่าเพิ่มนำส่งแทนผู้ขายต่างประเทศ, type: liability, section: current}
+  "2200": {name: Withholding tax payable, th: ภาษีหัก ณ ที่จ่ายค้างนำส่ง, type: liability, section: current}
+  "2210": {name: Payroll taxes and social security payable, th: ประกันสังคมและภาษีเงินเดือนค้างนำส่ง, type: liability, section: current}
+  "2220": {name: Income tax payable, th: ภาษีเงินได้ค้างจ่าย, type: liability, section: current}
+  "2300": {name: Loans, th: เงินกู้, type: liability, section: non-current}
+  "2400": {name: Customer deposits, th: เงินรับล่วงหน้าจากลูกค้า, type: liability, section: current}
+  "2410": {name: Deferred revenue, th: รายได้รับล่วงหน้า, type: liability, section: current}
+  "2420": {name: Security deposits held, th: เงินประกันที่รับไว้, type: liability, section: non-current}
+  "2900": {name: Suspense, th: รายการที่ยังอธิบายไม่ได้, type: liability, section: current}
+
+  "3000": {name: Owner's capital, th: ทุนเจ้าของหรือทุนเรือนหุ้น, type: equity, section: equity}
+  "3010": {name: Costs paid by the owner, th: ค่าใช้จ่ายที่เจ้าของจ่ายจากบัตรหรือกระเป๋าตัวเอง, type: equity, section: equity}
+  "3100": {name: Retained earnings, th: กำไรสะสม, type: equity, section: equity}
+  "3110": {name: Legal reserve, th: สำรองตามกฎหมาย, type: equity, section: equity}
+  "3200": {name: Drawings, th: เงินที่เจ้าของถอน, type: equity, section: equity, contra: true}
+  "3210": {name: Dividends, th: เงินปันผลจ่าย, type: equity, section: equity, contra: true}
+  "3900": {name: Opening balances, th: ยอดยกมา, type: equity, section: equity}
+
+  "4000": {name: Service revenue, th: รายได้ค่าบริการ, type: income, section: revenue}
+  "4010": {name: Product sales, th: รายได้ขายสินค้า, type: income, section: revenue}
+  "4020": {name: Subscription revenue, th: รายได้ค่าสมาชิก, type: income, section: revenue}
+  "4030": {name: Digital product sales, th: รายได้ขายสินค้าดิจิทัล, type: income, section: revenue}
+  "4040": {name: Rental income, th: รายได้ค่าเช่า, type: income, section: revenue}
+  "4050": {name: Food and beverage sales, th: รายได้ขายอาหารและเครื่องดื่ม, type: income, section: revenue}
+  "4060": {name: Contract work revenue, th: รายได้งานรับเหมา, type: income, section: revenue}
+  "4090": {name: Returns and discounts, th: รับคืนและส่วนลด, type: income, section: revenue, contra: true}
+  "4100": {name: Other income, th: รายได้อื่น, type: income, section: other-income}
+  "4110": {name: Platform discount support, th: ส่วนลดที่แพลตฟอร์มออกให้, type: income, section: revenue}
+  "4120": {name: Exchange gain, th: กำไรจากอัตราแลกเปลี่ยน, type: income, section: other-income}
+  "4130": {name: Gain on disposal, th: กำไรจากการขายสินทรัพย์, type: income, section: other-income}
+
+  "5000": {name: Cost of services, th: ต้นทุนบริการ, type: expense, section: direct}
+  "5010": {name: Cost of goods sold, th: ต้นทุนขาย, type: expense, section: direct}
+  "5020": {name: Direct labour, th: ค่าแรงทางตรง, type: expense, section: direct}
+  "5030": {name: Production overhead, th: ค่าโสหุ้ยการผลิต, type: expense, section: direct}
+  "5040": {name: Freight and delivery, th: ค่าขนส่ง, type: expense, section: direct}
+  "5050": {name: Stock losses and write-downs, th: สินค้าขาดหายและลดมูลค่า, type: expense, section: direct, deductible: ask}
+  "5100": {name: Salaries, th: เงินเดือน, type: expense, section: operating}
+  "5110": {name: Employer social security, th: ประกันสังคมส่วนนายจ้าง, type: expense, section: operating}
+  "5200": {name: Rent, th: ค่าเช่า, type: expense, section: operating}
+  "5210": {name: Utilities, th: ค่าน้ำ ไฟ อินเทอร์เน็ต, type: expense, section: operating}
+  "5220": {name: Repairs and maintenance, th: ค่าซ่อมบำรุง, type: expense, section: operating, deductible: limited}
+  "5230": {name: Insurance, th: ค่าประกันภัย, type: expense, section: operating}
+  "5300": {name: Software and subscriptions, th: ซอฟต์แวร์และค่าสมาชิก, type: expense, section: operating}
+  "5310": {name: Cloud hosting and domains, th: คลาวด์และโดเมน, type: expense, section: operating}
+  "5320": {name: AI services, th: บริการ AI, type: expense, section: operating}
+  "5330": {name: Marketing and advertising, th: การตลาดและโฆษณา, type: expense, section: operating}
+  "5340": {name: Professional fees, th: ค่าบัญชี กฎหมาย และที่ปรึกษา, type: expense, section: operating}
+  "5350": {name: Travel, th: ค่าเดินทาง, type: expense, section: operating}
+  "5360": {name: Entertainment, th: ค่ารับรอง, type: expense, section: operating, deductible: limited}
+  "5370": {name: Office supplies, th: วัสดุสำนักงาน, type: expense, section: operating}
+  "5400": {name: Fees and commissions, th: ค่าธรรมเนียม, type: expense, section: operating}
+  "5410": {name: Platform commission, th: ค่าคอมมิชชันแพลตฟอร์ม, type: expense, section: direct}
+  "5420": {name: Payout and payment fees, th: ค่าโอนและค่ารับชำระเงิน, type: expense, section: direct}
+  "5500": {name: Depreciation and amortisation, th: ค่าเสื่อมราคาและค่าตัดจำหน่าย, type: expense, section: operating, deductible: limited}
+  "5600": {name: Bad debts, th: หนี้สูญ, type: expense, section: operating, deductible: limited}
+  "5700": {name: Interest, th: ดอกเบี้ยจ่าย, type: expense, section: finance}
+  "5710": {name: Exchange loss, th: ขาดทุนจากอัตราแลกเปลี่ยน, type: expense, section: finance}
+  "5720": {name: Loss on disposal, th: ขาดทุนจากการขายสินทรัพย์, type: expense, section: operating}
+  "5800": {name: Income tax, th: ภาษีเงินได้, type: expense, section: tax, deductible: "no"}
+  "5810": {name: Fines and surcharges, th: ค่าปรับและเงินเพิ่ม, type: expense, section: operating, deductible: "no"}
+  "5820": {name: VAT that cannot be claimed, th: ภาษีซื้อที่ขอคืนไม่ได้, type: expense, section: operating, deductible: ask}
+  "5900": {name: Other expenses, th: ค่าใช้จ่ายอื่น, type: expense, section: operating}

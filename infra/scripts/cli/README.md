@@ -43,6 +43,7 @@ lineage ไม่รับ raw payload เอง ดู contract เต็มไ
 | `data-intake-cli.py` | source registry / intake control | `source_registry`, `intake_queue`, `intake_events` |
 | `diary-intake-cli.py` | `life/diary` | restricted lake landing/Bronze + intake lineage |
 | `ledger-cli.py` | CRM ledger API (income-pipeline) | revenue, invoices, clients via `crm_ledger.py`; no SQLite projection |
+| `finance-os-cli.py` | finance books JSON, finance cells (list only), ERP backup file | none; `status --publish` writes its two private pages to the knowledge store. See `infra/templates/finance-os/README.md` |
 | `goals-cli.py` | `operations/goal_events` | `goals`, `goal_tasks` |
 | `habit-tracker.py` | `life/habit_events` | `habits`, `habit_logs` |
 | `routines-cli.py` | `life/routine_events` | `routines`, `routine_logs` |

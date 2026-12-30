@@ -1,0 +1,9 @@
+# Facts about the owner's business that decide which due dates apply. The real one is private:
+# projects/money/finance/operating-system/profile.yaml in the knowledge store. Leave a fact out when it is not known:
+# the page then says "confirm" and does not hide the duty.
+country: TH
+business_type: freelance-service
+facts: {legal_form: sole, vat_registered: false, employer: false}
+budget_status: ร่าง รอเจ้าของอนุมัติ
+done: []   # {id: th-pnd94, period_end: 2026-06-30, status: done, evidence: where the receipt is}
+waiting_owner: []

@@ -1,0 +1,11 @@
+# A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
+company: {name: "Example School Pte. Ltd. (made up)", business_type: education, country: SG, legal_form: company, vat_registered: true, items: {book: {account: 1470}}}
+year: [2026-01-01, 2026-12-31]
+events:
+  - {kind: capital, date: 2026-10-01, amount: 10000, id: capital}
+  - {kind: sale, date: 2026-10-10, doc: TI-001, party: Training client, unit: courses, paid: bank, lines: [{net: 200000}]}
+  - {kind: purchase, date: 2026-11-01, doc: BOOK-1, party: Printer, paid: bank, lines: [{item: book, qty: 100, net: 1000, vat: standard}]}
+  - {kind: sale, date: 2026-11-20, doc: TI-002, party: Students, unit: books, paid: bank, lines: [{item: book, qty: 40, price: 25, account: 4030}]}
+  - {kind: sale, date: 2026-12-01, doc: TI-003, party: Students, unit: courses, paid: bank, lines: [{net: 10000, period: [2026-12-01, 2027-01-31]}]}
+  - {kind: purchase, date: 2026-12-15, doc: TEACH-1, party: Teacher, unit: courses, paid: bank, lines: [{net: 2000, account: 5000}]}
+expected: {revenue: 206000, before_tax: 203600, tax: 17187, cash: 236900, receivable: 0, payable: 0, vat_payable: 18900}

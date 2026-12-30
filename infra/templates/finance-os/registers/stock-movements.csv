@@ -1,0 +1,4 @@
+date,item,kind,quantity,value,reference
+2026-12-01,EX-1,in,10,1000,BILL-118
+2026-12-08,EX-1,out,4,,INV202612-0001
+2026-12-31,EX-1,count,5,,COUNT-2026

@@ -1,0 +1,2 @@
+id,name,class,cost,residual,start,method,life_years,rate,prorate,location,serial,disposed
+PC-001,Example laptop,computer,36000,0,2026-07-01,straight-line,3,,day,office,made-up,

@@ -1,0 +1,21 @@
+# A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
+company: {name: "Example Studio (จำลอง)", business_type: freelance-service, country: TH, legal_form: sole, vat_registered: false, employer: false, withholds: false, buys_foreign_services: true}
+year: [2026-01-01, 2026-12-31]
+closing_rates: {USD: "33.5"}
+events:
+  - {kind: capital, date: 2026-01-05, amount: 50000, id: capital}
+  - {kind: sale, date: 2026-03-10, doc: INV-001, party: Example Cafe Co., unit: web, lines: [{net: 40000}]}
+  - {kind: receipt, date: 2026-03-20, doc: INV-001, withholding: services}
+  - {kind: sale, date: 2026-05-02, doc: PLAT-77, party: Marketplace buyer, unit: seo, paid: platform, fee: 3400, lines: [{net: 20000}]}
+  - {kind: payout, date: 2026-05-09, id: payout-1, amount: 16570, fee: 30}
+  - {kind: sale, date: 2026-11-03, doc: INV-002, due: 2026-11-17, party: Overseas Ltd, unit: web, currency: USD, rate: 35, lines: [{net: 1000}]}
+  - {kind: receipt, date: 2026-11-20, doc: INV-002, amount: 600, rate: "34.5", fee: 100}
+  - {kind: purchase, date: 2026-06-01, doc: HOST-6, party: Foreign Cloud, unit: web, foreign_service: true, paid: owner, lines: [{net: 700, account: 5310}]}
+  - {kind: self_assessed_vat_paid, date: 2026-07-06, doc: PP36-06}
+  - {kind: purchase, date: 2026-10-01, doc: SOFT-1, party: Thai Software, paid: bank, lines: [{net: 2400, account: 5300, period: [2026-10-01, 2027-09-30]}]}
+  - {kind: asset, date: 2026-07-01, id: laptop, class: computer, net: 36000}
+  - {kind: deposit, date: 2026-12-20, doc: DEP-1, party: Example School, net: 5000}
+  - {kind: drawing, date: 2026-12-25, id: draw-1, amount: 10000}
+budget: {"4000": 120000, "5410": 4000, "5310": 700, "5300": 600, "5500": 6000}
+forecast: {reserve: 60000, months: [{month: 2027-01, committed: 13400, likely: 20000, out: 30000}, {month: 2027-02, committed: 15000, likely: 20000, out: 30000}, {month: 2027-03, committed: 0, likely: 40000, out: 30000}]}
+expected: {revenue: 95000, before_tax: "83166.75", tax: null, cash: 82521, receivable: 13400, payable: 0, vat_payable: 0}

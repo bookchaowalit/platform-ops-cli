@@ -1,0 +1,19 @@
+# A made-up company: every name and figure is invented. The figures under expected were worked out by hand, not by the program.
+company: {name: "Example Kitchen Co., Ltd. (จำลอง)", business_type: restaurant, country: TH, legal_form: company, vat_registered: true, employer: true, withholds: true, buys_foreign_services: false, items: {rice: {account: 1450}, sauce: {account: 1450}}}
+year: [2026-01-01, 2026-12-31]
+events:
+  - {kind: capital, date: 2026-06-01, amount: 300000, id: capital}
+  - {kind: asset, date: 2026-07-01, id: oven, class: equipment, net: 60000, vat: standard}
+  - {kind: purchase, date: 2026-11-02, doc: RICE-1, party: Rice Mill, paid: bank, lines: [{item: rice, qty: 100, net: 4000, vat: exempt}]}
+  - {kind: purchase, date: 2026-11-02, doc: SAUCE-1, party: Sauce Maker, paid: bank, lines: [{item: sauce, qty: 50, net: 5000, vat: standard}]}
+  - {kind: purchase, date: 2026-11-20, doc: SAUCE-2, party: Sauce Maker, paid: bank, lines: [{item: sauce, qty: 50, net: 6000, vat: standard}]}
+  - {kind: sale, date: 2026-11-30, doc: POS-11, party: Walk-in, unit: dine-in, prices_include_vat: true, paid: cash, lines: [{net: 214000}]}
+  - {kind: sale, date: 2026-11-30, doc: APP-11, party: Delivery app, unit: delivery, prices_include_vat: true, paid: platform, fee: 15000, lines: [{net: 53500}]}
+  - {kind: payout, date: 2026-12-05, id: payout-11, amount: 38000}
+  - {kind: consume, date: 2026-11-30, doc: USE-11, items: {rice: 80, sauce: 70}}
+  - {kind: stock_count, date: 2026-12-31, doc: COUNT-26, counted: {rice: 20, sauce: 28}}
+  - {kind: purchase, date: 2026-11-01, doc: RENT-11, party: Landlord, paid: bank, withholding: rent, lines: [{net: 20000, account: 5200}]}
+  - {kind: payroll, date: 2026-11-30, id: pay-11, gross: 60000, employee_social_security: 3000, employer_social_security: 3000}
+  - {kind: remit, date: 2026-12-07, id: pnd53-11, what: withholding}
+  - {kind: remit, date: 2026-12-15, id: sso-11, what: payroll}
+expected: {revenue: 250000, before_tax: "135110.68", tax: 0, cash: 389030, receivable: 0, payable: 0, vat_payable: 12530}
