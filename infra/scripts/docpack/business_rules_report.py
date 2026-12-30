@@ -33,6 +33,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from as_is_to_be_report import DEFAULT_ROOT, clean_git_env, find_repos, repo_name  # noqa: E402
+from inline_fonts import inline_fonts  # noqa: E402
 from _env import PROJECT_ROOT, REGISTRY_DIR  # noqa: E402  (as_is_to_be_report puts utils on the path)
 
 DEFAULT_OUT = PROJECT_ROOT / "data" / "generated" / "business-rules"
@@ -441,8 +442,8 @@ def render_html(report: dict) -> str:
 <html lang="th"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>ศูนย์รวมกฎธุรกิจ</title>
 <meta name="claude:search" content="ศูนย์รวมกฎธุรกิจสำหรับ BA และ SA (business rules index): ค้นหาและกรองกฎของทุกระบบ ดูเงื่อนไข ผลลัพธ์ โค้ดและการทดสอบที่รองรับแต่ละข้อ เป็นรายการแยกตามระบบ">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap">
-<style>{CSS}</style></head><body><main class="wrap">
+<style>{inline_fonts()}
+{CSS}</style></head><body><main class="wrap">
 <h1>ศูนย์รวมกฎธุรกิจ</h1>
 <p class="lede">{t["rules"]} ข้อจาก {t["systems"]} ระบบ ณ {e(report["generated_on"])} แก้กฎที่เอกสารของแต่ละระบบ แล้วสร้างหน้านี้ใหม่ สถานะบอกว่ามีโค้ดและการทดสอบอยู่จริง ไม่ได้บอกว่าการทดสอบผ่าน</p>
 <div class="tools"><input id="q" type="search" placeholder="ค้นหา เช่น consent, จอง, CARD-BR-02" aria-label="ค้นหากฎ">

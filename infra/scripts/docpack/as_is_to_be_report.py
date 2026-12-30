@@ -28,6 +28,9 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "utils"))
 from _env import PROJECT_ROOT, book_dev_github_root  # noqa: E402
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from inline_fonts import inline_fonts  # noqa: E402
+
 DEFAULT_ROOT = book_dev_github_root()
 DEFAULT_OUT = PROJECT_ROOT / "data" / "generated" / "as-is-to-be"
 DOC = Path("docs") / "diagrams" / "01-business-process.md"
@@ -503,9 +506,8 @@ def render_html(report: dict) -> str:
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>As-Is To-Be Board</title>
 <meta name="claude:viewport-fit-sides" content="cover">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Thai:wght@400;500;600&display=swap">
-<style>{CSS}</style>
+<style>{inline_fonts()}
+{CSS}</style>
 <div class="wrap">
 <header>
   <h1>As-Is / To-Be ทุกระบบ</h1>
