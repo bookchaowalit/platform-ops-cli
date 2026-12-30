@@ -415,6 +415,8 @@ class Company:
         if e.get("for") and not named and (e.get("amount") is None or str(e["for"]) not in self.purchases):
             raise ValueError(f"{e['for']}: no PP.36 is due on this bill")
         amount = self.m(e["amount"]) if e.get("amount") is not None else sum(named, ZERO) if named else self.journal.balance("2130", end=date)
+        if named and amount > sum(named, ZERO):
+            raise ValueError(f"{e['for']}: {amount} is more than the {sum(named, ZERO)} due on this bill; leave out for to pay several bills")
         lines = [Line("2130", debit=amount), Line("1100", credit=amount)]
         claim, left = ZERO, amount
         # Only the bill that the event names (``for``), or the oldest first; blocked VAT was a cost and stays one.
