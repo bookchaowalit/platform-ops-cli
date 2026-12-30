@@ -32,6 +32,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import business_rules_report as rules_report  # noqa: E402
 from _env import PROJECT_ROOT, REGISTRY_DIR  # noqa: E402  (business_rules_report puts utils on the path)
 from as_is_to_be_report import DEFAULT_ROOT, DOC, find_repos, repo_name  # noqa: E402
+from inline_fonts import inline_fonts  # noqa: E402
 
 DEFAULT_OUT = PROJECT_ROOT / "data" / "generated" / "app-catalog"
 TEMPLATE = Path(__file__).with_name("app_catalog.html")
@@ -492,7 +493,7 @@ def collect(root: Path, refs: dict[str, str], registry: Path | None, today: dt.d
 def render_html(report: dict) -> str:
     # "<" never appears in the script block, so text from a repository cannot close it.
     data = json.dumps(report, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-    return TEMPLATE.read_text(encoding="utf-8").replace("__DATA__", data)
+    return TEMPLATE.read_text(encoding="utf-8").replace("/*FONTS*/", inline_fonts()).replace("__DATA__", data)
 
 
 def main(argv: list[str] | None = None) -> int:
