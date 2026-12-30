@@ -412,13 +412,13 @@ class Company:
     def on_self_assessed_vat_paid(self, e: Mapping[str, Any], date: dt.date) -> None:
         """Thailand, form PP.36: pay the VAT on a foreign service; the receipt is what lets a registered buyer claim it."""
         named = [row["vat"] for row in self.self_due if row["doc"] == str(e.get("for", "")) and row["date"] <= date]
-        if e.get("for") and not named and e.get("amount") is None:
+        if e.get("for") and not named and (e.get("amount") is None or str(e["for"]) not in self.purchases):
             raise ValueError(f"{e['for']}: no PP.36 is due on this bill")
         amount = self.m(e["amount"]) if e.get("amount") is not None else sum(named, ZERO) if named else self.journal.balance("2130", end=date)
         lines = [Line("2130", debit=amount), Line("1100", credit=amount)]
         claim, left = ZERO, amount
-        # The bill that the event names (``for``) comes first, then the oldest; blocked VAT was a cost and stays one.
-        for row in sorted(self.self_due, key=lambda r: r["doc"] != str(e.get("for", ""))):
+        # Only the bill that the event names (``for``), or the oldest first; blocked VAT was a cost and stays one.
+        for row in [r for r in self.self_due if not e.get("for") or r["doc"] == str(e["for"])]:
             part = min(row["vat"], left)
             row["vat"], left = row["vat"] - part, left - part
             claim += part if row["claim"] else ZERO
@@ -441,7 +441,7 @@ class Company:
         account = {"withholding": "2200", "payroll": "2210", "vat": "2120", "income-tax": "2220",
                    "income-tax-prepaid": "2220"}[e["what"]]
         amount = self.journal.balance(account, end=date) if e.get("amount") is None else self.m(e["amount"])
-        ahead = sum((x["amount"] for x in self.prepaid if not x.get("used")), ZERO)  # for a year whose tax is not booked yet
+        ahead = sum((x["amount"] for x in self.prepaid if not x.get("used") and x["date"] <= date), ZERO)  # for a year whose tax is not booked yet
         if e["what"] == "income-tax" and amount > self.journal.balance(account, end=date) + ahead:
             raise ValueError("income-tax: more than the tax that is booked; a payment during the year is income-tax-prepaid")
         if amount < 0:
