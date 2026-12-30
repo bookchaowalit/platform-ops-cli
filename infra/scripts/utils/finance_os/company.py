@@ -185,7 +185,9 @@ class Company:
         lines, taxes, net_all, early = [], {}, ZERO, ZERO
         for row in e["lines"]:
             amount = dec(row["net"]) if "net" in row else dec(row.get("qty", 1)) * dec(row["price"])
-            kind = row.get("vat", "standard") if self.registered(date) else "outside"
+            kind = row.get("vat", "standard")
+            self._rate({"vat": kind}, date)  # a rate that does not exist is refused, also before we register
+            kind = kind if self.registered(date) else "outside"
             row_rate = self._rate({**row, "vat": kind}, date)
             net = self.m(amount * rate)
             if e.get("prices_include_vat") and row_rate:
@@ -408,7 +410,10 @@ class Company:
 
     def on_self_assessed_vat_paid(self, e: Mapping[str, Any], date: dt.date) -> None:
         """Thailand, form PP.36: pay the VAT on a foreign service; the receipt is what lets a registered buyer claim it."""
-        amount = self.journal.balance("2130", end=date) if e.get("amount") is None else self.m(e["amount"])
+        named = [row["vat"] for row in self.self_due if row["doc"] == str(e.get("for", ""))]
+        if e.get("for") and not named:
+            raise ValueError(f"{e['for']}: no PP.36 is due on this bill")
+        amount = self.m(e["amount"]) if e.get("amount") is not None else sum(named, ZERO) if named else self.journal.balance("2130", end=date)
         lines = [Line("2130", debit=amount), Line("1100", credit=amount)]
         claim, left = ZERO, amount
         # The bill that the event names (``for``) comes first, then the oldest; blocked VAT was a cost and stays one.
@@ -435,6 +440,8 @@ class Company:
         account = {"withholding": "2200", "payroll": "2210", "vat": "2120", "income-tax": "2220",
                    "income-tax-prepaid": "2220"}[e["what"]]
         amount = self.journal.balance(account, end=date) if e.get("amount") is None else self.m(e["amount"])
+        if e["what"] == "income-tax" and amount > self.journal.balance(account, end=date):
+            raise ValueError("income-tax: more than the tax that is booked; a payment during the year is income-tax-prepaid")
         if amount < 0:
             raise ValueError(f"{e['what']}: nothing to pay, the state owes {-amount}")
         self.post(e, date, [Line(account, debit=amount), Line("1100", credit=amount)], f"Paid to the state: {e['what']}")

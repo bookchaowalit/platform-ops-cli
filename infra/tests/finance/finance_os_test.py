@@ -243,6 +243,10 @@ def test_vat_corner_cases_from_the_review() -> None:
     assert pooled.journal.balance("1400") == 0 and pooled.journal.balance("1410") == 70, "the blocked bill was the one paid"
     named = new_company().run([*events[:2], {**events[2], "for": "B2"}], "2026-10-31")
     assert named.journal.balance("1400") == 70 and named.journal.balance("1410") == 0, "the remittance names its bill"
+    one = new_company().run([*events[:2], {"kind": "self_assessed_vat_paid", "date": "2026-10-06", "id": "P", "for": "B1"}], "2026-10-31")
+    assert one.journal.balance("2130") == 70 and one.journal.balance("1400") == 0, "only the bill it names"
+    refused(lambda: new_company(vat_registered=False).run([{**sale, "lines": [{"net": 1, "vat": "standrad"}]}], TODAY), "no VAT rate")
+    refused(lambda: new_company().run([{"kind": "remit", "date": "2026-08-31", "id": "x", "what": "income-tax", "amount": 1}], TODAY), "income-tax-prepaid")
     old = new_company().run([{**bill, "paid": None, "date": "2025-09-30", "doc": "B0", "lines": [{"net": 1000, "account": "5310"}]},
                              {"kind": "payment", "date": "2025-10-01", "doc": "B0"}], "2025-10-31")
     assert old.journal.balance("2130") == 70
