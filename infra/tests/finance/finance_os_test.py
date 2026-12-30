@@ -247,6 +247,8 @@ def test_vat_corner_cases_from_the_review() -> None:
     assert one.journal.balance("2130") == 70 and one.journal.balance("1400") == 0, "only the bill it names"
     refused(lambda: new_company(vat_registered=False).run([{**sale, "lines": [{"net": 1, "vat": "standrad"}]}], TODAY), "no VAT rate")
     refused(lambda: new_company().run([{"kind": "remit", "date": "2026-08-31", "id": "x", "what": "income-tax", "amount": 1}], TODAY), "income-tax-prepaid")
+    quiet = new_company(vat_registered=False).run([{**sale, "date": "2027-10-01", "lines": [{"net": 100}]}], "2027-10-31")
+    assert quiet.journal.balance("4000") == 100, "no VAT to work out, so no rate is needed"
     old = new_company().run([{**bill, "paid": None, "date": "2025-09-30", "doc": "B0", "lines": [{"net": 1000, "account": "5310"}]},
                              {"kind": "payment", "date": "2025-10-01", "doc": "B0"}], "2025-10-31")
     assert old.journal.balance("2130") == 70
@@ -276,6 +278,9 @@ def test_tax_estimate_corner_cases() -> None:
     # 1,000,000 less 400,000 in the books; the law counts 200,000 of it, so tax is 20% of 800,000
     assert estimate["taxable"] == 800_000 and estimate["tax"] == 160_000 and estimate["to_pay"] == 135_000
     assert company.journal.balance("2220") == 135_000
+    company.run([{"kind": "remit", "date": "2027-05-20", "id": "PND51-27", "what": "income-tax-prepaid", "amount": 40_000},
+                 {"kind": "remit", "date": "2027-05-31", "id": "PND50", "what": "income-tax", "amount": 135_000}], "2027-05-31")
+    assert company.journal.balance("2220") == -40_000, "last year's tax is paid, this year's is ahead"
     car = company.fixed_assets["car"]
     assert company._over_tax_limit({**car, "disposed": dt.date(2026, 3, 31)}, dt.date(2026, 4, 1), TODAY) == 0
     assert company._over_tax_limit({**car, "residual": 1_100_000}, dt.date(2026, 1, 1), TODAY) == 180_000

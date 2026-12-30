@@ -186,7 +186,8 @@ class Company:
         for row in e["lines"]:
             amount = dec(row["net"]) if "net" in row else dec(row.get("qty", 1)) * dec(row["price"])
             kind = row.get("vat", "standard")
-            self._rate({"vat": kind}, date)  # a rate that does not exist is refused, also before we register
+            if kind not in ("outside", "exempt", "zero") and kind not in self.country["vat"]["rates"]:  # also before we register
+                raise ValueError(f"{doc}: no VAT rate {kind!r}")
             kind = kind if self.registered(date) else "outside"
             row_rate = self._rate({**row, "vat": kind}, date)
             net = self.m(amount * rate)
@@ -400,7 +401,7 @@ class Company:
             row["net"] -= net
             part = self.m(net * self._rate({"vat": "standard"}, date))  # the law of the day we pay
             claim = self.registered(date) and not row["blocked"]
-            self.self_due.append({"doc": bill.doc, "vat": part, "claim": claim})
+            self.self_due.append({"date": date, "doc": bill.doc, "vat": part, "claim": claim})
             own += [Line("1410", debit=part) if claim else Line(row["account"], debit=part, unit=row["unit"] if row["account"][0] == "5" else ""),
                     Line("2130", credit=part)]
         self.post(e, date, [*own, Line("2000", debit=amount, party=bill.party), Line("2200", credit=kept, party=bill.party),
@@ -410,8 +411,8 @@ class Company:
 
     def on_self_assessed_vat_paid(self, e: Mapping[str, Any], date: dt.date) -> None:
         """Thailand, form PP.36: pay the VAT on a foreign service; the receipt is what lets a registered buyer claim it."""
-        named = [row["vat"] for row in self.self_due if row["doc"] == str(e.get("for", ""))]
-        if e.get("for") and not named:
+        named = [row["vat"] for row in self.self_due if row["doc"] == str(e.get("for", "")) and row["date"] <= date]
+        if e.get("for") and not named and e.get("amount") is None:
             raise ValueError(f"{e['for']}: no PP.36 is due on this bill")
         amount = self.m(e["amount"]) if e.get("amount") is not None else sum(named, ZERO) if named else self.journal.balance("2130", end=date)
         lines = [Line("2130", debit=amount), Line("1100", credit=amount)]
@@ -440,7 +441,8 @@ class Company:
         account = {"withholding": "2200", "payroll": "2210", "vat": "2120", "income-tax": "2220",
                    "income-tax-prepaid": "2220"}[e["what"]]
         amount = self.journal.balance(account, end=date) if e.get("amount") is None else self.m(e["amount"])
-        if e["what"] == "income-tax" and amount > self.journal.balance(account, end=date):
+        ahead = sum((x["amount"] for x in self.prepaid if not x.get("used")), ZERO)  # for a year whose tax is not booked yet
+        if e["what"] == "income-tax" and amount > self.journal.balance(account, end=date) + ahead:
             raise ValueError("income-tax: more than the tax that is booked; a payment during the year is income-tax-prepaid")
         if amount < 0:
             raise ValueError(f"{e['what']}: nothing to pay, the state owes {-amount}")
@@ -620,6 +622,8 @@ class Company:
     def book_income_tax(self, start: Any, end: Any) -> dict[str, Any]:
         """Accrue the estimate of a company. A person's income tax is private and never goes into the business books."""
         estimate = self.tax_estimate(start, end)
+        for row in self.prepaid:
+            row["used"] = row.get("used") or row["date"] <= day(end)
         if estimate["tax"]:
             credit = min(estimate["withheld"], estimate["tax"])
             self.post({"kind": "income-tax", "id": str(day(end))}, day(end),
