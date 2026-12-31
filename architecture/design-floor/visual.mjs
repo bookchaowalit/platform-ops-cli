@@ -143,17 +143,19 @@ export async function runVisual(opts) {
   /** @type {Map<string, Buffer>} */
   const taken = new Map();
   const target = await startTarget(cfg);
-  const browser = await chromium.launch(LAUNCH);
+  /** @type {import("playwright").Browser | undefined} */
+  let browser;
   try {
-    const compare = await browser.newPage();
+    const opened = (browser = await chromium.launch(LAUNCH));
+    const compare = await opened.newPage();
     const jobs = wanted.entries();
     // Two runs of a page agree only when it gets the processor to itself for a moment: four at a time is safe.
     await Promise.all(Array.from({ length: 4 }, async () => {
       for (const [i, { path: route, status, width, name }] of jobs) {
         try {
-          const after = await photograph(browser, target.url, route, width, mask, status);
+          const after = await photograph(opened, target.url, route, width, mask, status);
           if (update) { taken.set(name, after); rows[i] = { name, status: "same" }; continue; }
-          const before = against ? await photograph(browser, against, route, width, mask, status)
+          const before = against ? await photograph(opened, against, route, width, mask, status)
             : await readFile(path.join(/** @type {string} */ (baseline), name)).catch(() => null);
           if (!before) { rows[i] = { name, status: "new" }; if (out) await writeFile(path.join(out, name), after); continue; }
           if (before.equals(after)) { rows[i] = { name, status: "same", pixels: 0 }; continue; }
@@ -170,7 +172,7 @@ export async function runVisual(opts) {
       }
     }));
   } finally {
-    await browser.close();
+    await browser?.close();
     await target.stop();
   }
   // All of them or none: a baseline half old and half new would lie about both.
@@ -195,13 +197,16 @@ async function main() {
   } });
   const widths = v.widths?.split(",").map(Number);
   if (widths?.some((n) => !Number.isInteger(n) || n < 200)) throw new Error("--widths takes numbers such as 390,1440");
-  const rows = await runVisual({ config: v.config, baseline: v.baseline, against: v.against, update: v.update, widths, routes: v.routes?.split(","), out: v.out, mask: v.mask, maxPixels: Number(v["max-pixels"]) });
+  const maxPixels = Number(v["max-pixels"] || NaN);
+  if (!Number.isInteger(maxPixels) || maxPixels < 0) throw new Error("--max-pixels takes a whole number, 0 or more");
+  const rows = await runVisual({ config: v.config, baseline: v.baseline, against: v.against, update: v.update, widths, routes: v.routes?.split(","), out: v.out, mask: v.mask, maxPixels });
   const bad = rows.filter((r) => r.status !== "same");
   for (const r of bad) {
     console.log(`${r.status.padEnd(8)} ${r.name}${r.pixels ? `  ${r.pixels} pixels` : ""}${r.detail ? `  ${r.detail}` : ""}`);
     for (const b of r.regions?.slice(0, 5) ?? []) console.log(`           ${b.width}×${b.height} at ${b.x},${b.y}`);
   }
-  console.log(v.update ? `saved ${rows.length - bad.length} picture(s) in ${v.baseline}` : `${rows.length} picture(s): ${rows.length - bad.length} same, ${bad.length} to look at`);
+  if (v.update && bad.some((r) => r.status === "failed")) console.log(`nothing saved: ${v.baseline} stays as it was`);
+  else console.log(v.update ? `saved ${rows.length - bad.length} picture(s) in ${v.baseline}` : `${rows.length} picture(s): ${rows.length - bad.length} same, ${bad.length} to look at`);
   return bad.some((r) => r.status === "failed") ? 2 : bad.length && !v.update ? 1 : 0;
 }
 

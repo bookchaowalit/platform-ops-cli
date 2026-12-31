@@ -1,4 +1,4 @@
-/* design-floor aliases-shells 1.0.0 sha256:74086e7b24733baf032e6898df5d035b9569ae34a25707a49f73dc896db937a1 */
+/* design-floor aliases-shells 1.0.0 sha256:2ccec325199b931932ccb520cfa2ebcccd2a5536d07d97ddffb7b8ac547bdcf6 */
 /*
  * Base token names read from the App, Reader or Dashboard shell the page uses, so components/ui.css and
  * patterns/ work inside a shell app and follow its light and dark colours. Import after tokens.css and
@@ -20,7 +20,12 @@
 .rs {
   --color-bg: var(--rs-bg); --color-surface: var(--rs-surface); --color-fg: var(--rs-fg); --color-fg-muted: var(--rs-muted);
   --color-accent: var(--rs-accent); --color-accent-fg: var(--rs-bg); --color-border: var(--rs-line); --color-control-border: var(--rs-field-line);
-  --color-focus: var(--rs-focus); --radius-md: 10px; --radius-lg: 18px;
+  --color-focus: var(--rs-focus); --color-danger: #b42318; --color-success: #127a3e; --color-warning: #8a5300;
+  --radius-md: 10px; --radius-lg: 18px;
+}
+/* The Reader shell has no status colours of its own and follows the system's dark setting: so do these, with the values of tokens.css. */
+@media (prefers-color-scheme: dark) {
+  .rs { --color-danger: #ff8a80; --color-success: #6fdc9a; --color-warning: #ffc46b; }
 }
 .ds {
   --color-bg: var(--ds-bg); --color-surface: var(--ds-surface); --color-fg: var(--ds-fg); --color-fg-muted: var(--ds-muted);

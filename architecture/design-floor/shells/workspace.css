@@ -1,4 +1,4 @@
-/* design-floor shell-workspace 1.0.0 sha256:fbb349fbfdc5afca1f9d52bb4e470c3d7042f7eead4d10244d349fa3d4943009 */
+/* design-floor shell-workspace 1.0.0 sha256:a0f6e38c1bc569ead7c3d6735ccab4b0d914e47ede3483840a464099ce2ffa82 */
 /*
  * Workspace shell: the frame of an app people sign in to and work in (back office, shop, books, property).
  * A side menu on wide screens. On phones: a bottom bar when the app has six places or fewer
@@ -72,9 +72,12 @@
   .ws-place { max-width: 100%; }
   .ws-nav { flex: 1; padding: 0 var(--space-3) var(--space-4); }
   .ws-nav li + li { margin-top: 2px; }
-  .ws-nav > details > summary { display: none; }
   .ws-nav > details > ul { padding: 0; }
-  .ws-nav > details::details-content { content-visibility: visible; block-size: auto; }
+  /* A browser without ::details-content cannot show a closed menu: it keeps the button that opens it. */
+  @supports selector(details::details-content) {
+    .ws-nav > details > summary { display: none; }
+    .ws-nav > details::details-content { content-visibility: visible; block-size: auto; }
+  }
   .ws-me { padding: var(--space-3) var(--space-6) var(--space-4); border-top: 1px solid var(--color-border); font-size: var(--text-sm); }
 }
 @media (forced-colors: active) {
