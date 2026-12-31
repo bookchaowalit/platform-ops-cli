@@ -1,4 +1,4 @@
-/* design-floor shell-dashboard 1.0.0 sha256:14c4148147aaafe865778fc8593094f1655c0a5f89d734bb3e2c99a59df7a2ad */
+/* design-floor shell-dashboard 1.0.0 sha256:a98e45322d145ef327a12a416b2edc350c7944ef843f01c04df039b8e6fec33b */
 /*
  * Dashboard shell (2026-11-15): the shared calm, Apple-like look for read-only data pages
  * (energy, status, uptime, analytics, small calculators). A head with one period switch, up to four
@@ -201,7 +201,7 @@ button.ds-row:hover { background: var(--ds-hover); }
 /* 16 px: a smaller size makes Safari on a phone zoom into the page. */
 .ds-input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--ds-field-line); border-radius: 10px; background: var(--ds-surface); color: var(--ds-fg); font-size: 16px; font-weight: 400; }
 .ds-input::placeholder { color: var(--ds-muted); opacity: 1; }
-textarea.ds-input { min-height: 220px; resize: vertical; font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.5; }
+textarea.ds-input { min-height: 220px; resize: vertical; font-family: var(--font-geist-mono, ui-monospace), SFMono-Regular, Menlo, monospace; line-height: 1.5; }
 .ds-range { width: 100%; min-height: 44px; margin: 0; accent-color: var(--ds-accent); cursor: pointer; }
 .ds-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ds-button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 20px; border: 0; border-radius: 980px; background: var(--ds-accent); color: var(--ds-on-accent); font-size: 15px; font-weight: 600; cursor: pointer; }
