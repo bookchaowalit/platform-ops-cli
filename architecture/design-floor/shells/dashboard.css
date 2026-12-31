@@ -1,4 +1,4 @@
-/* design-floor shell-dashboard 1.0.0 sha256:78a93ffadba5bf03c0e9e0928902dc1c1a939be42efdd67c438815e9bee60399 */
+/* design-floor shell-dashboard 1.0.0 sha256:dc3c9582631ddb2eb54eb1cc8d4d9336358f5249420400a295996e8ac3770ebe */
 /*
  * Dashboard shell (2026-11-15): the shared calm, Apple-like look for read-only data pages
  * (energy, status, uptime, analytics, small calculators). A head with one period switch, up to four
@@ -58,7 +58,9 @@
 .ds *, .ds *::before, .ds *::after { box-sizing: border-box; }
 /* Tight tracking breaks Thai vowels and tone marks apart. */
 .ds :lang(th) { letter-spacing: 0; }
-:where(.ds) :where(button, input, select, textarea) { font: inherit; color: inherit; }
+/* In the base layer: outside a layer it would beat the button colours of components/ui.css, which sit in the components layer. */
+@layer base, components;
+@layer base { :where(.ds) :where(button, input, select, textarea) { font: inherit; color: inherit; } }
 :where(.ds) :focus-visible { outline: 3px solid var(--ds-focus); outline-offset: 2px; }
 .ds-skip { position: absolute; left: 8px; top: -64px; z-index: 50; display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 980px; background: var(--ds-surface); border: 2px solid var(--ds-focus); color: var(--ds-fg); }
 .ds-skip:focus { top: 8px; }

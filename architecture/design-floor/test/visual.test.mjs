@@ -5,6 +5,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { chromium } from "playwright";
 import { pictureName, runVisual } from "../visual.mjs";
 import { PIECES } from "../catalog/pieces.mjs";
 
@@ -125,6 +126,36 @@ test("shells: a link and a button in the shared pieces reach 4.5:1 in light and 
       for (const ground of ["--color-bg", "--color-surface"]) assert.ok(ratio(value("--color-accent"), value(ground)) >= 4.5, `${shell} ${theme} link on ${ground}`);
       assert.ok(ratio(value("--color-accent-fg"), value("--color-accent")) >= 4.5, `${shell} ${theme} button`);
     }
+  }
+});
+
+test("shells: a shared button keeps its own colour and weight inside each shell", async () => {
+  const text = (/** @type {string} */ file) => readFile(path.join(ROOT, file), "utf8");
+  const [tokens, alias, ui] = await Promise.all(["tokens.css", "aliases/shells.css", "components/ui.css"].map(text));
+  const browser = await chromium.launch();
+  try {
+    for (const [shell, root] of [["app", "as"], ["reader", "rs"], ["dashboard", "ds"]]) {
+      // As aliases/shells.css and components/ui.css tell an app to import them.
+      const css = `@layer base { ${tokens} }\n${await text(`shells/${shell}.css`)}\n${alias}\n@layer components { ${ui} }`;
+      for (const colorScheme of /** @type {const} */ (["light", "dark"])) {
+        const page = await browser.newPage({ colorScheme });
+        await page.setContent(`<!doctype html><html lang="en"><title>t</title><style>${css}</style><body><div class="${root}"><button class="btn btn-primary">a</button><button class="btn btn-danger">b</button><button class="btn btn-quiet">c</button><button id="own">d</button><i style="color:var(--color-accent-fg)"></i><i style="color:var(--color-danger)"></i><i style="color:var(--color-accent)"></i></div>`);
+        const got = await page.evaluate(() => {
+          const color = (/** @type {Element} */ e) => getComputedStyle(e).color;
+          const own = /** @type {Element} */ (document.querySelector("#own"));
+          return {
+            buttons: [...document.querySelectorAll(".btn")].map(color), wanted: [...document.querySelectorAll("i")].map(color),
+            weight: getComputedStyle(/** @type {Element} */ (document.querySelector(".btn"))).fontWeight, reset: color(own) === color(/** @type {Element} */ (own.parentElement)),
+          };
+        });
+        assert.deepEqual(got.buttons, got.wanted, `${shell} ${colorScheme}`);
+        assert.equal(got.weight, "600", `${shell} ${colorScheme}`);
+        assert.ok(got.reset, `${shell} ${colorScheme}: a plain button still takes the text colour`);
+        await page.close();
+      }
+    }
+  } finally {
+    await browser.close();
   }
 });
 

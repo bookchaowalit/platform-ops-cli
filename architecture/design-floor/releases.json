@@ -19,13 +19,13 @@
     "1.0.0": "95f408b66c61a9df1c66c82f58592266d28c15f14285cecc2422cc0e2e95f415"
   },
   "shell-app": {
-    "1.0.0": "df71d3007d44cc34acc3158b1850d00441415362262250a64ce3a7e55f3176ec"
+    "1.0.0": "58ff60bf85db940281f2d41e41474c81ed55735dbc19ed5014edcc8b95373c1e"
   },
   "shell-app-react": {
     "1.0.0": "fd6605cf9f9d6ebeac82cf9fd974e50d2fb1b8f04123ee58f5452525f299b755"
   },
   "shell-dashboard": {
-    "1.0.0": "78a93ffadba5bf03c0e9e0928902dc1c1a939be42efdd67c438815e9bee60399"
+    "1.0.0": "dc3c9582631ddb2eb54eb1cc8d4d9336358f5249420400a295996e8ac3770ebe"
   },
   "shell-dashboard-chart": {
     "1.0.0": "e76905681bdacec50f4ab30a392ef3bc34149e960e09eb2dfb6fa9ac68a28254"
@@ -34,7 +34,7 @@
     "1.0.0": "1246b285b46bb437d8c83b1b00314a7a63096630da6767d93052a23163644344"
   },
   "shell-reader": {
-    "1.0.0": "4d63ff026829be66af842d2dec79dd09420ce86e9dcde00e1fbca7d9f24ecb60"
+    "1.0.0": "de73431f9ed1c49dba25572e1d3d49b11ccab6716a38ffc852b76b8ab3f9b5ca"
   },
   "shell-reader-react": {
     "1.0.0": "70de0860ccfdd9f805ee29050e5c84bf746247cf39aecd5a69fa87e66409c1a2"

@@ -1,4 +1,4 @@
-/* design-floor shell-reader 1.0.0 sha256:4d63ff026829be66af842d2dec79dd09420ce86e9dcde00e1fbca7d9f24ecb60 */
+/* design-floor shell-reader 1.0.0 sha256:de73431f9ed1c49dba25572e1d3d49b11ccab6716a38ffc852b76b8ab3f9b5ca */
 /*
  * Reader shell (2026-11-19): the shared calm, Apple-like look for content sites (blogs, notes, archives,
  * course and path pages). A top bar, a page head, index pages of rows or cards with tags, dates, search and
@@ -52,7 +52,9 @@
 
 .rs { min-height: 100vh; display: flex; flex-direction: column; background: var(--rs-bg); color: var(--rs-fg); font-family: var(--rs-font); line-height: 1.5; -webkit-font-smoothing: antialiased; text-rendering: optimizeLegibility; }
 .rs *, .rs *::before, .rs *::after { box-sizing: border-box; }
-:where(.rs) :where(button, input, select) { font: inherit; color: inherit; }
+/* In the base layer: outside a layer it would beat the button colours of components/ui.css, which sit in the components layer. */
+@layer base, components;
+@layer base { :where(.rs) :where(button, input, select) { font: inherit; color: inherit; } }
 :where(.rs) :focus-visible { outline: 3px solid var(--rs-focus); outline-offset: 2px; }
 :where(.rs) ::placeholder { color: var(--rs-muted); opacity: 1; }
 .rs-skip { position: absolute; left: 8px; top: -64px; z-index: 50; display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border: 2px solid var(--rs-focus); border-radius: 980px; background: var(--rs-bg); color: var(--rs-fg); text-decoration: none; }

@@ -1,4 +1,4 @@
-/* design-floor shell-app 1.0.0 sha256:df71d3007d44cc34acc3158b1850d00441415362262250a64ce3a7e55f3176ec */
+/* design-floor shell-app 1.0.0 sha256:58ff60bf85db940281f2d41e41474c81ed55735dbc19ed5014edcc8b95373c1e */
 /*
  * App shell (2026-11-13): the shared calm, Apple-like look for list-style apps (services, todos,
  * notes, reminders, habits). A sidebar of lists with counts, one list in the main pane, a compact
@@ -46,7 +46,9 @@
 .as *, .as *::before, .as *::after { box-sizing: border-box; }
 /* Tight tracking breaks Thai vowels and tone marks apart. */
 .as :lang(th) { letter-spacing: 0; }
-:where(.as) :where(button, input, textarea, select) { font: inherit; color: inherit; }
+/* In the base layer: outside a layer it would beat the button colours of components/ui.css, which sit in the components layer. */
+@layer base, components;
+@layer base { :where(.as) :where(button, input, textarea, select) { font: inherit; color: inherit; } }
 :where(.as) :focus-visible { outline: 3px solid var(--as-focus); outline-offset: 2px; }
 .as-skip { position: absolute; left: 8px; top: -64px; z-index: 50; display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 980px; background: var(--as-surface); border: 2px solid var(--as-focus); }
 .as-skip:focus { top: 8px; }
