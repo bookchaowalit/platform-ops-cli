@@ -1,0 +1,296 @@
+/* design-floor ui 1.0.0 sha256:c607cd85ea1373d883cef7a8ce274f113a9426fd6a159457df35ee20e445a6e5 */
+/*
+ * Shared controls and content pieces, drawn only with the base tokens of tokens.css (1.1.0 or later),
+ * so every app keeps its own colours, faces and corners. Plain CSS: works with or without Tailwind and
+ * in any framework. Import after tokens.css and the app's theme preset, in the components layer:
+ *   @import "./design-floor/components/ui.css" layer(components);
+ * Never edit the copy. A rule of the app's own, later in the same layer or in app-theme.css, wins.
+ * The catalog (design-floor/catalog) shows every piece, its states and when to use it.
+ *
+ * data-tone="ok | warn | bad | info" gives a badge, notice, meter or dot its meaning. Colour is never the
+ * only sign: the text says it too.
+ */
+
+/* Sizes include padding and border, also in an app without a reset. */
+:where(.btn, .input, .card, .stat, .notice, .empty, .dialog, .toast, .menu > ul, .segmented, .tab, .rows > li) { box-sizing: border-box; }
+
+/* ── Getting around ─────────────────────────────────────────────────────────────────────────────── */
+
+.skip-link {
+  position: fixed; z-index: 60; top: var(--space-2); left: var(--space-2); padding: 10px 14px;
+  border-radius: var(--radius-md); background: var(--color-accent); color: var(--color-accent-fg);
+  font-weight: 600; text-decoration: none; transform: translateY(-200%);
+}
+.skip-link:focus { transform: none; }
+
+.visually-hidden:not(:focus):not(:active) {
+  position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap;
+}
+
+/* A link inside text or a form. In a menu the place says it is a link; in text it must look like one. */
+.link { color: var(--color-accent); text-decoration: underline; text-underline-offset: 0.2em; }
+.link:hover { color: var(--color-fg); }
+
+.tabs { display: flex; flex-wrap: wrap; gap: 0 var(--space-1); border-bottom: 1px solid var(--color-border); }
+.tab {
+  display: inline-flex; align-items: center; min-height: var(--control-height); margin-bottom: -1px; padding: 0 var(--space-3);
+  border: 0; border-bottom: 3px solid transparent; background: none; color: var(--color-fg-muted); font: inherit;
+  text-decoration: none; white-space: nowrap; cursor: pointer;
+}
+.tab:hover { color: var(--color-fg); }
+.tab[aria-current="page"], .tab[aria-selected="true"] { border-color: var(--color-accent); color: var(--color-fg); font-weight: 700; }
+
+.crumbs ol { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-2); margin: 0; padding: 0; list-style: none; }
+.crumbs li { display: inline-flex; align-items: center; min-height: 32px; color: var(--color-fg-muted); font-size: var(--text-sm); }
+.crumbs li + li::before { content: "/" / ""; margin-right: var(--space-2); color: var(--color-control-border); }
+.crumbs a { display: inline-flex; align-items: center; min-height: 32px; color: var(--color-accent); }
+
+.pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
+
+/* ── Buttons ────────────────────────────────────────────────────────────────────────────────────── */
+
+/* One primary per view. The label is a verb that says what happens ("บันทึกใบเสร็จ", not "ตกลง"). */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
+  min-height: var(--control-height); padding: var(--space-1) var(--control-padding);
+  border: 1px solid transparent; border-radius: var(--radius-md); background: transparent; color: var(--color-fg);
+  font: inherit; font-weight: 600; line-height: 1.6; text-align: center; text-decoration: none; cursor: pointer;
+  transition: background-color var(--duration-fast), border-color var(--duration-fast);
+}
+.btn-primary { background: var(--color-accent); color: var(--color-accent-fg); }
+.btn-primary:hover { background: color-mix(in srgb, var(--color-accent) 84%, var(--color-fg)); }
+.btn-secondary { border-color: var(--color-control-border); background: var(--color-surface); }
+.btn-secondary:hover { border-color: var(--color-fg); }
+.btn-quiet { color: var(--color-accent); }
+.btn-quiet:hover { background: color-mix(in srgb, var(--color-accent) 8%, transparent); }
+/* Danger is outlined until it is the last step (inside a confirm dialog), where it is filled. */
+.btn-danger { border-color: var(--color-danger); background: var(--color-surface); color: var(--color-danger); }
+.btn-danger:hover { background: color-mix(in srgb, var(--color-danger) 8%, var(--color-surface)); }
+.dialog .btn-danger { background: var(--color-danger); color: var(--color-surface); }
+.dialog .btn-danger:hover { background: color-mix(in srgb, var(--color-danger) 84%, var(--color-fg)); }
+/* Smaller text and sides, same height: a finger still finds it. */
+.btn-sm { padding-inline: var(--space-3); font-size: var(--text-sm); }
+.btn-icon { width: var(--control-height); padding: 0; }
+.btn-block { display: flex; width: 100%; }
+.btn:disabled, .btn[aria-disabled="true"] { opacity: 0.55; cursor: not-allowed; }
+/* aria-busy="true" while saving: a ring turns beside the label. CSS stops only the pointer; Enter and Space still
+   press the button, so its handler returns early while it is busy. (disabled would drop the keyboard focus.) */
+.btn[aria-busy="true"] { cursor: progress; pointer-events: none; }
+.btn[aria-busy="true"]::before {
+  content: ""; width: 1em; height: 1em; flex: none; border: 2px solid currentColor; border-right-color: transparent;
+  border-radius: var(--radius-full); animation: df-turn 0.8s linear infinite;
+}
+@keyframes df-turn { to { transform: rotate(1turn); } }
+.btn svg { width: 1.25em; height: 1.25em; flex: none; }
+
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
+
+/* ── Forms ──────────────────────────────────────────────────────────────────────────────────────── */
+
+.form { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); max-width: 40rem; }
+.field { display: grid; align-content: start; gap: var(--space-1); min-width: 0; }
+.field > label, label.field > span:first-child { font-size: var(--text-sm); font-weight: 600; }
+.field-hint { color: var(--color-fg-muted); font-size: var(--text-sm); }
+/* The message says what is wrong and how to fix it, next to the box, tied to it with aria-describedby. */
+.field-error { color: var(--color-danger); font-size: var(--text-sm); font-weight: 600; }
+
+/* 16 px text: a smaller size makes Safari on a phone zoom into the page. */
+.input {
+  display: block; width: 100%; min-width: 0; min-height: var(--control-height); padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--color-control-border); border-radius: var(--radius-md);
+  background-color: var(--color-surface); color: var(--color-fg); font: inherit; font-size: max(1rem, 16px); line-height: 1.6;
+}
+.input:hover { border-color: var(--color-fg); }
+.input::placeholder { color: var(--color-fg-muted); opacity: 1; }
+.input[aria-invalid="true"] { border-color: var(--color-danger); box-shadow: inset 0 0 0 1px var(--color-danger); }
+.input:disabled, .input:read-only:not(select):not([type="file"]) { background-color: color-mix(in srgb, var(--color-fg) 5%, var(--color-surface)); }
+.input:disabled { opacity: 0.7; cursor: not-allowed; }
+textarea.input { min-height: 6.5rem; resize: vertical; }
+/* Two triangles in the text colour, so the arrow follows every theme. */
+select.input {
+  appearance: none; padding-right: 2.5rem; background-repeat: no-repeat; background-size: 6px 6px;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%), linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: right 18px center, right 12px center;
+}
+
+/* A checkbox or radio with its label: the whole row is the target. */
+.pick { display: flex; align-items: center; gap: var(--space-3); min-height: var(--control-height); cursor: pointer; }
+.pick input { width: 1.375rem; height: 1.375rem; flex: none; margin: 0; accent-color: var(--color-accent); }
+fieldset.field { margin: 0; padding: 0; border: 0; }
+fieldset.field > legend { padding: 0; font-size: var(--text-sm); font-weight: 600; }
+
+/* On or off, saved at once: <input type="checkbox" role="switch" class="switch">. */
+.switch {
+  appearance: none; position: relative; width: 3rem; height: 1.75rem; flex: none; margin: 0;
+  border: 2px solid var(--color-control-border); border-radius: var(--radius-full); background: var(--color-surface); cursor: pointer;
+}
+.pick .switch { width: 3rem; height: 1.75rem; }
+.switch::before {
+  content: ""; position: absolute; top: 50%; left: 4px; width: 1rem; height: 1rem; border-radius: var(--radius-full);
+  background: var(--color-control-border); transform: translateY(-50%); transition: left var(--duration-fast);
+}
+.switch:checked { border-color: var(--color-accent); background: var(--color-accent); }
+.switch:checked::before { left: calc(100% - 1rem - 4px); background: var(--color-accent-fg); }
+
+/* Two to four choices that change the view at once: buttons with aria-pressed. */
+.segmented {
+  display: inline-flex; flex-wrap: wrap; gap: 2px; max-width: 100%; padding: 2px; border-radius: calc(var(--radius-md) + 2px);
+  background: color-mix(in srgb, var(--color-fg) 10%, var(--color-surface));
+}
+.segmented > button {
+  flex: 1 1 auto; min-height: var(--control-height); padding: 0 var(--space-4); border: 0; border-radius: var(--radius-md);
+  background: transparent; color: var(--color-fg); font: inherit; cursor: pointer;
+}
+.segmented > button:hover { background: color-mix(in srgb, var(--color-fg) 6%, transparent); }
+.segmented > button[aria-pressed="true"] { background: var(--color-surface); box-shadow: inset 0 0 0 2px var(--color-fg); font-weight: 600; }
+
+/* ── Page pieces ────────────────────────────────────────────────────────────────────────────────── */
+
+/* Every page starts the same way: its name, one line on what it is for, and its main action. */
+.page-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: var(--space-3) var(--space-6); margin-bottom: var(--space-6); }
+.page-head > :first-child { min-width: 0; }
+.page-head h1 { margin: 0; font-size: clamp(var(--text-2xl), 1.25rem + 1.5vw, var(--text-3xl)); font-weight: 700; line-height: var(--leading-thai-heading); overflow-wrap: anywhere; }
+.page-head p { margin: var(--space-1) 0 0; color: var(--color-fg-muted); }
+
+.card { min-width: 0; padding: var(--space-4) clamp(var(--space-4), 3vw, var(--space-6)); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
+.card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); margin-bottom: var(--space-3); }
+.card-head > h2, .card-head > h3 { margin: 0; font-size: var(--text-lg); font-weight: 700; line-height: var(--leading-thai-heading); }
+
+/* A figure with its name first. Use a <dl class="stats"> with <div class="stat"><dt>…</dt><dd>…</dd></div>. */
+.stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: var(--space-3); margin: 0; }
+.stat { display: grid; align-content: start; gap: var(--space-1); min-width: 0; padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
+.stat dt { color: var(--color-fg-muted); font-size: var(--text-sm); font-weight: 600; }
+.stat dd { margin: 0; font-size: var(--text-2xl); font-weight: 700; line-height: var(--leading-thai-heading); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.stat dd + dd { color: var(--color-fg-muted); font-size: var(--text-sm); font-weight: 400; line-height: 1.6; }
+
+/* Figures line up under each other and never break across lines. */
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+td.num, th.num { text-align: right; }
+
+/* A wide table scrolls inside its own box: <div class="data-scroll" role="region" aria-label="…" tabindex="0">. */
+.data-scroll { max-width: 100%; overflow-x: auto; }
+.data { width: 100%; border-collapse: collapse; }
+.data caption { padding-bottom: var(--space-2); color: var(--color-fg-muted); font-size: var(--text-sm); text-align: left; }
+.data th { color: var(--color-fg-muted); font-size: var(--text-sm); font-weight: 600; text-align: left; }
+.data th, .data td { padding: 0.625rem var(--space-3); border-bottom: 1px solid var(--color-border); vertical-align: top; }
+.data th.num { text-align: right; }
+.data tbody th { color: var(--color-fg); font-size: inherit; }
+.data tbody tr:hover { background: color-mix(in srgb, var(--color-fg) 3%, transparent); }
+.data tfoot th, .data tfoot td { border-top: 2px solid var(--color-fg); border-bottom: 0; color: var(--color-fg); font-weight: 700; }
+/* data-stack: on a phone each row becomes a block. Give every cell but the first data-label="column name", and give
+   the table its roles by hand (table, rowgroup, row, columnheader, rowheader, cell): Safari forgets them with the display. */
+@media (max-width: 639px) {
+  .data[data-stack] thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .data[data-stack], .data[data-stack] tbody, .data[data-stack] tfoot { display: block; }
+  .data[data-stack] tr { display: block; padding: var(--space-3) 0; border-bottom: 1px solid var(--color-border); }
+  .data[data-stack] th, .data[data-stack] td { display: flex; justify-content: space-between; gap: var(--space-4); padding: 3px 0; border: 0; text-align: right; }
+  .data[data-stack] caption { display: block; }
+  .data[data-stack] tbody th { font-weight: 700; text-align: left; }
+  .data[data-stack] tfoot tr { display: flex; justify-content: space-between; gap: var(--space-4); border-bottom: 0; }
+  .data[data-stack] [data-label]::before { content: attr(data-label); color: var(--color-fg-muted); font-weight: 400; text-align: left; }
+}
+
+/* Rows that open something: the title link covers its row. */
+.rows { margin: 0; padding: 0; border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); list-style: none; }
+.rows > li { position: relative; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-4); min-height: 3.5rem; padding: var(--space-3) var(--space-4); }
+.rows > li + li { border-top: 1px solid var(--color-border); }
+.rows > li:hover { background: color-mix(in srgb, var(--color-fg) 3%, transparent); }
+.rows > li > :first-child { min-width: 0; overflow-wrap: anywhere; }
+.row-link { display: inline-block; min-height: 24px; color: var(--color-fg); font-weight: 600; text-decoration: none; }
+.row-link::after { content: ""; position: absolute; inset: 0; }
+.row-link:hover { color: var(--color-accent); text-decoration: underline; text-underline-offset: 0.2em; }
+.row-note { margin: 0; color: var(--color-fg-muted); font-size: var(--text-sm); }
+
+/* ── Status ─────────────────────────────────────────────────────────────────────────────────────── */
+
+[data-tone] { --tone: var(--color-fg-muted); }
+[data-tone="ok"] { --tone: var(--color-success); }
+[data-tone="warn"] { --tone: var(--color-warning); }
+[data-tone="bad"] { --tone: var(--color-danger); }
+[data-tone="info"] { --tone: var(--color-accent); }
+
+.badge {
+  display: inline-flex; align-items: center; gap: var(--space-1); padding: 1px var(--space-2); border-radius: var(--radius-full);
+  /* A quarter of the text colour in the tone keeps 4.5:1 on the tint for any accent that passes on the surface. */
+  background: color-mix(in srgb, var(--tone, var(--color-fg-muted)) 10%, var(--color-surface)); color: color-mix(in srgb, var(--tone, var(--color-fg-muted)) 75%, var(--color-fg));
+  font-size: var(--text-sm); font-weight: 600; line-height: 1.6; white-space: nowrap;
+}
+
+/* role="status" for news, role="alert" for a problem that stops the person. */
+.notice {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-4); border: 1px solid var(--tone, var(--color-border)); border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--tone, var(--color-fg)) 6%, var(--color-surface)); color: var(--color-fg);
+}
+.notice p { margin: 0; }
+
+/* Nothing here yet: say what will be here and give the first step. */
+.empty { display: grid; justify-items: start; gap: var(--space-2); padding: var(--space-8) var(--space-6); border: 1px dashed var(--color-control-border); border-radius: var(--radius-lg); }
+.empty > h2, .empty > h3 { margin: 0; font-size: var(--text-lg); font-weight: 700; line-height: var(--leading-thai-heading); }
+.empty > p { max-width: 60ch; margin: 0; color: var(--color-fg-muted); }
+.empty > .btn, .empty > .actions { margin-top: var(--space-2); }
+
+/* The shape of what is coming, inside an element with aria-busy="true" and a status text for screen readers. */
+.skeleton { display: block; min-height: 1em; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--color-fg) 9%, var(--color-surface)); animation: df-breathe 1.6s ease-in-out infinite; }
+@keyframes df-breathe { 50% { opacity: 0.5; } }
+
+/* <div class="meter" role="progressbar" aria-valuenow="40" aria-label="…"><span style="width:40%"></span></div> */
+.meter { height: 0.5rem; overflow: hidden; border-radius: var(--radius-full); background: color-mix(in srgb, var(--color-fg) 12%, var(--color-surface)); }
+.meter > span { display: block; height: 100%; border-radius: inherit; background: var(--tone, var(--color-accent)); }
+
+/* ── Over the page ──────────────────────────────────────────────────────────────────────────────── */
+
+/* A native <dialog class="dialog"> opened with showModal(): focus stays in, Escape closes it. */
+.dialog {
+  width: min(32rem, calc(100vw - 2rem)); max-height: calc(100dvh - 2rem); margin: auto; padding: var(--space-6); overflow: auto;
+  border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); color: var(--color-fg); box-shadow: var(--shadow-lg);
+}
+.dialog::backdrop { background: rgb(0 0 0 / 0.5); }
+.dialog > h2 { margin: 0 0 var(--space-2); font-size: var(--text-xl); font-weight: 700; line-height: var(--leading-thai-heading); }
+.dialog > p { margin: 0 0 var(--space-4); }
+.dialog > .actions { justify-content: flex-end; margin-top: var(--space-6); }
+
+/* <details class="menu"><summary class="btn btn-secondary">…</summary><ul>…</ul></details> */
+.menu { position: relative; display: inline-block; }
+.menu > summary { list-style: none; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu > ul {
+  position: absolute; z-index: 30; top: calc(100% + 4px); right: 0; min-width: 12rem; margin: 0; padding: var(--space-1);
+  border: 1px solid var(--color-border); border-radius: var(--radius-md); background: var(--color-surface); box-shadow: var(--shadow-md); list-style: none;
+}
+.menu[data-align="start"] > ul { right: auto; left: 0; }
+.menu > ul :is(a, button) {
+  display: flex; align-items: center; width: 100%; min-height: var(--control-height); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm);
+  background: none; color: var(--color-fg); font: inherit; text-align: left; text-decoration: none; cursor: pointer;
+}
+.menu > ul :is(a, button):hover { background: color-mix(in srgb, var(--color-fg) 6%, transparent); }
+
+/* News that needs no answer, with an undo when something was removed. Lives in a role="status" region. */
+.toast {
+  position: fixed; z-index: 50; right: var(--space-4); bottom: var(--space-4); left: var(--space-4); display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+  width: fit-content; max-width: calc(100vw - 2rem); margin-inline: auto; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border-radius: var(--radius-md); background: var(--color-fg); color: var(--color-bg); box-shadow: var(--shadow-lg);
+}
+.toast .btn { color: inherit; text-decoration: underline; text-underline-offset: 0.2em; }
+.toast :focus-visible { outline-color: var(--color-bg); }
+
+/* ── Everyone's settings ────────────────────────────────────────────────────────────────────────── */
+
+@media (prefers-reduced-motion: reduce) {
+  .btn[aria-busy="true"]::before, .skeleton { animation: none; }
+  .btn, .switch::before { transition: none; }
+}
+/* High contrast replaces backgrounds and shadows, so what they said is drawn with lines and system colours. */
+@media (forced-colors: active) {
+  .btn, .badge, .toast, .meter, .skeleton { border: 1px solid currentColor; }
+  .btn-primary { forced-color-adjust: none; border-color: Highlight; background: Highlight; color: HighlightText; }
+  .segmented > button[aria-pressed="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
+  .switch::before { background: CanvasText; }
+  .switch:checked { forced-color-adjust: none; border-color: Highlight; background: Highlight; }
+  .switch:checked::before { background: HighlightText; }
+  .meter > span { forced-color-adjust: none; background: Highlight; }
+}
+@media print {
+  .btn, .toast, .menu, .tabs, .pager { display: none; }
+  .card, .stat, .notice { break-inside: avoid; }
+}

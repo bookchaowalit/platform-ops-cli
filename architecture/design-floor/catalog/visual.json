@@ -1,0 +1,10 @@
+{
+  "floor": "1.0.0",
+  "target": { "static": "dist" },
+  "routes": [
+    "/foundations.html", "/button.html", "/field.html", "/choice.html", "/page-head.html", "/card.html", "/table.html", "/rows.html", "/status.html", "/empty.html", "/overlay.html", "/document.html",
+    "/workspace-bar.html", "/workspace-menu.html",
+    "/field.html?theme=dark", "/status.html?theme=dark", "/overlay.html?theme=dark",
+    "/workspace-bar.html?domain=shop", "/status.html?domain=money", "/status.html?domain=reading"
+  ]
+}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """ADR-0007 design-floor drift: keep reference files stamped and find stale or edited copies.
 
-Every shared CSS file starts with a header line:
+Every shared file (CSS, and the React parts of the shells) starts with a header line:
 
     /* design-floor <name> <semver> sha256:<hash of everything after line 1> */
 
@@ -29,7 +29,13 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parent.parent
 FLOOR = REPO / "design-floor"
 RELEASES = FLOOR / "releases.json"
-REFERENCE_FILES = ["tokens.css", "tailwind/v4.css", "aliases/shadcn.css", "presets/book-brand.css", "presets/saas.css"]
+REFERENCE_FILES = [
+    "tokens.css", "tailwind/v4.css", "aliases/shadcn.css", "aliases/shells.css", "presets/book-brand.css", "presets/saas.css",
+    "components/ui.css", "patterns/document.css", "shells/workspace.css",
+    "shells/app.css", "shells/app.tsx", "shells/reader.css", "shells/reader.tsx",
+    "shells/dashboard.css", "shells/dashboard.tsx", "shells/dashboard-chart.tsx",
+]
+VENDORED = (".css", ".tsx")
 HEADER = re.compile(r"^/\* design-floor (?P<name>[a-z0-9-]+) (?P<version>\d+\.\d+\.\d+) sha256:(?P<hash>\S+) \*/$")
 FLOOR_JOB = re.compile(r"platform-ci-workflows/\.github/workflows/design-floor\.yml@\S+(?:\s*#\s*(v\d+\.\d+\.\d+))?")
 SKIP_DIRS = {"node_modules", ".git", ".next", "out", "dist", ".worktrees", ".venv"}
@@ -126,7 +132,7 @@ def scan(roots: list[str], as_json: bool) -> int:
             if Path(dirpath).resolve().is_relative_to(FLOOR):
                 continue
             for f in filenames:
-                if not f.endswith(".css"):
+                if not f.endswith(VENDORED):
                     continue
                 path = Path(dirpath) / f
                 info = parse(path)
@@ -169,7 +175,7 @@ def adoption_rows(roots: list[str]) -> list[dict]:
             if "design-floor.json" in filenames:
                 row["config"].append(str((here / "design-floor.json").relative_to(owner)))
             for f in filenames:
-                if f.endswith(".css") and (info := parse(here / f)):
+                if f.endswith(VENDORED) and (info := parse(here / f)):
                     row["files"].append(f"{info['name']} {info['version']} {classify(info, releases)}")
                 if here == owner / ".github" / "workflows" and f.endswith((".yml", ".yaml")):
                     # A commented-out call (`# uses: …`) is not an adoption.

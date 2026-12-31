@@ -71,17 +71,17 @@ class DesignFloorDriftTests(unittest.TestCase):
     def test_older_release_is_behind(self):
         self.vendor("old")
         tokens = self.floor / "tokens.css"
-        tokens.write_text(tokens.read_text().replace("css-vars 1.0.0", "css-vars 1.1.0", 1).replace("--space-16: 4rem;", "--space-16: 4rem;\n  --space-24: 6rem;"))
+        tokens.write_text(tokens.read_text().replace("css-vars 1.1.0", "css-vars 1.2.0", 1).replace("--space-16: 4rem;", "--space-16: 4rem;\n  --space-24: 6rem;"))
         self.assertEqual(quiet(drift.stamp)[0], 0)
         self.vendor("new")
         code, status = self.scan()
         self.assertEqual(code, 0)
-        self.assertEqual(status, {"old": "behind (latest 1.1.0)", "new": "current"})
+        self.assertEqual(status, {"old": "behind (latest 1.2.0)", "new": "current"})
 
     def test_unreleased_version_is_unknown(self):
         dest = self.vendor()
         first, body = drift.split(dest.read_text())
-        dest.write_text(first.replace("1.0.0", "9.9.9") + "\n" + body)
+        dest.write_text(first.replace("1.1.0", "9.9.9") + "\n" + body)
         code, status = self.scan()
         self.assertEqual((code, status), (1, {"app": "unknown"}))
 
@@ -113,7 +113,7 @@ class DesignFloorDriftTests(unittest.TestCase):
         rows = {Path(r["repo"]).name: r for r in drift.adoption_rows([str(self.root / "apps")])}
         self.assertEqual(set(rows), {"app", "bare"})
         self.assertEqual(rows["app"]["config"], ["design-floor.json"])
-        self.assertEqual(rows["app"]["files"], ["css-vars 1.0.0 current"])
+        self.assertEqual(rows["app"]["files"], ["css-vars 1.1.0 current"])
         self.assertEqual(rows["app"]["ci"], "v1.5.0")
         self.assertEqual((rows["bare"]["config"], rows["bare"]["ci"]), ([], ""))
 

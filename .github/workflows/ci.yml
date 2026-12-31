@@ -51,6 +51,35 @@ jobs:
       typecheck-command: ""
       test-command: task test:standalone
 
+  design-catalog:
+    # The shared design pieces (architecture/design-floor): the floor rules and the approved pictures of
+    # the catalog, then the tests of visual.mjs. Pictures of what changed are kept as an artifact.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: architecture/design-floor
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: architecture/design-floor/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright install --with-deps --only-shell chromium
+      - run: npx tsc -p . && node --test test/visual.test.mjs
+      - run: npm run catalog:check
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: catalog-diff
+          path: architecture/design-floor/catalog/diff
+          if-no-files-found: ignore
+          retention-days: 7
+
   infra-node:
     uses: bookchaowalit/platform-ci-workflows/.github/workflows/ci-node.yml@87dc5e1c7e0416886a6371d5a101bb2ccba38edd # v1.1.1
     with:

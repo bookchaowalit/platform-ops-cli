@@ -2,8 +2,15 @@
   "aliases-shadcn": {
     "1.0.0": "5dec7ecfc296c7a1cbf3c39f600457aa66a81a4cbbac1954385336cab91fc6b4"
   },
+  "aliases-shells": {
+    "1.0.0": "2ccec325199b931932ccb520cfa2ebcccd2a5536d07d97ddffb7b8ac547bdcf6"
+  },
   "css-vars": {
-    "1.0.0": "e92362179934e6e30eafced619442bd111f24c7c3fe45557834075a86227ede9"
+    "1.0.0": "e92362179934e6e30eafced619442bd111f24c7c3fe45557834075a86227ede9",
+    "1.1.0": "56982a19f31328b984e654e16c75ea12d14156844c1cc83a4aa75082836c3dd5"
+  },
+  "pattern-document": {
+    "1.0.0": "6905c1a440fec05fe93c2483862ad6bb6cf2424f649f431d34c1e3712fa69c5a"
   },
   "preset-book-brand": {
     "1.0.0": "9aa7df608219514ae0c4bddccdfd0535be48e9a6ee10566afb376380caa84501"
@@ -11,7 +18,35 @@
   "preset-saas": {
     "1.0.0": "95f408b66c61a9df1c66c82f58592266d28c15f14285cecc2422cc0e2e95f415"
   },
+  "shell-app": {
+    "1.0.0": "58ff60bf85db940281f2d41e41474c81ed55735dbc19ed5014edcc8b95373c1e"
+  },
+  "shell-app-react": {
+    "1.0.0": "fd6605cf9f9d6ebeac82cf9fd974e50d2fb1b8f04123ee58f5452525f299b755"
+  },
+  "shell-dashboard": {
+    "1.0.0": "dc3c9582631ddb2eb54eb1cc8d4d9336358f5249420400a295996e8ac3770ebe"
+  },
+  "shell-dashboard-chart": {
+    "1.0.0": "e76905681bdacec50f4ab30a392ef3bc34149e960e09eb2dfb6fa9ac68a28254"
+  },
+  "shell-dashboard-react": {
+    "1.0.0": "1246b285b46bb437d8c83b1b00314a7a63096630da6767d93052a23163644344"
+  },
+  "shell-reader": {
+    "1.0.0": "de73431f9ed1c49dba25572e1d3d49b11ccab6716a38ffc852b76b8ab3f9b5ca"
+  },
+  "shell-reader-react": {
+    "1.0.0": "70de0860ccfdd9f805ee29050e5c84bf746247cf39aecd5a69fa87e66409c1a2"
+  },
+  "shell-workspace": {
+    "1.0.0": "a0f6e38c1bc569ead7c3d6735ccab4b0d914e47ede3483840a464099ce2ffa82"
+  },
   "tailwind-v4": {
-    "1.0.0": "c9bc132cfa9b5b1e67592a8795777ff2fd946aad3a36ecab31764224ba6843c6"
+    "1.0.0": "c9bc132cfa9b5b1e67592a8795777ff2fd946aad3a36ecab31764224ba6843c6",
+    "1.1.0": "48d7b13d103148c41682cf116d5e675d3e4628565797125610f7216ca2eea685"
+  },
+  "ui": {
+    "1.0.0": "c607cd85ea1373d883cef7a8ce274f113a9426fd6a159457df35ee20e445a6e5"
   }
 }

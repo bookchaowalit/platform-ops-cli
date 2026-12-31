@@ -1,4 +1,4 @@
-/* design-floor css-vars 1.0.0 sha256:e92362179934e6e30eafced619442bd111f24c7c3fe45557834075a86227ede9 */
+/* design-floor css-vars 1.1.0 sha256:56982a19f31328b984e654e16c75ea12d14156844c1cc83a4aa75082836c3dd5 */
 /*
  * ADR-0007 base tokens: shared NAMES with safe defaults. Vendor this file
  * unchanged; put every value override in your app's own app-theme.css.
@@ -17,6 +17,9 @@
   --color-focus: #1f5fbf;
   --color-danger: #b42318;
   --color-success: #127a3e;
+  --color-warning: #8a5300;
+  /* Outline of an input or a second button: at least 3:1 on bg and surface (WCAG 1.4.11). */
+  --color-control-border: #767676;
 
   /* Type. Latin-first apps put their Latin face before the Thai face. */
   --font-sans: "Noto Sans Thai", "Noto Sans Thai Fallback", system-ui, sans-serif;
@@ -65,6 +68,8 @@
   /* Floor sizes. */
   --target-min: 24px;   /* WCAG 2.5.8 */
   --target-touch: 44px; /* recommended on touch layouts */
+  --control-height: 44px;
+  --control-padding: 1.125rem;
   --focus-ring-width: 3px;
   --focus-ring-offset: 2px;
 }
@@ -86,6 +91,8 @@
   --color-focus: #8fb8ff;
   --color-danger: #ff8a80;
   --color-success: #6fdc9a;
+  --color-warning: #ffc46b;
+  --color-control-border: #8c8c8c;
 }
 
 /*

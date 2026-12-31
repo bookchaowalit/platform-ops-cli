@@ -1,0 +1,267 @@
+/* design-floor shell-dashboard 1.0.0 sha256:dc3c9582631ddb2eb54eb1cc8d4d9336358f5249420400a295996e8ac3770ebe */
+/*
+ * Dashboard shell (2026-11-15): the shared calm, Apple-like look for read-only data pages
+ * (energy, status, uptime, analytics, small calculators). A head with one period switch, up to four
+ * stat tiles, one main chart with a table view, a breakdown list, and plain form fields for inputs. Same palette as the App shell
+ * (app-shell.css), with a --ds-* prefix so both can live in one app. Vendored from
+ * design-floor/shells/dashboard.css with components/dashboard-shell.tsx: never edit the copy.
+ *
+ * Text pairs pass 4.5:1 in both themes: --ds-muted on --ds-surface 5.1:1 (light) / 6.6:1 (dark),
+ * --ds-muted on --ds-bg 4.7:1 / 8.2:1, --ds-accent on --ds-surface 5.6:1 / 5.6:1,
+ * --ds-grey on --ds-selected 6.5:1 / 8.3:1 (--ds-muted there is only 4.15:1, so selected rows use --ds-grey);
+ * pill text on its tint 5.6–8.3:1; --ds-on-accent on --ds-accent 5.6:1 / 7.0:1; field borders (--ds-field-line) on the
+ * surface 3.3:1 / 4.0:1 (input edges need 3:1); chart grid lines (--ds-chart-grid) on the chart's filled area
+ * 3.6:1 / 4.1:1 and on the bare surface 4.2:1 / 5.2:1, dashed so they stay light.
+ * Chart line (--ds-chart) on the surface is 4.7:1 / 5.6:1 (graphics need 3:1). A selected row shows an --ds-accent bar
+ * (4.6:1 / 4.6:1 on --ds-selected) as well as the tint, so the choice never rests on a 1.2:1 background alone.
+ * Placeholders use --ds-muted (the browser default is ~3.3:1).
+ * Dots and share bars use the tone tokens (--ds-amber 6.4:1, --ds-green 6.6:1, --ds-red 6.5:1, --ds-chart 4.7:1 on white),
+ * so a coloured dot is a 3:1 graphic and its row's bar carries the same colour. A selected row's bar track is
+ * --ds-meter-track-selected with a --ds-field-line edge: white in light mode, so the bar keeps 3:1 or more against its
+ * track (--ds-chart 4.7:1; the old #c7c7cc track was 2.8:1), and #48484a in dark mode (3.0:1).
+ */
+:root {
+  --ds-bg: #f5f5f7;
+  --ds-surface: #ffffff;
+  --ds-fg: #1d1d1f;
+  --ds-muted: #6e6e73;
+  --ds-line: #d2d2d7;
+  --ds-hover: rgb(0 0 0 / 5%);
+  --ds-selected: #e8e8ed;
+  --ds-accent: #0066cc;
+  --ds-chart: #0071e3;
+  --ds-chart-fill: rgb(0 113 227 / 10%);
+  --ds-focus: #0071e3;
+  --ds-on-accent: #ffffff;
+  --ds-field-line: #8e8e93;
+  --ds-chart-grid: #7c7c80;
+  --ds-meter-track-selected: #ffffff;
+  --ds-green: #136c2e; --ds-green-bg: #e3f5e8;
+  --ds-amber: #8a5300; --ds-amber-bg: #fdf0d5;
+  --ds-grey: #515154; --ds-grey-bg: #ececf0;
+  --ds-red: #b3261e; --ds-red-bg: #fde8e6;
+  --ds-shadow: 0 1px 2px rgb(0 0 0 / 4%), 0 8px 24px rgb(0 0 0 / 6%);
+  --ds-font: var(--font-geist-sans, -apple-system), -apple-system, BlinkMacSystemFont, "Segoe UI", var(--font-thai, "Noto Sans Thai"), sans-serif;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ds-bg: #000000; --ds-surface: #1c1c1e; --ds-fg: #f5f5f7; --ds-muted: #a1a1a6; --ds-line: #38383a;
+    --ds-hover: rgb(255 255 255 / 6%); --ds-selected: #2c2c2e; --ds-accent: #2997ff; --ds-chart: #2997ff; --ds-chart-fill: rgb(41 151 255 / 16%); --ds-focus: #2997ff;
+    --ds-on-accent: #000000; --ds-field-line: #7c7c80; --ds-chart-grid: #8e8e93; --ds-meter-track-selected: #48484a;
+    --ds-green: #30d158; --ds-green-bg: #0f2e18; --ds-amber: #ffd60a; --ds-amber-bg: #3a2e00; --ds-grey: #c7c7cc; --ds-grey-bg: #2c2c2e; --ds-red: #ff8a80; --ds-red-bg: #3b1513;
+    --ds-shadow: none;
+  }
+}
+
+.ds { min-height: 100vh; background: var(--ds-bg); color: var(--ds-fg); font-family: var(--ds-font); -webkit-font-smoothing: antialiased; }
+.ds *, .ds *::before, .ds *::after { box-sizing: border-box; }
+/* Tight tracking breaks Thai vowels and tone marks apart. */
+.ds :lang(th) { letter-spacing: 0; }
+/* In the base layer: outside a layer it would beat the button colours of components/ui.css, which sit in the components layer. */
+@layer base, components;
+@layer base { :where(.ds) :where(button, input, select, textarea) { font: inherit; color: inherit; } }
+:where(.ds) :focus-visible { outline: 3px solid var(--ds-focus); outline-offset: 2px; }
+.ds-skip { position: absolute; left: 8px; top: -64px; z-index: 50; display: inline-flex; align-items: center; min-height: 44px; padding: 0 16px; border-radius: 980px; background: var(--ds-surface); border: 2px solid var(--ds-focus); color: var(--ds-fg); }
+.ds-skip:focus { top: 8px; }
+.ds-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.ds-main:focus { outline: none; }
+
+/* Top bar */
+/* Wraps (brand over the nav) when the text is enlarged, instead of pushing the page sideways. */
+.ds-top { position: sticky; top: 0; z-index: 30; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; min-height: 52px; padding: 4px clamp(16px, 4vw, 32px); background: color-mix(in srgb, var(--ds-bg) 92%, transparent); -webkit-backdrop-filter: saturate(180%) blur(20px); backdrop-filter: saturate(180%) blur(20px); border-bottom: 1px solid var(--ds-line); }
+.ds-brand { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px; min-width: 0; font-size: 17px; font-weight: 600; }
+.ds-brand small { min-width: 0; max-width: 100%; overflow: hidden; color: var(--ds-muted); font-size: 13px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+.ds-top nav a { display: inline-flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 980px; color: var(--ds-accent); font-size: 15px; text-decoration: none; }
+.ds-top nav a:hover { background: var(--ds-hover); }
+
+/* Page */
+.ds-main { display: grid; gap: 16px; width: min(1120px, 100%); margin: 0 auto; padding: 24px clamp(16px, 4vw, 32px) 48px; }
+.ds-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 16px; margin-bottom: 8px; }
+.ds-head > div:first-child { min-width: 0; }
+.ds-head h1 { margin: 0; font-size: clamp(28px, 4vw, 34px); font-weight: 700; letter-spacing: -.02em; line-height: 1.15; }
+.ds-head p { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 6px 0 0; color: var(--ds-muted); font-size: 15px; }
+
+/* Period switch */
+/* Flex with wrap and no fixed widths: with large text the options wrap to a new row instead of running into each other. */
+.ds-segmented { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 12px; background: var(--ds-selected); }
+.ds-segmented button { flex: 1 1 auto; min-height: 44px; padding: 0 16px; border: 0; border-radius: 10px; background: transparent; font-size: 14px; cursor: pointer; }
+.ds-segmented button:hover { background: var(--ds-hover); }
+/* The chosen period needs a 3:1 edge: the surface fill alone is ~1.22:1 on the track. A 2px --ds-fg ring is >12:1
+   on both in light and dark. */
+.ds-segmented button[aria-pressed="true"] { background: var(--ds-surface); font-weight: 600; box-shadow: inset 0 0 0 2px var(--ds-fg), 0 1px 3px rgb(0 0 0 / 12%); }
+
+/* Stat tiles */
+.ds-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.ds-stat { display: grid; gap: 4px; min-width: 0; padding: 16px 20px; border-radius: 18px; background: var(--ds-surface); box-shadow: var(--ds-shadow); }
+.ds-stat-label { display: flex; align-items: center; color: var(--ds-muted); font-size: 13px; font-weight: 600; }
+/* overflow-wrap: a long word value ("Monitoring") breaks inside its tile rather than running out of it. */
+.ds-stat-value { min-width: 0; overflow-wrap: anywhere; font-size: 30px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.ds-head h1:lang(th), .ds-stat-value:lang(th) { line-height: 1.35; }
+.ds-stat-value small { margin-left: 4px; color: var(--ds-muted); font-size: 15px; font-weight: 500; letter-spacing: 0; }
+.ds-stat-note { color: var(--ds-muted); font-size: 13px; }
+
+/* Panels */
+.ds-grid { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+/* Panels keep DOM order on every screen (so Tab order matches what is seen). When the panel the visitor picks from
+   comes first in the DOM (it leads on phones), ds-grid-narrow-first gives it the narrow column on wide screens. */
+.ds-grid-narrow-first { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); }
+.ds-panel { min-width: 0; padding: 20px; border-radius: 18px; background: var(--ds-surface); box-shadow: var(--ds-shadow); }
+.ds-panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 12px; }
+.ds-panel-head h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.ds-panel-head p { margin: 2px 0 0; color: var(--ds-muted); font-size: 14px; }
+.ds-plain { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 44px; padding: 0 12px; border: 0; border-radius: 980px; background: transparent; color: var(--ds-accent); font-size: 15px; cursor: pointer; }
+.ds-plain:hover { background: var(--ds-hover); }
+
+/* Chart panel: "Show table" is the summary of a native <details> (works without JavaScript) in the panel head's
+   flex row, sized by its own text, so with large text it wraps under the title instead of covering it.
+   :has() swaps the chart for the table while it is open; a browser without :has() simply shows both. */
+.ds-chart-switch { margin-left: auto; }
+.ds-chart-switch > summary { list-style: none; }
+.ds-chart-switch > summary::-webkit-details-marker { display: none; }
+.ds-chart-switch[open] > summary { background: var(--ds-hover); }
+/* The summary names what it will show: "Show table" while closed, "Show chart" while the table is open. */
+.ds-chart-switch:not([open]) .ds-show-chart, .ds-chart-switch[open] .ds-show-table { display: none; }
+.ds-chart-panel:has(.ds-chart-switch[open]) .ds-chart { display: none; }
+.ds-chart-panel:not(:has(.ds-chart-switch[open])) .ds-table-wrap { display: none; }
+/* Without :has() the chart and the table both show and the switch would change nothing, so it is hidden. */
+@supports not selector(:has(*)) {
+  .ds-chart-switch { display: none; }
+}
+
+/* Line chart: the SVG only draws; axis labels are HTML so they never stretch. */
+/* Rows: unit and peak label, plot, x labels. Each piece is placed, so leaving out the unit changes nothing else. */
+.ds-chart { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: auto 240px auto; column-gap: 8px; }
+.ds-chart-unit { grid-column: 1; grid-row: 1; color: var(--ds-muted); font-size: 12px; line-height: 1.34em; text-align: right; }
+.ds-chart-peak-row { grid-column: 2; grid-row: 1; display: flex; min-width: 0; min-height: 1.34em; margin-bottom: 10px; color: var(--ds-fg); font-size: 12px; font-weight: 600; line-height: 1.34em; font-variant-numeric: tabular-nums; }
+/* ChartPanel sets --ds-peak-at (the peak's share of the axis, 0 to 1). Two spacers split the room the label leaves in
+   that ratio, so its left edge is X × (plot − label): over the peak, and its box never reaches past either edge of the
+   plot (no margin or transform to overflow, so no sideways scroll). The label shrinks and wraps with large text. */
+.ds-chart-peak-row::before { content: ""; flex: var(--ds-peak-at, 0) 1 0; }
+.ds-chart-peak-row::after { content: ""; flex: calc(1 - var(--ds-peak-at, 0)) 1 0; }
+.ds-chart-peak-row span { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; }
+.ds-chart-y { grid-column: 1; grid-row: 2; display: flex; flex-direction: column-reverse; justify-content: space-between; color: var(--ds-muted); font-size: 12px; text-align: right; font-variant-numeric: tabular-nums; }
+/* Each label is a zero-height row that space-between puts exactly on its grid line (0%, 25% ... 100% of the plot), and
+   its text is centred on that row, so it stays on its line at any text size (no fixed pixel offset to outgrow). */
+.ds-chart-y span { display: flex; align-items: center; justify-content: flex-end; height: 0; min-height: 0; white-space: nowrap; }
+.ds-chart svg { grid-column: 2; grid-row: 2; display: block; width: 100%; height: 100%; overflow: visible; }
+.ds-chart-grid line { stroke: var(--ds-chart-grid); stroke-width: 1; stroke-dasharray: 2 4; vector-effect: non-scaling-stroke; }
+.ds-chart-area { fill: var(--ds-chart-fill); stroke: none; }
+.ds-chart-line { fill: none; stroke: var(--ds-chart); stroke-width: 2.5; stroke-linejoin: round; vector-effect: non-scaling-stroke; }
+/* A single value: a zero-length line with round caps, so it stays a round dot on the stretched board. */
+.ds-chart-dot { stroke: var(--ds-chart); stroke-width: 10; stroke-linecap: round; vector-effect: non-scaling-stroke; }
+.ds-chart-peak { stroke: var(--ds-chart); stroke-width: 1; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; }
+.ds-chart-x { grid-column: 2; grid-row: 3; position: relative; height: 1.34em; margin-top: 8px; color: var(--ds-muted); font-size: 12px; line-height: 1.34em; font-variant-numeric: tabular-nums; }
+/* Each label is capped to the room its neighbours leave (--ds-tick-room, worked out by ChartPanel from the real
+   tick gaps) and cut with an ellipsis, so a long label never overlaps the next or pushes the page sideways; the
+   table keeps the full text. */
+.ds-chart-x span { position: absolute; top: 0; max-width: var(--ds-tick-room, 14%); overflow: hidden; text-overflow: ellipsis; transform: translateX(-50%); white-space: nowrap; }
+.ds-chart-x span[data-edge="start"] { transform: none; }
+/* The end label is pinned to the right edge (right: 0), not pushed past it and pulled back with a transform, so its box
+   never reaches beyond the axis. !important beats the inline left that ChartPanel sets on every label. */
+.ds-chart-x span[data-edge="end"] { right: 0; left: auto !important; transform: none; }
+.ds-table-wrap { max-height: 300px; overflow: auto; border: 1px solid var(--ds-line); border-radius: 12px; }
+.ds-table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.ds-table th, .ds-table td { padding: 10px 14px; border-bottom: 1px solid var(--ds-line); text-align: left; }
+.ds-table thead th { position: sticky; top: 0; background: var(--ds-surface); color: var(--ds-muted); font-size: 13px; font-weight: 600; }
+.ds-table td:last-child, .ds-table th:last-child { text-align: right; }
+.ds-table tr:last-child td, .ds-table tr:last-child th { border-bottom: 0; }
+.ds-table [data-peak="true"] { font-weight: 700; }
+
+/* Breakdown list: name, detail, value and a share bar. A <button class="ds-row"> selects something;
+   on an <li> or <div> the row is static (no hover). */
+.ds-rows { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+.ds-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; align-items: center; width: 100%; min-height: 64px; padding: 10px 12px; border: 0; border-radius: 12px; background: transparent; text-align: left; }
+button.ds-row { cursor: pointer; }
+button.ds-row:hover { background: var(--ds-hover); }
+.ds-row[aria-pressed="true"] { background: var(--ds-selected); box-shadow: inset 3px 0 0 var(--ds-accent); }
+.ds-row-name { display: flex; align-items: center; min-width: 0; overflow-wrap: anywhere; font-size: 15px; font-weight: 600; }
+.ds-row-detail { grid-column: 1; min-width: 0; overflow-wrap: anywhere; color: var(--ds-muted); font-size: 13px; }
+.ds-row[aria-pressed="true"] .ds-row-detail, button.ds-row:hover .ds-row-detail { color: var(--ds-grey); }
+.ds-row-value { grid-column: 2; grid-row: 1 / span 2; font-size: 15px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ds-meter { display: block; grid-column: 1 / -1; height: 6px; border-radius: 980px; background: var(--ds-grey-bg); overflow: hidden; }
+.ds-meter span { display: block; height: 100%; border-radius: inherit; background: var(--ds-chart); }
+.ds-row[aria-pressed="true"] .ds-meter { background: var(--ds-meter-track-selected); box-shadow: inset 0 0 0 1px var(--ds-field-line); }
+/* Tones: a dot and its row's bar share one token colour (each 3:1 or more on the surface). */
+.ds-dot { flex: none; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: var(--ds-field-line); }
+.ds-dot[data-tone="amber"], .ds-meter[data-tone="amber"] span { background: var(--ds-amber); }
+.ds-dot[data-tone="green"], .ds-meter[data-tone="green"] span { background: var(--ds-green); }
+.ds-dot[data-tone="blue"], .ds-meter[data-tone="blue"] span { background: var(--ds-chart); }
+.ds-dot[data-tone="red"], .ds-meter[data-tone="red"] span { background: var(--ds-red); }
+.ds-dot[data-tone="grey"], .ds-meter[data-tone="grey"] span { background: var(--ds-grey); }
+
+/* Detail callout under the breakdown */
+.ds-callout { display: grid; gap: 4px; margin-top: 12px; padding: 14px 16px; border-radius: 12px; background: var(--ds-bg); }
+.ds-callout strong { font-size: 15px; }
+.ds-callout span { color: var(--ds-muted); font-size: 14px; line-height: 1.5; }
+.ds-callout a, .ds-note a { color: var(--ds-accent); text-decoration: underline; text-underline-offset: 3px; }
+
+/* Inputs: labelled fields, one filled button per panel, a slider. */
+.ds-form { display: grid; gap: 16px; }
+.ds-field { display: grid; gap: 6px; color: var(--ds-muted); font-size: 13px; font-weight: 600; }
+.ds-field-row { display: flex; justify-content: space-between; gap: 12px; }
+.ds-field-row b { color: var(--ds-fg); font-size: 15px; font-variant-numeric: tabular-nums; }
+/* 16 px: a smaller size makes Safari on a phone zoom into the page. */
+.ds-input { width: 100%; min-height: 44px; padding: 10px 12px; border: 1px solid var(--ds-field-line); border-radius: 10px; background: var(--ds-surface); color: var(--ds-fg); font-size: 16px; font-weight: 400; }
+.ds-input::placeholder { color: var(--ds-muted); opacity: 1; }
+textarea.ds-input { min-height: 220px; resize: vertical; font-family: var(--font-geist-mono, ui-monospace), SFMono-Regular, Menlo, monospace; line-height: 1.5; }
+.ds-range { width: 100%; min-height: 44px; margin: 0; accent-color: var(--ds-accent); cursor: pointer; }
+.ds-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ds-button { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 0 20px; border: 0; border-radius: 980px; background: var(--ds-accent); color: var(--ds-on-accent); font-size: 15px; font-weight: 600; cursor: pointer; }
+.ds-button:hover { filter: brightness(1.08); }
+
+.ds-pill { display: inline-flex; align-items: center; min-height: 26px; padding: 0 10px; border-radius: 980px; font-size: 13px; font-weight: 600; white-space: nowrap; }
+.ds-pill[data-tone="green"] { color: var(--ds-green); background: var(--ds-green-bg); }
+.ds-pill[data-tone="amber"] { color: var(--ds-amber); background: var(--ds-amber-bg); }
+.ds-pill[data-tone="grey"] { color: var(--ds-grey); background: var(--ds-grey-bg); }
+.ds-pill[data-tone="red"] { color: var(--ds-red); background: var(--ds-red-bg); }
+
+.ds-note { margin: 0; color: var(--ds-muted); font-size: 14px; line-height: 1.6; }
+.ds-foot { display: flex; flex-wrap: wrap; gap: 0 16px; width: min(1120px, 100%); margin: 0 auto; padding: 8px clamp(16px, 4vw, 32px) 32px; border-top: 1px solid var(--ds-line); font-size: 14px; }
+.ds-foot a { display: inline-flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; color: var(--ds-muted); text-decoration: none; }
+.ds-foot a:hover { color: var(--ds-fg); text-decoration: underline; text-underline-offset: 3px; }
+
+@media (max-width: 899px) {
+  .ds-grid { grid-template-columns: minmax(0, 1fr); }
+}
+/* Four tiles on a tablet: two by two rather than three and one left alone. */
+@media (min-width: 561px) and (max-width: 899px) {
+  .ds-stats:has(> .ds-stat:nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .ds-brand small { display: none; }
+  .ds-head > .ds-segmented { width: 100%; }
+  .ds-panel { padding: 16px; }
+  .ds-chart { grid-template-rows: auto 200px auto; }
+  /* Phones keep fewer labels (ChartPanel marks the rest), each with the room the kept neighbours leave. */
+  .ds-chart-x span { max-width: var(--ds-tick-room-phone, 30%); }
+  .ds-chart-x span[data-phone="hide"] { display: none; }
+  /* Stat tiles become one grouped card: label and note on the left, value on the right. */
+  .ds-stats { grid-template-columns: minmax(0, 1fr); gap: 0; border-radius: 18px; background: var(--ds-surface); box-shadow: var(--ds-shadow); }
+  /* Flex with wrap: the value sits right of the label while both fit, and drops under it with large text. */
+  .ds-stat { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 12px; padding: 12px 16px; border-radius: 0; background: transparent; box-shadow: none; }
+  .ds-stat + .ds-stat { border-top: 1px solid var(--ds-line); }
+  .ds-stat-label { flex: 1 1 auto; font-size: 15px; color: var(--ds-fg); }
+  .ds-stat-value { margin-left: auto; font-size: 24px; }
+  .ds-stat-note { flex-basis: 100%; }
+}
+@media (prefers-reduced-motion: reduce) { .ds *, .ds *::before, .ds *::after { transition: none !important; } }
+/* Forced colors (Windows contrast themes) drop box-shadow and repaint backgrounds, which would erase the selected
+   row's inset bar: draw it as a real left border in the Highlight system colour instead (padding keeps the text put).
+   The chart's area fill would be forced to one solid colour over the grid, so it is left out; the line still draws. */
+@media (forced-colors: active) {
+  .ds-row[aria-pressed="true"] { border-left: 3px solid Highlight; padding-left: 9px; }
+  /* The period switch: every button gets a system edge, the chosen one the Highlight pair (fill and shadow are gone). */
+  .ds-segmented button { border: 1px solid ButtonText; }
+  .ds-segmented button[aria-pressed="true"] { forced-color-adjust: none; background: Highlight; color: HighlightText; border: 2px solid Highlight; }
+  .ds-segmented button[aria-pressed="true"]:focus-visible { outline-color: CanvasText; }
+  .ds-chart-area { fill: none; }
+  /* Backgrounds all turn into one system colour, so the bar keeps its own pair: an outlined Canvas track, CanvasText fill. */
+  .ds-meter, .ds-meter span { forced-color-adjust: none; }
+  .ds-meter, .ds-row[aria-pressed="true"] .ds-meter { background: Canvas; box-shadow: none; outline: 1px solid CanvasText; }
+  .ds-meter span, .ds-meter[data-tone] span { background: CanvasText; }
+}
+
+/* The top bar is sticky: keep skip-link targets and keyboard-focused controls clear of it when the page scrolls to them.
+   DashTop measures the bar (it grows when it wraps with large text) into --ds-top-height; 64px covers the one-row bar without script. */
+html { scroll-padding-top: calc(var(--ds-top-height, 52px) + 12px); scroll-padding-bottom: 16px; }

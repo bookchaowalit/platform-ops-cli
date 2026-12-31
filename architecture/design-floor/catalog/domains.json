@@ -1,0 +1,53 @@
+{
+  "note": "One entry per business domain: what stays the domain's own (accent, face, words) and which shared shell and patterns it builds on. `tokens` are example values for the catalog; an app's app-theme.css is the authority for that app.",
+  "domains": [
+    {
+      "id": "base", "name": "ค่าเริ่มต้น", "shell": "ยังไม่เลือก", "world": "กลางๆ อ่านง่าย ใช้ก่อนที่แอปจะมีตัวตนของตัวเอง",
+      "keeps": ["ผ่านกฎคุณภาพตั้งแต่วันแรก"], "patterns": ["components/ui.css"], "tokens": {}
+    },
+    {
+      "id": "brand", "name": "แบรนด์เจ้าของ", "shell": "หน้าเว็บของตัวเอง", "world": "น้ำเงินของแบรนด์ เรียบ น่าเชื่อถือ", "preset": "presets/book-brand.css",
+      "keeps": ["ใช้เฉพาะเว็บหลักและงานที่ปรึกษา"], "patterns": ["components/ui.css"], "tokens": {}
+    },
+    {
+      "id": "money", "name": "การเงินและบัญชี", "shell": "Workspace (เมนู)", "world": "เขียวสมุดบัญชี นิ่ง ตัวเลขเป็นพระเอก", "preset": "presets/saas.css",
+      "keeps": ["จำนวนเงินชิดขวา ทศนิยม 2 ตำแหน่งเสมอ บอกหน่วยที่หัวตาราง", "รายรับรายจ่ายต่างกันที่คำหรือเครื่องหมาย ไม่ใช่แค่สี", "วันที่เป็น พ.ศ.", "ยอดที่คำนวณแล้วกดดูที่มาได้"],
+      "patterns": ["components/ui.css", "patterns/document.css"], "tokens": { "--color-accent": "#17614a", "--color-focus": "#17614a" }
+    },
+    {
+      "id": "shop", "name": "ขายหน้าร้านและสต๊อก", "shell": "Workspace (แถบล่าง)", "world": "น้ำเงินหมึก กระดาษใบเสร็จ แต่ละแอปในชุดมีหมึกสีของตัวเอง", "preset": "presets/saas.css",
+      "keeps": ["ปุ่มที่ใช้ตอนลูกค้ายืนรอใหญ่กว่า 44 px", "ใช้มือเดียวได้ งานหลักอยู่ครึ่งล่างของจอ", "ใบเสร็จบนจอเหมือนบนม้วนกระดาษ"],
+      "patterns": ["components/ui.css", "patterns/document.css"], "tokens": { "--color-bg": "#eef1f4", "--color-fg": "#152033", "--color-accent": "#1d3f91", "--color-focus": "#1d3f91" }
+    },
+    {
+      "id": "marketing", "name": "การตลาดและโพสต์", "shell": "Workspace (แถบล่าง)", "world": "เหลืองดาวเรืองบนหน้าสาธารณะ น้ำเงินหมึกสำหรับสิ่งที่กดได้", "preset": "presets/saas.css",
+      "keeps": ["ก่อนส่งออกสาธารณะเห็นตัวอย่างจริงเสมอ", "สถานะโพสต์ใช้คำเดียวกันทุกหน้า: ร่าง รอเวลา กำลังส่ง ลงแล้ว ลงไม่สำเร็จ"],
+      "patterns": ["components/ui.css"], "tokens": { "--color-fg": "#14213d", "--color-accent": "#2443b8", "--color-focus": "#2443b8" }
+    },
+    {
+      "id": "property", "name": "อาคารและนิติบุคคล", "shell": "Workspace (เมนูจัดกลุ่ม)", "world": "แผ่นขาวบนพื้นเทาอ่อน น้ำเงินเข้มสีเดียว แดง เหลือง เขียวมีเฉพาะที่สถานะ", "preset": "presets/saas.css",
+      "keeps": ["ฝั่งผู้อยู่อาศัยมีไม่เกิน 6 ที่ ฝั่งเจ้าหน้าที่จัดกลุ่มตามงาน", "ข้อมูลของแต่ละอาคารบอกชื่ออาคารไว้บนสุดเสมอ", "จอของ รปภ. เป็นโหมดมืด ไม่แยงตาตอนกลางคืน"],
+      "patterns": ["components/ui.css", "patterns/document.css"], "tokens": { "--color-bg": "#f6f7f9", "--color-fg": "#101828", "--color-fg-muted": "#475467", "--color-border": "#e4e7ec", "--color-accent": "#2045a8", "--color-focus": "#2045a8" }
+    },
+    {
+      "id": "reading", "name": "อ่านและความรู้", "shell": "Reader", "world": "ห้องอ่านหนังสือ เขียวขวดกับทองเหลือง ตัวอักษรมีเชิง",
+      "keeps": ["บรรทัดไม่เกิน 68 ตัวอักษร ไทยเว้นบรรทัด 1.8", "ทุกบทความบอกวันที่และเรื่องก่อนหน้า ถัดไป"],
+      "patterns": ["shells/reader.css"], "tokens": { "--color-bg": "#f2f6f1", "--color-surface": "#fbfcf9", "--color-fg": "#13241a", "--color-fg-muted": "#4a5d50", "--color-accent": "#1d4a33", "--color-border": "#cdd8cf", "--color-control-border": "#6f8576", "--color-focus": "#8a6514", "--font-sans": "var(--font-serif)" }
+    },
+    {
+      "id": "productivity", "name": "ผลงานประจำวัน", "shell": "App", "world": "เบาและเงียบ รายการหนึ่งชุดต่อหนึ่งหน้าจอ",
+      "keeps": ["เพิ่มรายการได้จากบนสุดเสมอ", "ลบแล้วเอากลับมาได้ ไม่ถามก่อน", "ข้อมูลอยู่ในเครื่อง บอกผู้ใช้ชัดๆ"],
+      "patterns": ["shells/app.css"], "tokens": { "--color-bg": "#f5f5f7", "--color-surface": "#ffffff", "--color-fg": "#1d1d1f", "--color-fg-muted": "#6e6e73", "--color-accent": "#0066cc", "--color-border": "#d2d2d7", "--color-control-border": "#86868b", "--color-focus": "#0071e3" }
+    },
+    {
+      "id": "data", "name": "ข้อมูลและการวิเคราะห์", "shell": "Dashboard", "world": "แผงตัวเลขเรียบๆ กราฟหลักหนึ่งรูป",
+      "keeps": ["กราฟทุกอันมีตารางให้ดูแทน", "ตัวเลขบอกช่วงเวลาและแหล่งที่มา", "ข้อมูลตัวอย่างเขียนบอกว่าเป็นตัวอย่าง"],
+      "patterns": ["shells/dashboard.css"], "tokens": { "--color-bg": "#f5f5f7", "--color-surface": "#ffffff", "--color-fg": "#1d1d1f", "--color-fg-muted": "#6e6e73", "--color-accent": "#0066cc", "--color-border": "#d2d2d7", "--color-control-border": "#86868b", "--color-focus": "#0071e3" }
+    },
+    {
+      "id": "showcase", "name": "เว็บบริการและผลงาน", "shell": "ของตัวเองทั้งหมด", "world": "แต่ละสาขามีโลกของตัวเองใน DESIGN.md ตั้งใจให้ไม่เหมือนกัน",
+      "keeps": ["ใช้ร่วมเฉพาะชื่อค่าสี กฎคุณภาพ และหน้ากฎหมาย", "ไม่ใช้โครงหรือชิ้นส่วนกลางบนหน้าแรก"],
+      "patterns": ["tokens.css"], "tokens": {}
+    }
+  ]
+}
