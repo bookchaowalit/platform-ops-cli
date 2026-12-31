@@ -1,4 +1,4 @@
-/* design-floor shell-app 1.0.0 sha256:27095d9e8bfcf3527f1eac25e9ef37165b8ddfa53991bea0227a2140539074fa */
+/* design-floor shell-app 1.0.0 sha256:df71d3007d44cc34acc3158b1850d00441415362262250a64ce3a7e55f3176ec */
 /*
  * App shell (2026-11-13): the shared calm, Apple-like look for list-style apps (services, todos,
  * notes, reminders, habits). A sidebar of lists with counts, one list in the main pane, a compact
@@ -83,6 +83,7 @@
 .as-head > div:first-child { min-width: 0; max-width: 100%; }
 .as-head p { overflow-wrap: anywhere; }
 .as-head h1 { margin: 0; font-size: clamp(28px, 4vw, 34px); font-weight: 700; letter-spacing: -.02em; line-height: 1.15; }
+.as-head h1:lang(th), .as-intro h1:lang(th) { line-height: 1.35; }
 .as-head p { margin: 4px 0 0; color: var(--as-muted); font-size: 15px; }
 .as-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .as-search input { width: min(240px, 100%); min-height: 44px; padding: 0 14px; border: 1px solid var(--as-field-line); border-radius: 980px; background: var(--as-surface); font-size: 16px; /* 16px stops iOS zooming on focus */ }

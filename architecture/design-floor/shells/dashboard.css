@@ -1,4 +1,4 @@
-/* design-floor shell-dashboard 1.0.0 sha256:a98e45322d145ef327a12a416b2edc350c7944ef843f01c04df039b8e6fec33b */
+/* design-floor shell-dashboard 1.0.0 sha256:78a93ffadba5bf03c0e9e0928902dc1c1a939be42efdd67c438815e9bee60399 */
 /*
  * Dashboard shell (2026-11-15): the shared calm, Apple-like look for read-only data pages
  * (energy, status, uptime, analytics, small calculators). A head with one period switch, up to four
@@ -95,6 +95,7 @@
 .ds-stat-label { display: flex; align-items: center; color: var(--ds-muted); font-size: 13px; font-weight: 600; }
 /* overflow-wrap: a long word value ("Monitoring") breaks inside its tile rather than running out of it. */
 .ds-stat-value { min-width: 0; overflow-wrap: anywhere; font-size: 30px; font-weight: 700; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.ds-head h1:lang(th), .ds-stat-value:lang(th) { line-height: 1.35; }
 .ds-stat-value small { margin-left: 4px; color: var(--ds-muted); font-size: 15px; font-weight: 500; letter-spacing: 0; }
 .ds-stat-note { color: var(--ds-muted); font-size: 13px; }
 
