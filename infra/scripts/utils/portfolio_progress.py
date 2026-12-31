@@ -16,7 +16,7 @@ import argparse
 from collections import defaultdict
 from datetime import datetime
 
-from _env import PROJECT_ROOT, REPORTS_DIR  # noqa: F401 - importing _env loads the settings file
+from _env import REPORTS_DIR
 from cell_store import CellStoreError, open_cell_store
 from task_store import ClientConfigError, open_task_store
 

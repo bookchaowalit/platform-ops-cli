@@ -9,7 +9,6 @@ Usage:
     from paths import PROJECT_ROOT, DATABASE_PATH, MCP_SERVER_DIR
 """
 
-from pathlib import Path
 
 try:
     # Package import used by CI and callers such as
@@ -54,14 +53,6 @@ def validate_paths():
         errors.append(f"TESTS_DIR does not exist: {TESTS_DIR}")
 
     return errors
-
-
-def get_relative_path(path: Path) -> str:
-    """Get path relative to project root for display."""
-    try:
-        return str(path.relative_to(PROJECT_ROOT))
-    except ValueError:
-        return str(path)
 
 
 if __name__ == "__main__":

@@ -13,7 +13,7 @@ from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 
-from _env import KNOWLEDGE_ROOT, PROJECT_ROOT  # noqa: F401 - importing _env loads the settings file
+from _env import KNOWLEDGE_ROOT
 from cell_store import open_cell_store
 from habits_store import completed_today, open_habits_store
 

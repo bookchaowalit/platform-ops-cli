@@ -74,13 +74,6 @@ def _api_request(req, max_retries=3):
             raise
 
 
-def todoist_get(path):
-    req = urllib.request.Request(f'{TODOIST_BASE}{path}', headers=HEADERS)
-    resp = _api_request(req)
-    data = json.loads(resp.read())
-    return data
-
-
 def todoist_update(task_id, body):
     req = urllib.request.Request(
         f'{TODOIST_BASE}/tasks/{task_id}',

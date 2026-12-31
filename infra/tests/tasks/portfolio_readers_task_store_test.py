@@ -18,7 +18,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
-from siblings import ARCHITECTURE_ROOT, exit_unless_exists  # noqa: E402
+from siblings import ARCHITECTURE_ROOT  # noqa: E402
 for sub in ("utils", "workflows"):
     sys.path.insert(0, str(ROOT / "infra" / "scripts" / sub))
 
@@ -41,7 +41,6 @@ import portfolio_progress  # noqa: E402
 import season_quest  # noqa: E402
 import update_goal_progress  # noqa: E402
 sys.path.insert(0, str(ROOT / "infra" / "tests" / "support"))
-from sqlite_cell_store import sqlite_cell_opener  # noqa: E402
 from sqlite_cell_store import sqlite_cell_opener  # noqa: E402
 from sqlite_task_store import SqliteTaskStore, apply_legacy_task_tables  # noqa: E402
 

@@ -6,7 +6,6 @@ from copy import deepcopy
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts" / "utils"))
-from _env import PROJECT_ROOT  # noqa: E402
 
 from role_task_workflow import (  # noqa: E402
     parse_role_pairs,

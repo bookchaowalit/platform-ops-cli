@@ -7,7 +7,6 @@ import importlib.util
 import sys
 import tempfile
 import unittest
-import json
 import os
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
@@ -214,7 +213,6 @@ class LlmLabBudgetTest(unittest.TestCase):
 
     def test_pilot_preflight_includes_subscription_commitment(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp)
             settings = self._settings(Path(temp), budget=100, subscription=90)
             env = {
                 "LLM_LAB_MONTHLY_BUDGET_USD": "100",

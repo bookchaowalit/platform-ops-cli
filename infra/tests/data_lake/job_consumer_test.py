@@ -7,7 +7,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts" / "utils"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
-from siblings import ARCHITECTURE_ROOT, exit_unless_exists, requires  # noqa: E402
+from siblings import ARCHITECTURE_ROOT, requires  # noqa: E402
 JOB_CONTRACT = ARCHITECTURE_ROOT / "systems" / "architecture" / "job-data-contract-v1.yaml"
 
 import data_product_contract_guard as guard  # noqa: E402

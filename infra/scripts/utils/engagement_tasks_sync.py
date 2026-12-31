@@ -22,7 +22,7 @@ except ImportError:  # pragma: no cover
     print("FAIL: PyYAML is required (import yaml)")
     sys.exit(1)
 
-from _env import PROJECT_ROOT, ARCHITECTURE_ROOT, display_path  # noqa: F401 - importing _env loads the settings file
+from _env import ARCHITECTURE_ROOT, display_path
 from task_store import open_task_store
 
 

@@ -389,14 +389,6 @@ def get_google_creds():
     )
 
 
-def get_google_alt_creds():
-    """Return alternate Google OAuth creds (used by get_google_refresh_token.py utility)."""
-    return (
-        get_secret("GOOGLE_CLIENT_ID_ALT", required=True),
-        get_secret("GOOGLE_CLIENT_SECRET_ALT", required=True),
-    )
-
-
 def get_cloudflare_token():
     """Return Cloudflare API token from environment (or legacy settings.json)."""
     token = get_secret("CLOUDFLARE_API_TOKEN")

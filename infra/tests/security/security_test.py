@@ -8,7 +8,6 @@ Verifies that security fixes remain in place:
 - Security audit passes with 0 CRITICAL/HIGH issues
 """
 
-import os
 import sys
 import subprocess
 from pathlib import Path

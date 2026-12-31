@@ -8,7 +8,7 @@ from pathlib import Path
 
 import yaml
 
-from _env import PROJECT_ROOT, ARCHITECTURE_ROOT, display_path, skip_without_architecture, skip_without_knowledge  # noqa: F401 - importing _env loads the settings file
+from _env import ARCHITECTURE_ROOT, display_path, skip_without_architecture, skip_without_knowledge
 from portfolio_context_seed import seed
 from cell_store import CellStoreError, open_cell_store
 from task_store import ClientConfigError, open_task_store

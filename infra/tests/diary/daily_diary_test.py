@@ -16,7 +16,7 @@ WORKFLOWS_DIR = REPO_ROOT / "scripts" / "workflows"
 sys.path.insert(0, str(WORKFLOWS_DIR))
 sys.path.insert(0, str(REPO_ROOT / "tests" / "support"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "support"))
-from siblings import ARCHITECTURE_ROOT, exit_unless_exists, requires  # noqa: E402
+from siblings import ARCHITECTURE_ROOT, requires  # noqa: E402
 ROLE_CLASSIFICATIONS = ARCHITECTURE_ROOT / "docs" / "registries" / "ROLE-CLASSIFICATIONS.yaml"
 
 from sqlite_task_store import sqlite_opener  # noqa: E402  (the Tasks API stand-in; also isolates the live API)
@@ -66,7 +66,7 @@ class DailyDiaryTest(unittest.TestCase):
 
     def test_build_is_bounded_and_has_no_ai_conversation_source(self) -> None:
         payload = build_daily_diary(as_of="2026-08-11", repo_root=tempfile.gettempdir())
-        rendered = render_daily_diary(payload)
+        render_daily_diary(payload)
 
         self.assertEqual(payload["overview"]["completed_tasks"], 1)
         self.assertEqual(payload["overview"]["created_tasks"], 1)

@@ -95,15 +95,6 @@ def api_post(path, body):
     return json.loads(resp.read())
 
 
-def api_delete(path):
-    req = urllib.request.Request(
-        f'{BASE_URL}{path}',
-        headers=HEADERS,
-        method='DELETE',
-    )
-    _api_request(req)
-
-
 def get_projects():
     """Get all Todoist projects, return name→id map."""
     projects = api_get('/projects')

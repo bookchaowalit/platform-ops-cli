@@ -25,7 +25,7 @@ import re
 import sys
 from pathlib import Path
 
-from _env import PROJECT_ROOT, repo_file, repo_rel, ARCHITECTURE_ROOT, book_dev_github_root, skip_without_architecture  # noqa: F401 - importing _env loads the settings file
+from _env import PROJECT_ROOT, repo_file, repo_rel, ARCHITECTURE_ROOT, skip_without_architecture
 
 
 # Producer/consumer clones are optional siblings: a missing one is a WARN unless

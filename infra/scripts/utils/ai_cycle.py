@@ -21,7 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
-from datetime import date, datetime, timedelta
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -78,10 +78,6 @@ def select_cycle(slug: str | None = None) -> dict[str, Any]:
     if row is None:
         raise CycleError("no planned, active, or reviewable operating cycle found")
     return row_dict(row)
-
-
-def iso_end_exclusive(end_date: str) -> str:
-    return (date.fromisoformat(end_date) + timedelta(days=1)).isoformat()
 
 
 def cycle_tasks(cycle_id: int) -> list[dict[str, Any]]:

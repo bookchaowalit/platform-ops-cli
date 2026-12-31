@@ -108,23 +108,6 @@ def get_logger(name, log_file=None, level=logging.INFO, json_mode=False):
     return logger
 
 
-def cleanup_old_logs(days=30):
-    """Remove log files older than N days."""
-    if not os.path.exists(LOGS_DIR):
-        return 0
-    
-    cutoff = datetime.now().timestamp() - (days * 86400)
-    removed = 0
-    
-    for filename in os.listdir(LOGS_DIR):
-        filepath = os.path.join(LOGS_DIR, filename)
-        if os.path.isfile(filepath) and os.path.getmtime(filepath) < cutoff:
-            os.remove(filepath)
-            removed += 1
-    
-    return removed
-
-
 def log_stats():
     """Show logging statistics."""
     if not os.path.exists(LOGS_DIR):

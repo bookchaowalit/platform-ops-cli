@@ -71,15 +71,6 @@ def get_habit_overview():
     return results
 
 
-def calc_streak(habit_id):
-    """Calculate current streak by walking backwards from today."""
-    store = open_habits_store(AUTOMATION)
-    habit = store.habit(habit_id)
-    if not habit:
-        return 0
-    return int(habit.get('current_streak') or 0)  # owned by the habits service
-
-
 def count_expected_days(today, days_back, schedule_days):
     """Count how many scheduled days exist in the last N days."""
     day_map = {'mon': 0, 'tue': 1, 'wed': 2, 'thu': 3, 'fri': 4, 'sat': 5, 'sun': 6}
