@@ -238,7 +238,7 @@ def _diff(directory: Path, base: str, *, run: Runner) -> str:
     git = [*GIT, "-C", str(directory)]
     run([*git, "read-tree", base], env=env)
     run([*git, "add", "-A"], env=env)
-    result = run([*git, "diff", "--cached", "--no-renames", "--no-color", base], env=env, capture=True)
+    result = run([*git, "-c", "core.quotepath=false", "diff", "--cached", "--no-renames", "--no-color", base], env=env, capture=True)
     shutil.rmtree(scratch, ignore_errors=True)
     return result.stdout or ""
 
@@ -247,6 +247,8 @@ def _diff(directory: Path, base: str, *, run: Runner) -> str:
 # quoted document line is not among the last three once Codex has said why it stopped.
 QUOTA = re.compile(r"ERROR: (?:You(?:'|\u2019)ve (?:hit|reached|exceeded) your (?:\w+ )?usage limit|"
                    r"(?:The |Your )?usage limit (?:has been |is |was )?(?:hit|reached|exceeded))", re.I)
+# A tag with a place and words after it; a bare "[P3]" is an answer that was cut off.
+FINDING = re.compile(r"[-*\d. ]*\[P\d\]\W*\w[^\s:]*.*:\s*\S.{5,}")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CLAUDE_PART = 300_000  # characters of diff in one request
 # What the backup reviewer gets of the environment. Nothing that names a key, another address or a cloud account
@@ -286,11 +288,11 @@ def _verdict(text: str) -> tuple[bool, list[str]]:
 def _whole_verdict(text: str) -> bool:
     """Whether the backup's answer is a verdict and nothing else: exactly "no findings", or only tagged lines. Words
     beside them may say that it could not read everything. A blocking finding always counts."""
-    lines = [line.strip().lstrip("-*0123456789. ") for line in text.strip().splitlines() if line.strip()]
+    lines = [line.strip() for line in text.strip().splitlines() if line.strip()]
     if any(BLOCKING.search(line) for line in lines):
         return True
     return [line.lower().rstrip(".") for line in lines] == ["no findings"] or (
-        bool(lines) and all(re.match(r"\[P\d\]", line) for line in lines))
+        bool(lines) and all(FINDING.match(line) for line in lines))
 
 
 def _sections(diff: str) -> list[tuple[str, str]]:
@@ -331,9 +333,9 @@ def _leaks(diff: str, *, run: Runner) -> bool:
     if not gitleaks:
         return False
     with tempfile.TemporaryDirectory(prefix="arch-leaks-") as folder:
-        for path, section in _sections(diff):
+        for number, (path, section) in enumerate(_sections(diff)):  # a file may become a folder: each has its own place
             for side, other in (("old", "+"), ("new", "-")):
-                target = Path(folder, side, path)
+                target = Path(folder, str(number), side, path)
                 if ".." in Path(path).parts or Path(path).is_absolute():
                     return True
                 target.parent.mkdir(parents=True, exist_ok=True)
