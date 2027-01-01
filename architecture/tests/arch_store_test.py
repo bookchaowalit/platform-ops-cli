@@ -21,7 +21,7 @@ class Recorder:
     """Runs git for real; answers store_sync / task / codex with canned results."""
 
     def __init__(self, *, check: int = 0, commit: int = 0, review: str = "no findings", review_rc: int = 0,
-                 pulled: dict[str, str] | None = None, review_err: str = "", backup: str = "no findings",
+                 pulled: dict[str, str] | None = None, review_err: str = "", backup: str | list[str] = "no findings",
                  backup_rc: int = 0) -> None:
         self.calls: list[list[str]] = []
         self.check, self.commit, self.review, self.review_rc = check, commit, review, review_rc
@@ -53,7 +53,8 @@ class Recorder:
         if command[0] == "claude":
             self.backup_env = env
             self.shown.append(stdin)
-            return subprocess.CompletedProcess(command, self.backup_rc, self.backup, "")
+            answer = self.backup[len(self.shown) - 1] if isinstance(self.backup, list) else self.backup
+            return subprocess.CompletedProcess(command, self.backup_rc, answer, "")
         raise AssertionError(command)
 
     def ran(self, name: str) -> list[list[str]]:
@@ -202,14 +203,37 @@ class ArchStoreTest(unittest.TestCase):
 
     def test_claude_reviews_when_codex_is_out_of_quota(self) -> None:
         run = Recorder(review="", review_rc=1, review_err=self.LIMIT)
-        self.assertEqual(self.push_adr(run, dict.fromkeys(arch_store.NOT_FOR_CLAUDE, "x")), 0)
+        self.assertEqual(self.push_adr(run, dict.fromkeys(("ANTHROPIC_BASE_URL", "CLAUDE_CODE_USE_BEDROCK"), "x") | {"HOME": "/h"}), 0)
         self.assertEqual(len(run.ran("commit")), 1)
         command = run.ran("claude")[0]
         self.assertEqual(command[command.index("--tools") + 1], "")  # no tools
         self.assertIn("ADR-0099", run.shown[0])
         self.assertNotIn("change.diff", run.shown[0])
-        # The subscription, never a paid API account.
-        self.assertEqual(set(arch_store.NOT_FOR_CLAUDE) & set(run.backup_env), set())
+        # The subscription: no key, other address or cloud account reaches it.
+        self.assertEqual(set(run.backup_env), {"HOME", "CODEX_REVIEW_STOP", "SESSION_HOOKS"})
+
+    def test_a_later_part_decides_too_and_every_part_names_the_files(self) -> None:
+        for answers, expected in ((["no findings", "[P2] docs/b.md: wrong", *["no findings"] * 9], 1), (["no findings", "hm"], 2), (["no findings"] * 9, 0)):
+            with self.subTest(answers=answers[:2]), unittest.mock.patch.object(arch_store, "CLAUDE_PART", 250):
+                self.base = self.folder()
+                run = Recorder(review="", review_rc=1, review_err=self.LIMIT, backup=answers)
+                copy = self.working_copy(run)
+                (copy / "docs/a.md").unlink()
+                adr = copy / "docs/architecture/decisions/ADR-0099.md"
+                adr.parent.mkdir(parents=True)
+                adr.write_text("see ../../a.md, line of text\n" * 8, encoding="utf-8")
+                self.assertEqual(arch_store.push(copy, run=run, environ=self.env), expected)
+                self.assertGreater(len(run.shown), 1)
+                for shown in run.shown:
+                    self.assertIn("deleted: docs/a.md\n", shown)
+                    self.assertIn("changed: docs/architecture/decisions/ADR-0099.md\n", shown)
+
+    def test_a_removed_login_is_not_shown(self) -> None:
+        for login, calls in (("bob:hunter2hunter2", 0), ("user:password", 1), ("$USER:${PASS}", 1)):
+            with self.subTest(calls=calls):
+                run = Recorder()
+                arch_store._claude_review(f"diff --git a/x b/x\n-db://{login}@host/db\n", self.base, run=run)
+                self.assertEqual(len(run.ran("claude")), calls)
 
     def test_the_backup_review_blocks_like_codex(self) -> None:
         for answer, code, expected in (("[P1] docs/x.md: wrong", 0, 1), ("looks fine", 0, 2), ("no findings", 1, 2)):
@@ -235,6 +259,9 @@ class ArchStoreTest(unittest.TestCase):
         seen = [line for part in parts for line in part.splitlines() if line.startswith("+")]
         self.assertEqual(seen, [line for f in files for line in f.splitlines() if line.startswith("+")])
         self.assertEqual(arch_store._parts("".join(files), 10_000), ["".join(files)])
+        long = "diff --git a/x b/x\n+" + "a" * 1000
+        self.assertTrue(all(len(part) <= 240 for part in arch_store._parts(long, 200)))
+        self.assertEqual(sum(part.count("a" * 50) * 50 for part in arch_store._parts(long, 200)) >= 950, True)
         with unittest.mock.patch.object(arch_store, "CLAUDE_PART", 60):
             run = Recorder()
             self.assertEqual(arch_store._claude_review("".join(files), self.base, run=run)[0], 1)
