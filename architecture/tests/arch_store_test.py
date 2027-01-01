@@ -304,6 +304,22 @@ class ArchStoreTest(unittest.TestCase):
 
         self.assertEqual(arch_store._diff(copy, "HEAD", run=half), ("", ""))
 
+    def test_git_output_arrives_as_it_is(self) -> None:
+        copy = self.working_copy(Recorder())
+        arch_store._run(["git", "-C", str(copy), "config", "diff.suppressBlankEmpty", "true"])
+        (copy / "docs/a.md").write_bytes("# A\n\nkind:\r  Secret ก\n".encode())
+        diff, whole = arch_store._diff(copy, "HEAD", run=arch_store._run)
+        self.assertIn("+kind:\r  Secret ก\n", diff)
+        self.assertTrue(arch_store._leaks(whole, run=Recorder()))
+        arch_store._run(["git", "-C", str(copy), "add", "-A"])
+        arch_store._run(["git", "-C", str(copy), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"])
+        (copy / "docs/a.md").write_text("# A\n\nkind: note\n", encoding="utf-8")
+        (copy / "docs/b.md").write_text("# B\n\nmore\n", encoding="utf-8")
+        whole = arch_store._diff(copy, "HEAD", run=arch_store._run)[1]
+        b_only = "".join(part for path, part in arch_store._sections(whole) if path == "docs/b.md")
+        self.assertFalse(arch_store._leaks(b_only, run=Recorder()))  # an empty line is no reason to stop
+        self.assertEqual(arch_store._run(["cat"], capture=True, stdin="ก\r\n").stdout, "ก\r\n")
+
     def test_the_closing_line_is_not_kept(self) -> None:
         answer = lambda command, **_: subprocess.CompletedProcess(command, 0, "No findings.\nEnd of Review.\n", "")  # noqa: E731
         diff = "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"

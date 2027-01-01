@@ -55,8 +55,12 @@ Runner = Callable[..., subprocess.CompletedProcess]
 
 def _run(command: Sequence[str], *, cwd: Path | None = None, env: dict | None = None,
          capture: bool = False, stdin: str | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(list(command), cwd=cwd, env=env, text=True, input=stdin,
+    # Bytes, decoded here: text mode would turn a carriage return inside a document into a new line.
+    done = subprocess.run(list(command), cwd=cwd, env=env, input=None if stdin is None else stdin.encode(),
                           capture_output=capture, check=False)
+    if capture:
+        done.stdout, done.stderr = done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
+    return done
 
 
 def knowledge_api_root(environ=os.environ) -> Path:
@@ -240,7 +244,8 @@ def _diff(directory: Path, base: str, *, run: Runner) -> tuple[str, str]:
     env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
     git = [*GIT, "-C", str(directory)]
     staged = [run([*git, "read-tree", base], env=env), run([*git, "add", "-A"], env=env)]
-    both = [run([*git, "-c", "core.quotepath=false", "diff", "--cached", "--no-renames", "--no-color", f"-U{context}",
+    both = [run([*git, "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", "diff", "--cached",
+                  "--no-renames", "--no-color", f"-U{context}",
                   "--src-prefix=a/", "--dst-prefix=b/", base], env=env, capture=True)
             for context in (3, 1_000_000)]
     shutil.rmtree(scratch, ignore_errors=True)
