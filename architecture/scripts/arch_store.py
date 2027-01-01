@@ -250,7 +250,7 @@ def _diff(directory: Path, base: str, *, run: Runner) -> str:
 QUOTA = re.compile(r"ERROR: (?:You(?:'|\u2019)ve (?:hit|reached|exceeded) your (?:\w+ )?usage limit|"
                    r"(?:The |Your )?usage limit (?:has been |is |was )?(?:hit|reached|exceeded))", re.I)
 # A tag with a place and words after it; a bare "[P3]" is an answer that was cut off.
-FINDING = re.compile(r"[-*\d. ]*\[P\d\]\W*\w[^\s:]*.*:\s*\w.{2,}")
+FINDING = re.compile(r"[-*\d. ]*\[P[0-3]\]\W*\w\S*\s.*\w{2}")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CLAUDE_PART = 300_000  # characters of diff in one request
 # What the backup reviewer gets of the environment. Nothing that names a key, another address or a cloud account
@@ -346,6 +346,7 @@ def _leaks(diff: str, *, run: Runner) -> bool:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 body = section.partition("\n@@")[2].removesuffix("\n").split("\n")[1:]  # only a newline ends a line for git
                 target.write_text("\n".join(x[1:] for x in body if not x.startswith((other, "@@"))), encoding="utf-8")
+        Path(folder, "names.txt").write_text("\n".join(path for path, _ in _sections(diff)), encoding="utf-8")
         return run([gitleaks, "dir", "--no-banner", "--redact", folder], capture=True).returncode != 0
 
 

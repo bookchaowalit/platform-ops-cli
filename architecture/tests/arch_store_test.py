@@ -268,7 +268,7 @@ class ArchStoreTest(unittest.TestCase):
                 self.assertEqual(bool(arch_store.QUOTA.match(arch_store._error_line(stderr))), expected)
 
     def test_an_unfinished_answer_of_the_backup_is_no_verdict(self) -> None:
-        for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: a small nit", True), ("[P3]", False), ("[P3] docs/a.md: typo", True), ("[P3] docs/a.md:", False), ("- no findings", False),
+        for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: a small nit", True), ("[P3]", False), ("[P4] docs/a.md: a small nit", False), ("[P3] docs/a.md \u2014 fix typo", True), ("[P3] docs/a.md: typo", True), ("[P3] docs/a.md:", False), ("- no findings", False),
                               ("- [P3] docs/a.md: a small nit\n- [P3] docs/b.md: a small nit", True), ("Text\n[P1] docs/a.md: wrong", True),
                               ("I could not read all of it.\n[P3] docs/a.md: nit", False), ("", False),
                               ("I could not read all of it.\nno findings", False)):
@@ -309,7 +309,8 @@ class ArchStoreTest(unittest.TestCase):
                 unittest.mock.patch.object(arch_store.shutil, "which", lambda name: name):
             self.assertTrue(arch_store._leaks(diff, run=arch_store._run))
         self.assertEqual(seen, {"0/old/k8s/app.yaml": "same\nold", "0/new/k8s/app.yaml": "same\nnew",
-                                "1/old/k8s": "x\fab\u2028cd", "1/new/k8s": ""})
+                                "1/old/k8s": "x\fab\u2028cd", "1/new/k8s": "",
+                                "names.txt": "k8s/app.yaml\nk8s"})
 
     def test_a_large_diff_is_shown_in_parts_and_whole(self) -> None:
         files = [f"diff --git a/{n} b/{n}\n" + "".join(f"+{n} {i}\n" for i in range(40)) for n in ("x", "y", "z")]
