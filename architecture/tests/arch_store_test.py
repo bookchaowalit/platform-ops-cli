@@ -239,7 +239,7 @@ class ArchStoreTest(unittest.TestCase):
                 arch_store._claude_review(f"diff --git a/x b/x\n-db://{login}@host/db\n", self.base, run=run)
                 self.assertEqual(len(run.ran("claude")), calls)
         value = "a1B2" * 6
-        for line, calls in (("kind: Secret", 0), ('{"kind":"Secret"}', 0), ("kind:\n+# note\n-  Secret", 0), ("kind: # note\n-  Secret", 0), ("half\rkey", 0), ("half\nkey", 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
+        for line, calls in (("kind: Secret", 0), ('{"kind":"Secret"}', 0), ("kind:\n+# note\n-  Secret", 0), ("kind: # note\n-  Secret", 0), ("kind: !!str Secret", 0), (f"api_key:\n-  {value}", 0), ("half\rkey", 0), ("half\nkey", 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
                             ("token: the name of the key, see the runbook", 1), (f"commit {value}", 1)):
             with self.subTest(line=line[:8]):
                 run = Recorder()

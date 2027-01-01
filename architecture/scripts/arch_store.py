@@ -252,7 +252,7 @@ def _diff(directory: Path, base: str, tree: str, *, run: Runner, context: int = 
     """The edit as a diff with ``context`` unchanged lines around each change. '' when git fails."""
     env = {k: v for k, v in os.environ.items() if k != "GIT_DIFF_OPTS"}  # it goes before -U
     result = run([*GIT, "-C", str(directory), "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", "diff",
-                  "--no-ext-diff", "--no-renames", "--no-color", f"-U{context}", "--src-prefix=a/", "--dst-prefix=b/",
+                  "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", f"-U{context}", "--src-prefix=a/", "--dst-prefix=b/",
                   base, tree], env=env, capture=True)
     return (result.stdout or "") if result.returncode == 0 else ""
 
@@ -272,7 +272,7 @@ TOKENS = (re.compile(r"\b(?:gl[a-z]{2,6}-|npm_|pypi-|dop_v1_|hf_|[rs]k_(?:live|t
           re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"),
           re.compile(r"(?i)(?:token|secret|passw(?:or)?d|api[_-]?key|credential)[\"'`]?\s*[:=]\s*[\"'`]?"
                      r"(?=[\w+/.-]*\d)(?=[\w+/.-]*[a-z])[\w+/-]{20,}"))
-K8S_SECRET = re.compile(r"\bkind[\"']?\s*:\s*(?:#[^\n]*\n\s*)*[\"']?Secret\b")  # its values have no shape of their own
+K8S_SECRET = re.compile(r"\bkind[\"']?\s*:\s*(?:#[^\n]*\n\s*|[!&]\S*\s+)*[\"']?Secret\b")  # its values have no shape of their own
 # A login inside an address; an example such as user:password@ or ${NAME} is none.
 LOGIN = re.compile(r"://[^\s/:@]+:(?!(?:password|passwd|pass|secret|postgres|user|example|x+|\.+|…)@)[^\s/:@<>{}$*]{4,}@", re.I)
 CLAUDE_PARTS = 8  # a larger edit waits for Codex
@@ -362,8 +362,8 @@ def _sides(section: str) -> tuple[str, str] | None:
 
 
 def _leaks(diff: str, *, run: Runner) -> bool:
-    """Whether the changed files, as they were or as they are, hold a Kubernetes Secret or something that gitleaks, when
-    it is installed, takes for a credential (or cannot tell). Each file is laid out under its own name: some of its
+    """Whether the changed files, as they were or as they are, hold something shaped like a credential, by our own patterns or when gitleaks,
+    if it is installed, says so (or cannot tell). Each file is laid out under its own name: some of its
     rules look at the name."""
     gitleaks = shutil.which("gitleaks") if run is _run else None
     if not _sections(diff):
@@ -374,7 +374,7 @@ def _leaks(diff: str, *, run: Runner) -> bool:
             if texts is None or "\nBinary files " in section:
                 return True
             for side, text in zip(("old", "new"), texts, strict=True):
-                if "\r" in (text + chr(10)).replace("\r\n", "\n") or K8S_SECRET.search(text) or ".." in Path(path).parts or Path(path).is_absolute():
+                if "\r" in (text + chr(10)).replace("\r\n", "\n") or any(p.search(text) for p in (*SECRET_PATTERNS.values(), *TOKENS, LOGIN, K8S_SECRET)) or ".." in Path(path).parts or Path(path).is_absolute():
                     return True
                 target = Path(folder, str(number), side, path)
                 target.parent.mkdir(parents=True, exist_ok=True)
