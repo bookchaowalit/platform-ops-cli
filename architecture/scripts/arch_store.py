@@ -243,9 +243,11 @@ def _diff(directory: Path, base: str, *, run: Runner) -> str:
     return result.stdout or ""
 
 
-# Only Codex's own closing `ERROR: ...` line counts: what comes before can quote the diff.
-QUOTA = re.compile(r"\b(?:hit|reached|exceeded)\b.{0,30}\busage limit|"
-                   r"\busage limit (?:has been |is |was )?(?:hit|reached|exceeded)", re.I)
+# Only Codex's own closing line, from its first character: a quoted diff line starts with "+", "-" or a space, and a
+# quoted document line is not among the last three once Codex has said why it stopped.
+QUOTA = re.compile(r"ERROR: (?:You(?:'|\u2019)ve (?:hit|reached|exceeded) your (?:\w+ )?usage limit|"
+                   r"(?:The |Your )?usage limit (?:has been |is |was )?(?:hit|reached|exceeded))", re.I)
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CLAUDE_PART = 300_000  # characters of diff in one request
 # What the backup reviewer gets of the environment. Nothing that names a key, another address or a cloud account
 # for the model: it runs on the owner's subscription or not at all.
@@ -254,6 +256,7 @@ CLAUDE_ENV = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMP
 # long value with letters and digits after a word such as token. A false hit only means that the edit waits for Codex.
 TOKENS = (re.compile(r"\b(?:gl[a-z]{2,6}-|npm_|pypi-|dop_v1_|hf_|[rs]k_(?:live|test)_|whsec_|SG\.|shp[a-z]{2}_|ya29\.|GOCSPX-)[\w.-]{16,}"),
           re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"),
+          re.compile(r"(?m)^[-+ ]?\s*[\"']?kind[\"']?:\s*[\"']?Secret\b"),  # a Kubernetes Secret: its values have no shape
           re.compile(r"(?i)(?:token|secret|passw(?:or)?d|api[_-]?key|credential)[\"'`]?\s*[:=]\s*[\"'`]?"
                      r"(?=[\w+/.-]*\d)(?=[\w+/.-]*[a-z])[\w+/-]{20,}"))
 # A login inside an address; an example such as user:password@ or ${NAME} is none.
@@ -266,7 +269,7 @@ CLAUDE_PROMPT = REVIEW_PROMPT.replace(
 
 def _error_line(stderr: str) -> str:
     """Codex's own last error line, or ''."""
-    lines = [line.strip() for line in stderr.splitlines() if line.strip()]
+    lines = [line.rstrip() for line in ANSI.sub("", stderr).splitlines() if line.strip()]
     errors = [line for line in lines[-3:] if line.startswith("ERROR:")]
     return errors[-1] if errors else ""
 
@@ -278,6 +281,26 @@ def _verdict(text: str) -> tuple[bool, list[str]]:
     tagged = [line for line in lines if TAG.search(line)]
     clean = bool(lines) and lines[-1].strip().lower().rstrip(".") == "no findings"
     return bool(tagged or clean), tagged
+
+
+def _whole_verdict(text: str) -> bool:
+    """Whether the backup's answer is a verdict and nothing else: exactly "no findings", or only tagged lines. Words
+    beside them may say that it could not read everything. A blocking finding always counts."""
+    lines = [line.strip().lstrip("-*0123456789. ") for line in text.strip().splitlines() if line.strip()]
+    if any(BLOCKING.search(line) for line in lines):
+        return True
+    return [line.lower().rstrip(".") for line in lines] == ["no findings"] or (
+        bool(lines) and all(re.match(r"\[P\d\]", line) for line in lines))
+
+
+def _sections(diff: str) -> list[tuple[str, str]]:
+    """(path, its part of the diff) for each file. Without renames both halves of the header name the same file."""
+    found = []
+    for one in re.split(r"(?m)^(?=diff --git )", diff):
+        if one.startswith("diff --git "):
+            names = one.split("\n", 1)[0][len("diff --git "):]
+            found.append((names[len(names) // 2 + 1:].strip('"').removeprefix("b/"), one))
+    return found
 
 
 def _parts(diff: str, size: int) -> list[str]:
@@ -301,10 +324,22 @@ def _parts(diff: str, size: int) -> list[str]:
     return [*parts, now] if now else parts
 
 
-def _leaks(folder: Path, *, run: Runner) -> bool:
-    """Whether gitleaks, when it is installed, finds a credential in the folder's files (or cannot tell)."""
+def _leaks(diff: str, *, run: Runner) -> bool:
+    """Whether gitleaks, when it is installed, finds a credential in the diff (or cannot tell). Each file is laid out
+    under its own name, old and new text apart: some of its rules look at the name."""
     gitleaks = shutil.which("gitleaks") if run is _run else None
-    return bool(gitleaks) and run([gitleaks, "dir", "--no-banner", "--redact", str(folder)], capture=True).returncode != 0
+    if not gitleaks:
+        return False
+    with tempfile.TemporaryDirectory(prefix="arch-leaks-") as folder:
+        for path, section in _sections(diff):
+            for side, other in (("old", "+"), ("new", "-")):
+                target = Path(folder, side, path)
+                if ".." in Path(path).parts or Path(path).is_absolute():
+                    return True
+                target.parent.mkdir(parents=True, exist_ok=True)
+                body = section.partition("\n@@")[2].splitlines()[1:]
+                target.write_text("\n".join(x[1:] for x in body if not x.startswith((other, "@@"))), encoding="utf-8")
+        return run([gitleaks, "dir", "--no-banner", "--redact", folder], capture=True).returncode != 0
 
 
 def _claude_review(diff: str, scratch: Path, *, run: Runner, environ=os.environ) -> tuple[int, str]:
@@ -312,7 +347,7 @@ def _claude_review(diff: str, scratch: Path, *, run: Runner, environ=os.environ)
     if run is _run and shutil.which("claude") is None:
         return 1, "claude is not installed"
     # The push scanned the new text; a removed line can hold a credential too.
-    if any(pattern.search(diff) for pattern in (*SECRET_PATTERNS.values(), *TOKENS, LOGIN)) or _leaks(scratch, run=run):
+    if any(pattern.search(diff) for pattern in (*SECRET_PATTERNS.values(), *TOKENS, LOGIN)) or _leaks(diff, run=run):
         return 1, "the diff holds what looks like a credential: not shown to the backup reviewer"
     parts = _parts(diff, CLAUDE_PART)
     if not parts or len(parts) > CLAUDE_PARTS:
@@ -320,9 +355,8 @@ def _claude_review(diff: str, scratch: Path, *, run: Runner, environ=os.environ)
     env = {k: environ[k] for k in CLAUDE_ENV if k in environ}
     env |= {"CODEX_REVIEW_STOP": "off", "SESSION_HOOKS": "off"}
     # Every part names all changed files, so a link in one part to a document deleted in another is seen.
-    files = [f"{'deleted' if re.search('(?m)^deleted file mode', one) else 'changed'}: {one.split(' b/')[-1]}"
-             for one in (x.split("\n@@", 1)[0] for x in re.split(r"(?m)^(?=diff --git )", diff) if x.startswith("diff --git "))]
-    files = [line.split("\n", 1)[0] for line in files]
+    files = [("deleted: " if "\ndeleted file mode" in one.split("\n@@", 1)[0] else "changed: ") + path
+             for path, one in _sections(diff)]
     listed = "All files of the edit:\n" + "\n".join(files) if len(parts) > 1 else ""
     answers = []
     for number, part in enumerate(parts, 1):
@@ -333,7 +367,7 @@ def _claude_review(diff: str, scratch: Path, *, run: Runner, environ=os.environ)
                      stdin=f"{CLAUDE_PROMPT}\n\n{listed}\n\nPart {number} of {len(parts)}:\n\n{part}")
         text = result.stdout or ""
         answers.append(text)
-        if result.returncode != 0 or not _verdict(text)[0]:  # one part without a verdict: the edit has none
+        if result.returncode != 0 or not _whole_verdict(text):  # one part without a verdict: the edit has none
             said = (result.stderr or "").strip().splitlines()[-1:]  # a start that failed is told only there
             return result.returncode or 1, "\n".join([*answers, *said])
     return 0, "\n".join(answers)
@@ -355,7 +389,7 @@ def review(directory: Path, base: str, *, run: Runner = _run, environ=os.environ
                       "-C", scratch, REVIEW_PROMPT], cwd=Path(scratch), capture=True, stdin="")
         code, text, why = result.returncode, result.stdout or "", _error_line(result.stderr or "")
         backup = (environ.get("CLAUDE_REVIEW_FALLBACK") or "").lower() not in ("off", "0", "false")
-        if code != 0 and backup and QUOTA.search(why):
+        if code != 0 and backup and QUOTA.match(why):
             print("arch_store: Codex's usage limit is reached; a separate Claude reviews the edit", file=sys.stderr)
             code, text = _claude_review(diff, Path(scratch), run=run, environ=environ)
             why = text.strip().splitlines()[-1][:200] if code and text.strip() else ""

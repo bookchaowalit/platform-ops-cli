@@ -235,7 +235,7 @@ class ArchStoreTest(unittest.TestCase):
                 arch_store._claude_review(f"diff --git a/x b/x\n-db://{login}@host/db\n", self.base, run=run)
                 self.assertEqual(len(run.ran("claude")), calls)
         value = "a1B2" * 6
-        for line, calls in ((f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
+        for line, calls in (("kind: Secret", 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
                             ("token: the name of the key, see the runbook", 1), (f"commit {value}", 1)):
             with self.subTest(line=line[:8]):
                 run = Recorder()
@@ -258,6 +258,44 @@ class ArchStoreTest(unittest.TestCase):
                 run = Recorder(review="", review_rc=1, review_err=error)
                 self.assertEqual(self.push_adr(run, env), 2)
                 self.assertEqual(run.ran("claude"), [])
+
+    def test_a_quoted_limit_is_not_codex_out_of_quota(self) -> None:
+        limit = "ERROR: You've hit your usage limit. Try again later."
+        for stderr, expected in ((limit, True), (f"\x1b[31mERROR:\x1b[0m{limit[6:]}\n", True), (f"+{limit}", False),
+                                 (f"  {limit}", False), (f"ERROR: the document says: {limit}", False),
+                                 (f"{limit}\na\nb\nc", False), ("ERROR: stream disconnected", False)):
+            with self.subTest(stderr=stderr[:30]):
+                self.assertEqual(bool(arch_store.QUOTA.match(arch_store._error_line(stderr))), expected)
+
+    def test_an_unfinished_answer_of_the_backup_is_no_verdict(self) -> None:
+        for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: nit", True),
+                              ("- [P3] docs/a.md: nit\n- [P3] docs/b.md: nit", True), ("Text\n[P1] docs/a.md: wrong", True),
+                              ("I could not read all of it.\n[P3] docs/a.md: nit", False), ("", False),
+                              ("I could not read all of it.\nno findings", False)):
+            with self.subTest(answer=answer):
+                self.assertEqual(arch_store._whole_verdict(answer), whole)
+        run = Recorder(review="", review_rc=1, review_err=self.LIMIT, backup="I stopped early.\n[P3] docs/a.md: nit")
+        self.assertEqual(self.push_adr(run), 2)
+        self.assertEqual(run.ran("commit"), [])
+
+    def test_a_path_is_named_whole(self) -> None:
+        diff = ("diff --git a/docs/old b/target.md b/docs/old b/target.md\ndeleted file mode 100644\n@@ -1 +0,0 @@\n-x\n"
+                "diff --git a/docs/y.md b/docs/y.md\n@@ -1 +1 @@\n-x\n+deleted file mode\n")
+        self.assertEqual([path for path, _ in arch_store._sections(diff)], ["docs/old b/target.md", "docs/y.md"])
+
+    def test_gitleaks_sees_each_file_under_its_own_name(self) -> None:
+        seen = {}
+
+        def scan(command, **_):
+            root = Path(command[-1])
+            seen.update({str(f.relative_to(root)): f.read_text() for f in root.rglob("*") if f.is_file()})
+            return subprocess.CompletedProcess(command, 1, "", "")
+
+        diff = "diff --git a/k8s/app.yaml b/k8s/app.yaml\n--- a/k8s/app.yaml\n+++ b/k8s/app.yaml\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n"
+        with unittest.mock.patch.object(arch_store, "_run", scan), \
+                unittest.mock.patch.object(arch_store.shutil, "which", lambda name: name):
+            self.assertTrue(arch_store._leaks(diff, run=arch_store._run))
+        self.assertEqual(seen, {"old/k8s/app.yaml": "same\nold", "new/k8s/app.yaml": "same\nnew"})
 
     def test_a_large_diff_is_shown_in_parts_and_whole(self) -> None:
         files = [f"diff --git a/{n} b/{n}\n" + "".join(f"+{n} {i}\n" for i in range(40)) for n in ("x", "y", "z")]
