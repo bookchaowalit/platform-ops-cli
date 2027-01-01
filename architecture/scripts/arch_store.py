@@ -55,11 +55,12 @@ Runner = Callable[..., subprocess.CompletedProcess]
 
 def _run(command: Sequence[str], *, cwd: Path | None = None, env: dict | None = None,
          capture: bool = False, stdin: str | None = None) -> subprocess.CompletedProcess:
-    # Bytes, decoded here: text mode would turn a carriage return inside a document into a new line.
+    # Bytes, decoded here: text mode would turn a carriage return inside a document into a new line. What is not UTF-8
+    # stops the command, as in text mode: a path that was guessed could delete a document without writing the new one.
     done = subprocess.run(list(command), cwd=cwd, env=env, input=None if stdin is None else stdin.encode(),
                           capture_output=capture, check=False)
     if capture:
-        done.stdout, done.stderr = done.stdout.decode("utf-8", "replace"), done.stderr.decode("utf-8", "replace")
+        done.stdout, done.stderr = done.stdout.decode("utf-8"), done.stderr.decode("utf-8", "replace")
     return done
 
 
@@ -241,7 +242,8 @@ def _diff(directory: Path, base: str, *, run: Runner) -> tuple[str, str]:
     """(the diff, the same with every line of the changed files), both of one moment: the folder may change meanwhile.
     Both are empty when git fails."""
     scratch = tempfile.mkdtemp(prefix="arch-index-")
-    env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
+    env = {k: v for k, v in os.environ.items() if k != "GIT_DIFF_OPTS"}  # it goes before -U
+    env["GIT_INDEX_FILE"] = str(Path(scratch) / "index")
     git = [*GIT, "-C", str(directory)]
     staged = [run([*git, "read-tree", base], env=env), run([*git, "add", "-A"], env=env)]
     both = [run([*git, "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", "diff", "--cached",
@@ -367,7 +369,7 @@ def _leaks(diff: str, *, run: Runner) -> bool:
             if texts is None:
                 return True
             for side, text in zip(("old", "new"), texts, strict=True):
-                if "\r" in text or K8S_SECRET.search(text) or ".." in Path(path).parts or Path(path).is_absolute():
+                if "\r" in (text + chr(10)).replace("\r\n", "\n") or K8S_SECRET.search(text) or ".." in Path(path).parts or Path(path).is_absolute():
                     return True
                 target = Path(folder, str(number), side, path)
                 target.parent.mkdir(parents=True, exist_ok=True)

@@ -320,6 +320,21 @@ class ArchStoreTest(unittest.TestCase):
         self.assertFalse(arch_store._leaks(b_only, run=Recorder()))  # an empty line is no reason to stop
         self.assertEqual(arch_store._run(["cat"], capture=True, stdin="ก\r\n").stdout, "ก\r\n")
 
+    def test_line_ends_of_windows_are_no_reason_to_stop(self) -> None:
+        diff = "diff --git a/x b/x\n@@ -1 +1 @@\n-a\r\n+b\r\n"
+        self.assertFalse(arch_store._leaks(diff, run=Recorder()))
+        self.assertTrue(arch_store._leaks(diff.replace("b\r", "b\rc\r"), run=Recorder()))
+
+    def test_output_that_is_not_utf8_stops(self) -> None:
+        with self.assertRaises(UnicodeDecodeError):
+            arch_store._run(["printf", "\\377"], capture=True)
+
+    def test_the_caller_cannot_shorten_the_whole_diff(self) -> None:
+        copy = self.working_copy(Recorder(pulled={"docs/a.md": "first\n" + "#\n" * 30 + "last\n"}))
+        (copy / "docs/a.md").write_text("first\n" + "#\n" * 30 + "new\n", encoding="utf-8")
+        with unittest.mock.patch.dict(arch_store.os.environ, {"GIT_DIFF_OPTS": "-u1"}):
+            self.assertIn("\n first\n", arch_store._diff(copy, "HEAD", run=arch_store._run)[1])
+
     def test_the_closing_line_is_not_kept(self) -> None:
         answer = lambda command, **_: subprocess.CompletedProcess(command, 0, "No findings.\nEnd of Review.\n", "")  # noqa: E731
         diff = "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"
