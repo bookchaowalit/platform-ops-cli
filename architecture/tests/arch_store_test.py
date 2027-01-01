@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -20,9 +21,11 @@ class Recorder:
     """Runs git for real; answers store_sync / task / codex with canned results."""
 
     def __init__(self, *, check: int = 0, commit: int = 0, review: str = "no findings", review_rc: int = 0,
-                 pulled: dict[str, str] | None = None) -> None:
+                 pulled: dict[str, str] | None = None, review_err: str = "", backup: str = "no findings",
+                 backup_rc: int = 0) -> None:
         self.calls: list[list[str]] = []
         self.check, self.commit, self.review, self.review_rc = check, commit, review, review_rc
+        self.review_err, self.backup, self.backup_rc, self.shown = review_err, backup, backup_rc, []
         self.pulled = pulled or {"docs/a.md": "# A\n", "docs/b.md": "# B\n"}
 
     def __call__(self, command, *, cwd=None, env=None, capture=False, stdin=None):
@@ -46,7 +49,11 @@ class Recorder:
             self.check_env, self.check_cwd = env, Path(cwd).resolve()
             return subprocess.CompletedProcess(command, self.check, "", "")
         if command[0] == "codex":
-            return subprocess.CompletedProcess(command, self.review_rc, self.review, "")
+            return subprocess.CompletedProcess(command, self.review_rc, self.review, self.review_err)
+        if command[0] == "claude":
+            self.backup_env = env
+            self.shown.append(stdin)
+            return subprocess.CompletedProcess(command, self.backup_rc, self.backup, "")
         raise AssertionError(command)
 
     def ran(self, name: str) -> list[list[str]]:
@@ -56,8 +63,13 @@ class Recorder:
 
 
 class ArchStoreTest(unittest.TestCase):
+    def folder(self) -> Path:
+        made = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(made.cleanup)
+        return Path(made.name)
+
     def setUp(self) -> None:
-        self.base = Path(tempfile.mkdtemp())
+        self.base = self.folder()
         self.env = {"SOLO_KNOWLEDGE_API_ROOT": str(self.base / "kapi"),
                     "SOLO_ARCHITECTURE_SNAPSHOT": str(self.base / "no-snapshot")}
 
@@ -178,6 +190,55 @@ class ArchStoreTest(unittest.TestCase):
             (copy / "docs" / f"n{i}.md").write_text("n\n")
         self.assertEqual(arch_store.push(copy, run=run, environ=self.env), 2)
         self.assertEqual(run.ran("commit"), [])
+
+    LIMIT = "tokens used\nERROR: You've hit your usage limit. Try again at Jan 6th, 2027 8:38 AM."
+
+    def push_adr(self, run: Recorder, env: dict[str, str] | None = None) -> int:
+        copy = self.working_copy(run)
+        adr = copy / "docs/architecture/decisions/ADR-0099.md"
+        adr.parent.mkdir(parents=True, exist_ok=True)
+        adr.write_text("# ADR-0099\n", encoding="utf-8")
+        return arch_store.push(copy, run=run, environ={**self.env, **(env or {})})
+
+    def test_claude_reviews_when_codex_is_out_of_quota(self) -> None:
+        run = Recorder(review="", review_rc=1, review_err=self.LIMIT)
+        self.assertEqual(self.push_adr(run, dict.fromkeys(arch_store.NOT_FOR_CLAUDE, "x")), 0)
+        self.assertEqual(len(run.ran("commit")), 1)
+        command = run.ran("claude")[0]
+        self.assertEqual(command[command.index("--tools") + 1], "")  # no tools
+        self.assertIn("ADR-0099", run.shown[0])
+        self.assertNotIn("change.diff", run.shown[0])
+        # The subscription, never a paid API account.
+        self.assertEqual(set(arch_store.NOT_FOR_CLAUDE) & set(run.backup_env), set())
+
+    def test_the_backup_review_blocks_like_codex(self) -> None:
+        for answer, code, expected in (("[P1] docs/x.md: wrong", 0, 1), ("looks fine", 0, 2), ("no findings", 1, 2)):
+            with self.subTest(answer=answer, code=code):
+                self.base = self.folder()
+                run = Recorder(review="", review_rc=1, review_err=self.LIMIT, backup=answer, backup_rc=code)
+                self.assertEqual(self.push_adr(run), expected)
+                self.assertEqual(run.ran("commit"), [])
+
+    def test_only_the_usage_limit_starts_the_backup(self) -> None:
+        quoted = "ERROR: You've hit your usage limit\none\ntwo\nERROR: stream disconnected"
+        for error, env in ((quoted, {}), ("", {}), (self.LIMIT, {"CLAUDE_REVIEW_FALLBACK": "off"})):
+            with self.subTest(error=error[-20:], env=env):
+                self.base = self.folder()
+                run = Recorder(review="", review_rc=1, review_err=error)
+                self.assertEqual(self.push_adr(run, env), 2)
+                self.assertEqual(run.ran("claude"), [])
+
+    def test_a_large_diff_is_shown_in_parts_and_whole(self) -> None:
+        files = [f"diff --git a/{n} b/{n}\n" + "".join(f"+{n} {i}\n" for i in range(40)) for n in ("x", "y", "z")]
+        parts = arch_store._parts("".join(files), 200)
+        self.assertTrue(len(parts) > 3 and all(len(part) <= 240 for part in parts))
+        seen = [line for part in parts for line in part.splitlines() if line.startswith("+")]
+        self.assertEqual(seen, [line for f in files for line in f.splitlines() if line.startswith("+")])
+        self.assertEqual(arch_store._parts("".join(files), 10_000), ["".join(files)])
+        with unittest.mock.patch.object(arch_store, "CLAUDE_PART", 60):
+            run = Recorder()
+            self.assertEqual(arch_store._claude_review("".join(files), self.base, run=run)[0], 1)
+            self.assertEqual(run.ran("claude"), [])
 
     def test_no_push_before_the_cutover(self) -> None:
         run = Recorder(pulled={"docs/a.md": "# A\n", arch_store.MIRROR: "on: push\n"})
