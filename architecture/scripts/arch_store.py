@@ -250,6 +250,12 @@ CLAUDE_PART = 300_000  # characters of diff in one request
 # What the backup reviewer gets of the environment. Nothing that names a key, another address or a cloud account
 # for the model: it runs on the owner's subscription or not at all.
 CLAUDE_ENV = ("HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "TMPDIR", "XDG_RUNTIME_DIR")
+# More shapes, for a machine without gitleaks: any provider's prefixed token (glpat-..., npm_..., sk_live_...), and a
+# long value with letters and digits after a word such as token. A false hit only means that the edit waits for Codex.
+TOKENS = (re.compile(r"\b(?:gl[a-z]{2,6}-|npm_|pypi-|dop_v1_|hf_|[rs]k_(?:live|test)_|whsec_|SG\.|shp[a-z]{2}_|ya29\.|GOCSPX-)[\w.-]{16,}"),
+          re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"),
+          re.compile(r"(?i)(?:token|secret|passw(?:or)?d|api[_-]?key|credential)[\"'`]?\s*[:=]\s*[\"'`]?"
+                     r"(?=[\w+/.-]*\d)(?=[\w+/.-]*[a-z])[\w+/-]{20,}"))
 # A login inside an address; an example such as user:password@ or ${NAME} is none.
 LOGIN = re.compile(r"://[^\s/:@]+:(?!(?:password|passwd|pass|secret|postgres|user|example|x+|\.+|…)@)[^\s/:@<>{}$*]{4,}@", re.I)
 CLAUDE_PARTS = 8  # a larger edit waits for Codex
@@ -306,7 +312,7 @@ def _claude_review(diff: str, scratch: Path, *, run: Runner, environ=os.environ)
     if run is _run and shutil.which("claude") is None:
         return 1, "claude is not installed"
     # The push scanned the new text; a removed line can hold a credential too.
-    if any(pattern.search(diff) for pattern in (*SECRET_PATTERNS.values(), LOGIN)) or _leaks(scratch, run=run):
+    if any(pattern.search(diff) for pattern in (*SECRET_PATTERNS.values(), *TOKENS, LOGIN)) or _leaks(scratch, run=run):
         return 1, "the diff holds what looks like a credential: not shown to the backup reviewer"
     parts = _parts(diff, CLAUDE_PART)
     if not parts or len(parts) > CLAUDE_PARTS:
@@ -328,7 +334,8 @@ def _claude_review(diff: str, scratch: Path, *, run: Runner, environ=os.environ)
         text = result.stdout or ""
         answers.append(text)
         if result.returncode != 0 or not _verdict(text)[0]:  # one part without a verdict: the edit has none
-            return result.returncode or 1, "\n".join(answers)
+            said = (result.stderr or "").strip().splitlines()[-1:]  # a start that failed is told only there
+            return result.returncode or 1, "\n".join([*answers, *said])
     return 0, "\n".join(answers)
 
 

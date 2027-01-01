@@ -234,6 +234,13 @@ class ArchStoreTest(unittest.TestCase):
                 run = Recorder()
                 arch_store._claude_review(f"diff --git a/x b/x\n-db://{login}@host/db\n", self.base, run=run)
                 self.assertEqual(len(run.ran("claude")), calls)
+        value = "a1B2" * 6
+        for line, calls in ((f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
+                            ("token: the name of the key, see the runbook", 1), (f"commit {value}", 1)):
+            with self.subTest(line=line[:8]):
+                run = Recorder()
+                arch_store._claude_review(f"diff --git a/x b/x\n-{line}\n", self.base, run=run)
+                self.assertEqual(len(run.ran("claude")), calls)
 
     def test_the_backup_review_blocks_like_codex(self) -> None:
         for answer, code, expected in (("[P1] docs/x.md: wrong", 0, 1), ("looks fine", 0, 2), ("no findings", 1, 2)):
