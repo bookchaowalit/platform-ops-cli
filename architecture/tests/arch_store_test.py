@@ -357,6 +357,11 @@ class ArchStoreTest(unittest.TestCase):
         self.assertFalse(arch_store._leaks(diff, run=Recorder()))
         self.assertTrue(arch_store._leaks(diff.replace("b\r", "b\rc\r"), run=Recorder()))
 
+    def test_a_binary_file_shows_nothing_and_does_not_stop_the_rest(self) -> None:
+        picture = "diff --git a/p.xlsx b/p.xlsx\nindex 1..2 100644\nBinary files a/p.xlsx and b/p.xlsx differ\n"
+        self.assertFalse(arch_store._leaks(picture, run=Recorder()))
+        self.assertTrue(arch_store._leaks(picture + "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+kind: Secret\n", run=Recorder()))
+
     def test_output_that_is_not_utf8_stops(self) -> None:
         with self.assertRaises(UnicodeDecodeError):
             arch_store._run(["printf", "\\377"], capture=True)
@@ -414,8 +419,8 @@ class ArchStoreTest(unittest.TestCase):
         with unittest.mock.patch.object(arch_store, "_run", scan), \
                 unittest.mock.patch.object(arch_store.shutil, "which", lambda name: name):
             self.assertTrue(arch_store._leaks(diff, run=arch_store._run))
-        self.assertEqual(seen, {"0/old/k8s/app.yaml": "same\nold", "0/new/k8s/app.yaml": "same\nnew",
-                                "1/old/k8s": "x\fab\u2028cd", "1/new/k8s": "",
+        self.assertEqual(seen, {"0/old/k8s/app.yaml": "same\nold\n", "0/new/k8s/app.yaml": "same\nnew\n",
+                                "1/old/k8s": "x\fab\u2028cd\n", "1/new/k8s": "",
                                 "names.txt": "k8s/app.yaml\nk8s", "change.diff": diff})
 
     def test_a_large_diff_is_shown_in_parts_and_whole(self) -> None:

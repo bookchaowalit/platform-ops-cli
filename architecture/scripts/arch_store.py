@@ -356,7 +356,7 @@ def _sides(section: str) -> tuple[str, str] | None:
     body = section.partition("\n@@")[2].removesuffix("\n").split("\n")[1:]
     if any(x[:1] not in ("+", "-", " ", "@", "\\") for x in body):
         return None
-    old, new = ("\n".join(x[1:] for x in body if not x.startswith((other, "@@", "\\")))
+    old, new = ("".join(x[1:] + "\n" for x in body if not x.startswith((other, "@@", "\\")))
                 for other in ("+", "-"))
     return old, new
 
@@ -370,11 +370,13 @@ def _leaks(diff: str, *, run: Runner) -> bool:
         return True
     with tempfile.TemporaryDirectory(prefix="arch-leaks-") as folder:
         for number, (path, section) in enumerate(_sections(diff)):  # a file may become a folder: each has its own place
+            if "\nBinary files " in section.partition("\n@@")[0]:
+                continue  # the diff names such a file and shows nothing of it
             texts = _sides(section)
-            if texts is None or "\nBinary files " in section:
+            if texts is None:
                 return True
             for side, text in zip(("old", "new"), texts, strict=True):
-                if "\r" in (text + chr(10)).replace("\r\n", "\n") or any(p.search(text) for p in (*SECRET_PATTERNS.values(), *TOKENS, LOGIN, K8S_SECRET)) or ".." in Path(path).parts or Path(path).is_absolute():
+                if "\r" in text.replace("\r\n", "\n") or any(p.search(text) for p in (*SECRET_PATTERNS.values(), *TOKENS, LOGIN, K8S_SECRET)) or ".." in Path(path).parts or Path(path).is_absolute():
                     return True
                 target = Path(folder, str(number), side, path)
                 target.parent.mkdir(parents=True, exist_ok=True)
