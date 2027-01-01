@@ -212,6 +212,7 @@ class ArchStoreTest(unittest.TestCase):
         self.assertEqual(command[command.index("--tools") + 1], "")  # no tools
         self.assertIn("ADR-0099", run.shown[0])
         self.assertNotIn("change.diff", run.shown[0])
+        self.assertNotIn("exactly one line", run.shown[0])  # the closing line follows it
         # The subscription: no key, other address or cloud account reaches it.
         self.assertEqual(set(run.backup_env), {"HOME", "CODEX_REVIEW_STOP", "SESSION_HOOKS"})
 
@@ -305,8 +306,9 @@ class ArchStoreTest(unittest.TestCase):
         self.assertEqual(arch_store._diff(copy, "HEAD", run=half), ("", ""))
 
     def test_git_output_arrives_as_it_is(self) -> None:
-        copy = self.working_copy(Recorder())
+        copy = self.working_copy(Recorder(pulled={"docs/a.md": "# A\n", "docs/b.md": "# B\n\nsame\n"}))
         arch_store._run(["git", "-C", str(copy), "config", "diff.suppressBlankEmpty", "true"])
+        arch_store._run(["git", "-C", str(copy), "config", "diff.external", "true"])  # prints nothing
         (copy / "docs/a.md").write_bytes("# A\n\nkind:\r  Secret ก\n".encode())
         diff, whole = arch_store._diff(copy, "HEAD", run=arch_store._run)
         self.assertIn("+kind:\r  Secret ก\n", diff)
@@ -314,9 +316,11 @@ class ArchStoreTest(unittest.TestCase):
         arch_store._run(["git", "-C", str(copy), "add", "-A"])
         arch_store._run(["git", "-C", str(copy), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"])
         (copy / "docs/a.md").write_text("# A\n\nkind: note\n", encoding="utf-8")
-        (copy / "docs/b.md").write_text("# B\n\nmore\n", encoding="utf-8")
+        (copy / "docs/b.md").write_text("# B\n\nsame\nmore\n", encoding="utf-8")
         whole = arch_store._diff(copy, "HEAD", run=arch_store._run)[1]
         b_only = "".join(part for path, part in arch_store._sections(whole) if path == "docs/b.md")
+        self.assertIn("\n \n same\n", b_only)
+        self.assertTrue(arch_store._leaks("--- a\n+++ b\n", run=Recorder()))  # no file was recognised
         self.assertFalse(arch_store._leaks(b_only, run=Recorder()))  # an empty line is no reason to stop
         self.assertEqual(arch_store._run(["cat"], capture=True, stdin="ก\r\n").stdout, "ก\r\n")
 
