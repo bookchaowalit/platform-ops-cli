@@ -268,7 +268,7 @@ class ArchStoreTest(unittest.TestCase):
                 self.assertEqual(bool(arch_store.QUOTA.match(arch_store._error_line(stderr))), expected)
 
     def test_an_unfinished_answer_of_the_backup_is_no_verdict(self) -> None:
-        for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: a small nit", True), ("[P3]", False), ("[P3] docs/a.md:", False), ("- no findings", False),
+        for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: a small nit", True), ("[P3]", False), ("[P3] docs/a.md: typo", True), ("[P3] docs/a.md:", False), ("- no findings", False),
                               ("- [P3] docs/a.md: a small nit\n- [P3] docs/b.md: a small nit", True), ("Text\n[P1] docs/a.md: wrong", True),
                               ("I could not read all of it.\n[P3] docs/a.md: nit", False), ("", False),
                               ("I could not read all of it.\nno findings", False)):
@@ -282,6 +282,8 @@ class ArchStoreTest(unittest.TestCase):
         diff = ("diff --git a/docs/old b/target.md b/docs/old b/target.md\ndeleted file mode 100644\n@@ -1 +0,0 @@\n-x\n"
                 "diff --git a/docs/y.md b/docs/y.md\n@@ -1 +1 @@\n-x\n+deleted file mode\n")
         self.assertEqual([path for path, _ in arch_store._sections(diff)], ["docs/old b/target.md", "docs/y.md"])
+        quoted = 'diff --git "a/docs/\\"คู่\\"\\303\\251.md" "b/docs/\\"คู่\\"\\303\\251.md"\n@@ -1 +1 @@\n-x\n+y\n'
+        self.assertEqual(arch_store._sections(quoted)[0][0], 'docs/"คู่"é.md')
 
     def test_a_thai_path_is_named_as_it_is(self) -> None:
         run = Recorder(review="", review_rc=1, review_err=self.LIMIT)
@@ -302,12 +304,12 @@ class ArchStoreTest(unittest.TestCase):
             return subprocess.CompletedProcess(command, 1, "", "")
 
         diff = "diff --git a/k8s/app.yaml b/k8s/app.yaml\n--- a/k8s/app.yaml\n+++ b/k8s/app.yaml\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n"
-        diff += "diff --git a/k8s b/k8s\ndeleted file mode 100644\n--- a/k8s\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n"
+        diff += "diff --git a/k8s b/k8s\ndeleted file mode 100644\n--- a/k8s\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\fab\u2028cd\n"
         with unittest.mock.patch.object(arch_store, "_run", scan), \
                 unittest.mock.patch.object(arch_store.shutil, "which", lambda name: name):
             self.assertTrue(arch_store._leaks(diff, run=arch_store._run))
         self.assertEqual(seen, {"0/old/k8s/app.yaml": "same\nold", "0/new/k8s/app.yaml": "same\nnew",
-                                "1/old/k8s": "x", "1/new/k8s": ""})
+                                "1/old/k8s": "x\fab\u2028cd", "1/new/k8s": ""})
 
     def test_a_large_diff_is_shown_in_parts_and_whole(self) -> None:
         files = [f"diff --git a/{n} b/{n}\n" + "".join(f"+{n} {i}\n" for i in range(40)) for n in ("x", "y", "z")]

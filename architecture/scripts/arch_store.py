@@ -26,6 +26,7 @@ nothing secret and no document text is printed here.
 from __future__ import annotations
 
 import argparse
+import codecs
 import hashlib
 import json
 import os
@@ -238,7 +239,8 @@ def _diff(directory: Path, base: str, *, run: Runner) -> str:
     git = [*GIT, "-C", str(directory)]
     run([*git, "read-tree", base], env=env)
     run([*git, "add", "-A"], env=env)
-    result = run([*git, "-c", "core.quotepath=false", "diff", "--cached", "--no-renames", "--no-color", base], env=env, capture=True)
+    result = run([*git, "-c", "core.quotepath=false", "diff", "--cached", "--no-renames", "--no-color",
+                  "--src-prefix=a/", "--dst-prefix=b/", base], env=env, capture=True)
     shutil.rmtree(scratch, ignore_errors=True)
     return result.stdout or ""
 
@@ -248,7 +250,7 @@ def _diff(directory: Path, base: str, *, run: Runner) -> str:
 QUOTA = re.compile(r"ERROR: (?:You(?:'|\u2019)ve (?:hit|reached|exceeded) your (?:\w+ )?usage limit|"
                    r"(?:The |Your )?usage limit (?:has been |is |was )?(?:hit|reached|exceeded))", re.I)
 # A tag with a place and words after it; a bare "[P3]" is an answer that was cut off.
-FINDING = re.compile(r"[-*\d. ]*\[P\d\]\W*\w[^\s:]*.*:\s*\S.{5,}")
+FINDING = re.compile(r"[-*\d. ]*\[P\d\]\W*\w[^\s:]*.*:\s*\w.{2,}")
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 CLAUDE_PART = 300_000  # characters of diff in one request
 # What the backup reviewer gets of the environment. Nothing that names a key, another address or a cloud account
@@ -301,7 +303,10 @@ def _sections(diff: str) -> list[tuple[str, str]]:
     for one in re.split(r"(?m)^(?=diff --git )", diff):
         if one.startswith("diff --git "):
             names = one.split("\n", 1)[0][len("diff --git "):]
-            found.append((names[len(names) // 2 + 1:].strip('"').removeprefix("b/"), one))
+            name = names[len(names) // 2 + 1:]
+            if name.startswith('"'):  # git writes a quote, a backslash or a control character as an escape
+                name = codecs.escape_decode(name[1:-1].encode())[0].decode("utf-8", "replace")
+            found.append((name.removeprefix("b/"), one))
     return found
 
 
@@ -339,7 +344,7 @@ def _leaks(diff: str, *, run: Runner) -> bool:
                 if ".." in Path(path).parts or Path(path).is_absolute():
                     return True
                 target.parent.mkdir(parents=True, exist_ok=True)
-                body = section.partition("\n@@")[2].splitlines()[1:]
+                body = section.partition("\n@@")[2].removesuffix("\n").split("\n")[1:]  # only a newline ends a line for git
                 target.write_text("\n".join(x[1:] for x in body if not x.startswith((other, "@@"))), encoding="utf-8")
         return run([gitleaks, "dir", "--no-banner", "--redact", folder], capture=True).returncode != 0
 
