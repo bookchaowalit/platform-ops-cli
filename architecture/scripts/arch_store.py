@@ -233,16 +233,18 @@ CODEX_ISOLATION = (
 )
 
 
-def _diff(directory: Path, base: str, *, run: Runner, context: int = 3) -> str:
+def _diff(directory: Path, base: str, *, run: Runner) -> tuple[str, str]:
+    """(the diff, the same with every line of the changed files), both of one moment: the folder may change meanwhile."""
     scratch = tempfile.mkdtemp(prefix="arch-index-")
     env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
     git = [*GIT, "-C", str(directory)]
     run([*git, "read-tree", base], env=env)
     run([*git, "add", "-A"], env=env)
-    result = run([*git, "-c", "core.quotepath=false", "diff", "--cached", "--no-renames", "--no-color", f"-U{context}",
-                  "--src-prefix=a/", "--dst-prefix=b/", base], env=env, capture=True)
+    both = [run([*git, "-c", "core.quotepath=false", "diff", "--cached", "--no-renames", "--no-color", f"-U{context}",
+                  "--src-prefix=a/", "--dst-prefix=b/", base], env=env, capture=True).stdout or ""
+            for context in (3, 1_000_000)]
     shutil.rmtree(scratch, ignore_errors=True)
-    return result.stdout or ""
+    return both[0], both[1]
 
 
 # Only Codex's own closing line, from its first character: a quoted diff line starts with "+", "-" or a space, and a
@@ -306,7 +308,7 @@ def _whole_verdict(text: str, paths: list[str]) -> bool:
     if not lines or lines.pop() != "END OF REVIEW":
         return False
     return [line.lower().rstrip(".") for line in lines] == ["no findings"] or (
-        bool(lines) and all(FINDING.match(line) and any(p in line for p in paths) for line in lines))
+        bool(lines) and all(FINDING.match(line) and line.partition("]")[2].lstrip(" *`:-\u2014").startswith(tuple(paths)) for line in lines))
 
 
 def _sections(diff: str) -> list[tuple[str, str]]:
@@ -357,7 +359,7 @@ def _leaks(diff: str, *, run: Runner) -> bool:
                     return True
                 target.parent.mkdir(parents=True, exist_ok=True)
                 body = section.partition("\n@@")[2].removesuffix("\n").split("\n")[1:]  # a line without a mark was split at a carriage return
-                target.write_text("\n".join(x[1:] if x[:1] in ("+", "-", " ") else x for x in body if not x.startswith((other, "@@"))), encoding="utf-8")
+                target.write_text("\n".join(x[1:] if x[:1] in ("+", "-", " ") else x for x in body if not x.startswith((other, "@@", "\\"))), encoding="utf-8")
         Path(folder, "names.txt").write_text("\n".join(path for path, _ in _sections(diff)), encoding="utf-8")
         return run([gitleaks, "dir", "--no-banner", "--redact", folder], capture=True).returncode != 0
 
@@ -370,7 +372,7 @@ def _claude_review(diff: str, scratch: Path, *, run: Runner, environ=os.environ,
     # The push scanned the new text; a removed line can hold a credential too.
     if any(pattern.search(diff) for pattern in (*SECRET_PATTERNS.values(), *TOKENS, LOGIN)):
         return 1, "the diff holds what looks like a credential: not shown to the backup reviewer"
-    if K8S_SECRET.search(whole or diff) or _leaks(whole or diff, run=run):
+    if K8S_SECRET.search(re.sub(r"(?m)^[-+ ]", "", whole or diff)) or _leaks(whole or diff, run=run):
         return 1, "the diff holds what looks like a credential: not shown to the backup reviewer"
     parts = _parts(diff, CLAUDE_PART)
     if not parts or len(parts) > CLAUDE_PARTS:
@@ -406,7 +408,7 @@ def review(directory: Path, base: str, *, run: Runner = _run, environ=os.environ
               "installed; review the diff yourself and push again with REVIEWED=1", file=sys.stderr)
         return 2
     with tempfile.TemporaryDirectory(prefix="arch-review-") as scratch:
-        diff = _diff(directory, base, run=run)
+        diff, whole = _diff(directory, base, run=run)
         (Path(scratch) / "change.diff").write_text(diff, encoding="utf-8")
         result = run(["codex", "exec", "--sandbox", "read-only", "--skip-git-repo-check", *CODEX_ISOLATION,
                       "-C", scratch, REVIEW_PROMPT], cwd=Path(scratch), capture=True, stdin="")
@@ -415,7 +417,7 @@ def review(directory: Path, base: str, *, run: Runner = _run, environ=os.environ
         if code != 0 and backup and QUOTA.match(why) and _out_of_quota(run=run):
             print("arch_store: Codex's usage limit is reached; a separate Claude reviews the edit", file=sys.stderr)
             code, text = _claude_review(diff, Path(scratch), run=run, environ=environ,
-                                        whole=_diff(directory, base, run=run, context=1_000_000))
+                                        whole=whole)
             why = text.strip().splitlines()[-1][:200] if code and text.strip() else ""
     (directory / REVIEW_FILE).write_text(text, encoding="utf-8")
     verdict, tagged = _verdict(text)

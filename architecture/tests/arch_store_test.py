@@ -238,7 +238,7 @@ class ArchStoreTest(unittest.TestCase):
                 arch_store._claude_review(f"diff --git a/x b/x\n-db://{login}@host/db\n", self.base, run=run)
                 self.assertEqual(len(run.ran("claude")), calls)
         value = "a1B2" * 6
-        for line, calls in (("kind: Secret", 0), ('{"kind":"Secret"}', 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
+        for line, calls in (("kind: Secret", 0), ('{"kind":"Secret"}', 0), ("kind:\n-  Secret", 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
                             ("token: the name of the key, see the runbook", 1), (f"commit {value}", 1)):
             with self.subTest(line=line[:8]):
                 run = Recorder()
@@ -280,7 +280,8 @@ class ArchStoreTest(unittest.TestCase):
                 self.assertEqual(run.ran("claude"), [])
 
     def test_an_unfinished_answer_of_the_backup_is_no_verdict(self) -> None:
-        for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: a small nit", True), ("[P3]", False), ("[P3] I could not read this part.", False), ("[P4] docs/a.md: a small nit", False), ("[P3] docs/a.md \u2014 fix typo", True), ("[P3] docs/a.md: typo", True), ("[P3] docs/a.md:", False), ("- no findings", False),
+        for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: a small nit", True), ("[P3]", False), ("[P3] I could not read this part.", False), ("[P3] docs/z.md: unlike docs/a.md", False),
+                              ("- **[P3]** `docs/a.md`: a small nit", True), ("[P4] docs/a.md: a small nit", False), ("[P3] docs/a.md \u2014 fix typo", True), ("[P3] docs/a.md: typo", True), ("[P3] docs/a.md:", False), ("- no findings", False),
                               ("- [P3] docs/a.md: a small nit\n- [P3] docs/b.md: a small nit", True), ("Text\n[P1] docs/a.md: wrong", True),
                               ("I could not read all of it.\n[P3] docs/a.md: nit", False), ("", False),
                               ("I could not read all of it.\nno findings", False)):
@@ -330,7 +331,7 @@ class ArchStoreTest(unittest.TestCase):
             return subprocess.CompletedProcess(command, 1, "", "")
 
         diff = "diff --git a/k8s/app.yaml b/k8s/app.yaml\n--- a/k8s/app.yaml\n+++ b/k8s/app.yaml\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n"
-        diff += "diff --git a/k8s b/k8s\ndeleted file mode 100644\n--- a/k8s\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\fab\u2028cd\n-first\nsecond half\n"
+        diff += "diff --git a/k8s b/k8s\ndeleted file mode 100644\n--- a/k8s\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\fab\u2028cd\n-first\nsecond half\n\\ No newline at end of file\n"
         with unittest.mock.patch.object(arch_store, "_run", scan), \
                 unittest.mock.patch.object(arch_store.shutil, "which", lambda name: name):
             self.assertTrue(arch_store._leaks(diff, run=arch_store._run))
