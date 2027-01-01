@@ -238,22 +238,23 @@ CODEX_ISOLATION = (
 )
 
 
-def _diff(directory: Path, base: str, *, run: Runner) -> tuple[str, str]:
-    """(the diff, the same with every line of the changed files), both of one moment: the folder may change meanwhile.
-    Both are empty when git fails."""
+def _tree(directory: Path, base: str, *, run: Runner) -> str:
+    """The folder as it is at this moment, as a git tree: a later look at the edit sees the same. '' when git fails."""
     scratch = tempfile.mkdtemp(prefix="arch-index-")
-    env = {k: v for k, v in os.environ.items() if k != "GIT_DIFF_OPTS"}  # it goes before -U
-    env["GIT_INDEX_FILE"] = str(Path(scratch) / "index")
+    env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
     git = [*GIT, "-C", str(directory)]
-    staged = [run([*git, "read-tree", base], env=env), run([*git, "add", "-A"], env=env)]
-    both = [run([*git, "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", "diff", "--cached",
-                  "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", f"-U{context}",
-                  "--src-prefix=a/", "--dst-prefix=b/", base], env=env, capture=True)
-            for context in (3, 1_000_000)]
+    done = [run([*git, "read-tree", base], env=env), run([*git, "add", "-A"], env=env), run([*git, "write-tree"], env=env, capture=True)]
     shutil.rmtree(scratch, ignore_errors=True)
-    if any(result.returncode != 0 for result in (*staged, *both)):
-        return "", ""
-    return both[0].stdout or "", both[1].stdout or ""
+    return "" if any(result.returncode != 0 for result in done) else (done[-1].stdout or "").strip()
+
+
+def _diff(directory: Path, base: str, tree: str, *, run: Runner, context: int = 3) -> str:
+    """The edit as a diff with ``context`` unchanged lines around each change. '' when git fails."""
+    env = {k: v for k, v in os.environ.items() if k != "GIT_DIFF_OPTS"}  # it goes before -U
+    result = run([*GIT, "-C", str(directory), "-c", "core.quotepath=false", "-c", "diff.suppressBlankEmpty=false", "diff",
+                  "--no-ext-diff", "--no-renames", "--no-color", f"-U{context}", "--src-prefix=a/", "--dst-prefix=b/",
+                  base, tree], env=env, capture=True)
+    return (result.stdout or "") if result.returncode == 0 else ""
 
 
 # Only Codex's own closing line, from its first character: a quoted diff line starts with "+", "-" or a space, and a
@@ -370,7 +371,7 @@ def _leaks(diff: str, *, run: Runner) -> bool:
     with tempfile.TemporaryDirectory(prefix="arch-leaks-") as folder:
         for number, (path, section) in enumerate(_sections(diff)):  # a file may become a folder: each has its own place
             texts = _sides(section)
-            if texts is None:
+            if texts is None or "\nBinary files " in section:
                 return True
             for side, text in zip(("old", "new"), texts, strict=True):
                 if "\r" in (text + chr(10)).replace("\r\n", "\n") or K8S_SECRET.search(text) or ".." in Path(path).parts or Path(path).is_absolute():
@@ -378,6 +379,8 @@ def _leaks(diff: str, *, run: Runner) -> bool:
                 target = Path(folder, str(number), side, path)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text(text, encoding="utf-8")
+        # Once more as one file: some rules pass over a name such as a lock file or a picture.
+        Path(folder, "change.diff").write_text(diff, encoding="utf-8")
         Path(folder, "names.txt").write_text("\n".join(path for path, _ in _sections(diff)), encoding="utf-8")
         return bool(gitleaks) and run([gitleaks, "dir", "--no-banner", "--redact", folder], capture=True).returncode != 0
 
@@ -411,6 +414,8 @@ def _claude_review(diff: str, scratch: Path, *, run: Runner, environ=os.environ,
         text = result.stdout or ""
         answers.append(re.sub(r"(?i)\s*end of review\.?\s*$", "", text).strip())
         if result.returncode != 0 or not _whole_verdict(text):  # one part without a verdict: the edit has none
+            if BLOCKING.search("\n".join(answers)):  # what is already found stands, and says more than "no verdict"
+                return 0, "\n".join(answers)
             said = (result.stderr or "").strip().splitlines()[-1:]  # a start that failed is told only there
             return result.returncode or 1, "\n".join([*answers, *said])
     return 0, "\n".join(answers)
@@ -426,8 +431,9 @@ def review(directory: Path, base: str, *, run: Runner = _run, environ=os.environ
               "installed; review the diff yourself and push again with REVIEWED=1", file=sys.stderr)
         return 2
     with tempfile.TemporaryDirectory(prefix="arch-review-") as scratch:
-        diff, whole = _diff(directory, base, run=run)
-        if not diff or not whole:
+        tree = _tree(directory, base, run=run)
+        diff = _diff(directory, base, tree, run=run) if tree else ""
+        if not diff:
             print("arch_store: git gave no diff to review; nothing written", file=sys.stderr)
             return 2
         (Path(scratch) / "change.diff").write_text(diff, encoding="utf-8")
@@ -437,8 +443,12 @@ def review(directory: Path, base: str, *, run: Runner = _run, environ=os.environ
         backup = (environ.get("CLAUDE_REVIEW_FALLBACK") or "").lower() not in ("off", "0", "false")
         if code != 0 and backup and QUOTA.match(why) and _out_of_quota(run=run):
             print("arch_store: Codex's usage limit is reached; a separate Claude reviews the edit", file=sys.stderr)
-            code, text = _claude_review(diff, Path(scratch), run=run, environ=environ,
-                                        whole=whole)
+            try:
+                whole = _diff(directory, base, tree, run=run, context=1_000_000)
+            except UnicodeDecodeError:
+                whole = ""
+            code, text = _claude_review(diff, Path(scratch), run=run, environ=environ, whole=whole) if whole else (
+                1, "the changed files cannot be read as text: not shown to the backup reviewer")
             why = text.strip().splitlines()[-1][:200] if code and text.strip() else ""
     (directory / REVIEW_FILE).write_text(text, encoding="utf-8")
     verdict, tagged = _verdict(text)
