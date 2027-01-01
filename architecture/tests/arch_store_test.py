@@ -22,7 +22,8 @@ class Recorder:
 
     def __init__(self, *, check: int = 0, commit: int = 0, review: str = "no findings", review_rc: int = 0,
                  pulled: dict[str, str] | None = None, review_err: str = "", backup: str | list[str] = "no findings",
-                 backup_rc: int = 0) -> None:
+                 backup_rc: int = 0, probe: tuple | None = None) -> None:
+        self.probe = probe
         self.calls: list[list[str]] = []
         self.check, self.commit, self.review, self.review_rc = check, commit, review, review_rc
         self.review_err, self.backup, self.backup_rc, self.shown = review_err, backup, backup_rc, []
@@ -49,12 +50,14 @@ class Recorder:
             self.check_env, self.check_cwd = env, Path(cwd).resolve()
             return subprocess.CompletedProcess(command, self.check, "", "")
         if command[0] == "codex":
+            if command[-1].startswith("Answer with") and self.probe is not None:
+                return subprocess.CompletedProcess(command, *self.probe)
             return subprocess.CompletedProcess(command, self.review_rc, self.review, self.review_err)
         if command[0] == "claude":
             self.backup_env = env
             self.shown.append(stdin)
             answer = self.backup[len(self.shown) - 1] if isinstance(self.backup, list) else self.backup
-            return subprocess.CompletedProcess(command, self.backup_rc, answer, "")
+            return subprocess.CompletedProcess(command, self.backup_rc, f"{answer}\nEND OF REVIEW\n", "")
         raise AssertionError(command)
 
     def ran(self, name: str) -> list[list[str]]:
@@ -209,6 +212,7 @@ class ArchStoreTest(unittest.TestCase):
         self.assertEqual(command[command.index("--tools") + 1], "")  # no tools
         self.assertIn("ADR-0099", run.shown[0])
         self.assertNotIn("change.diff", run.shown[0])
+        self.assertNotIn("exactly one line", run.shown[0])  # the closing line follows it
         # The subscription: no key, other address or cloud account reaches it.
         self.assertEqual(set(run.backup_env), {"HOME", "CODEX_REVIEW_STOP", "SESSION_HOOKS"})
 
@@ -235,11 +239,11 @@ class ArchStoreTest(unittest.TestCase):
                 arch_store._claude_review(f"diff --git a/x b/x\n-db://{login}@host/db\n", self.base, run=run)
                 self.assertEqual(len(run.ran("claude")), calls)
         value = "a1B2" * 6
-        for line, calls in ((f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
+        for line, calls in (("kind: Secret", 0), ('{"kind":"Secret"}', 0), ("kind:\n+# note\n-  Secret", 0), ("kind: # note\n-  Secret", 0), ("kind: !!str Secret", 0), (f"api_key:\n-  {value}", 0), ("half\rkey", 0), ("half\nkey", 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
                             ("token: the name of the key, see the runbook", 1), (f"commit {value}", 1)):
             with self.subTest(line=line[:8]):
                 run = Recorder()
-                arch_store._claude_review(f"diff --git a/x b/x\n-{line}\n", self.base, run=run)
+                arch_store._claude_review(f"diff --git a/x b/x\n@@ -1 +1 @@\n-{line}\n", self.base, run=run)
                 self.assertEqual(len(run.ran("claude")), calls)
 
     def test_the_backup_review_blocks_like_codex(self) -> None:
@@ -258,6 +262,166 @@ class ArchStoreTest(unittest.TestCase):
                 run = Recorder(review="", review_rc=1, review_err=error)
                 self.assertEqual(self.push_adr(run, env), 2)
                 self.assertEqual(run.ran("claude"), [])
+
+    def test_a_quoted_limit_is_not_codex_out_of_quota(self) -> None:
+        limit = "ERROR: You've hit your usage limit. Try again later."
+        for stderr, expected in ((limit, True), (f"\x1b[31mERROR:\x1b[0m{limit[6:]}\n", True), (f"+{limit}", False),
+                                 (f"  {limit}", False), (f"ERROR: the document says: {limit}", False),
+                                 (f"{limit}\na\nb\nc", False), ("ERROR: stream disconnected", False)):
+            with self.subTest(stderr=stderr[:30]):
+                self.assertEqual(bool(arch_store.QUOTA.match(arch_store._error_line(stderr))), expected)
+
+    def test_the_limit_is_asked_again_without_the_edit(self) -> None:
+        # The first message could be a quoted document: Codex works, or fails for another reason.
+        for probe in ((0, "ok", ""), (1, "", "ERROR: stream disconnected")):
+            with self.subTest(probe=probe):
+                self.base = self.folder()
+                run = Recorder(review="", review_rc=1, review_err=self.LIMIT, probe=probe)
+                self.assertEqual(self.push_adr(run), 2)
+                self.assertEqual(run.ran("claude"), [])
+
+    def test_an_unfinished_answer_of_the_backup_is_no_verdict(self) -> None:
+        end = "\nEND OF REVIEW\n"
+        for answer, whole in ((f"no findings{end}", True), (f"No findings.\n{end}", True), ("no findings", False), ("", False), (end, False),
+                              (f"[P1] docs/a.md: wrong{end}", True), ("Text\n- **[P2]** docs/a.md: wrong", True),
+                              (f"[P3] I could not read this part.{end}", False), (f"I could not read all.\nno findings{end}", False)):
+            with self.subTest(answer=answer):
+                self.assertEqual(arch_store._whole_verdict(answer), whole)
+        run = Recorder(review="", review_rc=1, review_err=self.LIMIT, backup="I stopped early.\n[P3] docs/a.md: nit")
+        self.assertEqual(self.push_adr(run), 2)
+        self.assertEqual(run.ran("commit"), [])
+
+    def test_no_diff_is_no_review(self) -> None:
+        run = Recorder()
+        copy = self.working_copy(run)
+        with unittest.mock.patch.object(arch_store, "_diff", return_value=""):
+            self.assertEqual(arch_store.review(copy, "HEAD", run=run, environ=self.env), 2)
+        broken = lambda command, **_: subprocess.CompletedProcess(command, 128, "part", "fatal")  # noqa: E731
+        self.assertEqual(arch_store._tree(copy, "HEAD", run=broken), "")
+
+        def half(command, **kwargs):  # only the staging fails
+            done = run(command, **kwargs)
+            return subprocess.CompletedProcess(command, 128, "", "") if "add" in command else done
+
+        self.assertEqual(arch_store._tree(copy, "HEAD", run=half), "")
+
+    def diffs(self, copy: Path) -> list[str]:
+        tree = arch_store._tree(copy, "HEAD", run=arch_store._run)
+        return [arch_store._diff(copy, "HEAD", tree, run=arch_store._run, context=n) for n in (3, 1_000_000)]
+
+    def test_a_later_answer_that_is_cut_off_keeps_what_was_found(self) -> None:
+        answers = iter(("[P1] docs/a.md: wrong\nEND OF REVIEW\n", "no fin"))
+        answer = lambda command, **_: subprocess.CompletedProcess(command, 0, next(answers), "")  # noqa: E731
+        diff = "".join(f"diff --git a/{n} b/{n}\n@@ -1 +1 @@\n-a\n+{'b' * 60}\n" for n in "xy")
+        with unittest.mock.patch.object(arch_store, "CLAUDE_PART", 120):
+            code, text = arch_store._claude_review(diff, self.base, run=answer, environ={})
+        self.assertEqual(code, 0)
+        self.assertIn("[P1] docs/a.md: wrong", text)
+
+    def test_only_the_backup_needs_the_whole_files(self) -> None:
+        for error, expected in (("", 0), (self.LIMIT, 2)):
+            self.base = self.folder()
+            run = Recorder(review="no findings" if not error else "", review_rc=1 if error else 0, review_err=error)
+            real = arch_store._diff
+
+            def diff(*args, context=3, real=real, **kwargs):
+                if context > 3:
+                    raise UnicodeDecodeError("utf-8", b"x", 0, 1, "made up")
+                return real(*args, context=context, **kwargs)
+
+            with self.subTest(error=error), unittest.mock.patch.object(arch_store, "_diff", diff):
+                self.assertEqual(self.push_adr(run), expected)
+                self.assertEqual(run.ran("claude"), [])
+
+    def test_git_output_arrives_as_it_is(self) -> None:
+        copy = self.working_copy(Recorder(pulled={"docs/a.md": "# A\n", "docs/b.md": "# B\n\nsame\n"}))
+        arch_store._run(["git", "-C", str(copy), "config", "diff.suppressBlankEmpty", "true"])
+        arch_store._run(["git", "-C", str(copy), "config", "diff.external", "true"])  # prints nothing
+        (copy / "docs/a.md").write_bytes("# A\n\nkind:\r  Secret ก\n".encode())
+        diff, whole = self.diffs(copy)
+        self.assertIn("+kind:\r  Secret ก\n", diff)
+        self.assertTrue(arch_store._leaks(whole, run=Recorder()))
+        arch_store._run(["git", "-C", str(copy), "add", "-A"])
+        arch_store._run(["git", "-C", str(copy), "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "x"])
+        (copy / "docs/a.md").write_text("# A\n\nkind: note\n", encoding="utf-8")
+        (copy / "docs/b.md").write_text("# B\n\nsame\nmore\n", encoding="utf-8")
+        whole = self.diffs(copy)[1]
+        b_only = "".join(part for path, part in arch_store._sections(whole) if path == "docs/b.md")
+        self.assertIn("\n \n same\n", b_only)
+        self.assertTrue(arch_store._leaks("--- a\n+++ b\n", run=Recorder()))  # no file was recognised
+        self.assertFalse(arch_store._leaks(b_only, run=Recorder()))  # an empty line is no reason to stop
+        self.assertEqual(arch_store._run(["cat"], capture=True, stdin="ก\r\n").stdout, "ก\r\n")
+
+    def test_line_ends_of_windows_are_no_reason_to_stop(self) -> None:
+        diff = "diff --git a/x b/x\n@@ -1 +1 @@\n-a\r\n+b\r\n"
+        self.assertFalse(arch_store._leaks(diff, run=Recorder()))
+        self.assertTrue(arch_store._leaks(diff.replace("b\r", "b\rc\r"), run=Recorder()))
+
+    def test_a_binary_file_shows_nothing_and_does_not_stop_the_rest(self) -> None:
+        picture = "diff --git a/p.xlsx b/p.xlsx\nindex 1..2 100644\nBinary files a/p.xlsx and b/p.xlsx differ\n"
+        self.assertFalse(arch_store._leaks(picture, run=Recorder()))
+        self.assertTrue(arch_store._leaks(picture + "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+kind: Secret\n", run=Recorder()))
+
+    def test_output_that_is_not_utf8_stops(self) -> None:
+        with self.assertRaises(UnicodeDecodeError):
+            arch_store._run(["printf", "\\377"], capture=True)
+
+    def test_the_caller_cannot_shorten_the_whole_diff(self) -> None:
+        copy = self.working_copy(Recorder(pulled={"docs/a.md": "first\n" + "#\n" * 30 + "last\n"}))
+        (copy / "docs/a.md").write_text("first\n" + "#\n" * 30 + "new\n", encoding="utf-8")
+        with unittest.mock.patch.dict(arch_store.os.environ, {"GIT_DIFF_OPTS": "-u1"}):
+            self.assertIn("\n first\n", self.diffs(copy)[1])
+
+    def test_the_closing_line_is_not_kept(self) -> None:
+        answer = lambda command, **_: subprocess.CompletedProcess(command, 0, "No findings.\nEnd of Review.\n", "")  # noqa: E731
+        diff = "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertEqual(arch_store._claude_review(diff, self.base, run=answer, environ={}), (0, "No findings."))
+
+    def test_a_value_far_from_its_kind_is_not_shown(self) -> None:
+        run = Recorder(review="", review_rc=1, review_err=self.LIMIT,
+                       pulled={"docs/s.yaml": "kind: Secret\n" + "#\n" * 20 + "data: old\n", "docs/b.md": "# B\n"})
+        copy = self.working_copy(run)
+        text = (copy / "docs/s.yaml").read_text(encoding="utf-8")
+        (copy / "docs/s.yaml").write_text(text.replace("old", "new"), encoding="utf-8")
+        adr = copy / "docs/architecture/decisions/ADR-0099.md"
+        adr.parent.mkdir(parents=True)
+        adr.write_text("# ADR\n", encoding="utf-8")
+        self.assertEqual(arch_store.push(copy, run=run, environ=self.env), 2)
+        self.assertEqual(run.ran("claude"), [])
+
+    def test_a_path_is_named_whole(self) -> None:
+        diff = ("diff --git a/docs/old b/target.md b/docs/old b/target.md\ndeleted file mode 100644\n@@ -1 +0,0 @@\n-x\n"
+                "diff --git a/docs/y.md b/docs/y.md\n@@ -1 +1 @@\n-x\n+deleted file mode\n")
+        self.assertEqual([path for path, _ in arch_store._sections(diff)], ["docs/old b/target.md", "docs/y.md"])
+        quoted = 'diff --git "a/docs/\\"คู่\\"\\303\\251.md" "b/docs/\\"คู่\\"\\303\\251.md"\n@@ -1 +1 @@\n-x\n+y\n'
+        self.assertEqual(arch_store._sections(quoted)[0][0], 'docs/"คู่"é.md')
+
+    def test_a_thai_path_is_named_as_it_is(self) -> None:
+        run = Recorder(review="", review_rc=1, review_err=self.LIMIT)
+        copy = self.working_copy(run)
+        for name in ("docs/คู่มือ.md", "docs/architecture/decisions/ADR-0099.md"):
+            (copy / name).parent.mkdir(parents=True, exist_ok=True)
+            (copy / name).write_text("line\n", encoding="utf-8")
+        with unittest.mock.patch.object(arch_store, "CLAUDE_PART", 250):
+            self.assertEqual(arch_store.push(copy, run=run, environ=self.env), 0)
+        self.assertIn("changed: docs/คู่มือ.md\n", run.shown[0])
+
+    def test_gitleaks_sees_each_file_under_its_own_name(self) -> None:
+        seen = {}
+
+        def scan(command, **_):
+            root = Path(command[-1])
+            seen.update({str(f.relative_to(root)): f.read_text() for f in root.rglob("*") if f.is_file()})
+            return subprocess.CompletedProcess(command, 1, "", "")
+
+        diff = "diff --git a/k8s/app.yaml b/k8s/app.yaml\n--- a/k8s/app.yaml\n+++ b/k8s/app.yaml\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n"
+        diff += "diff --git a/k8s b/k8s\ndeleted file mode 100644\n--- a/k8s\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\fab\u2028cd\n\\ No newline at end of file\n"
+        with unittest.mock.patch.object(arch_store, "_run", scan), \
+                unittest.mock.patch.object(arch_store.shutil, "which", lambda name: name):
+            self.assertTrue(arch_store._leaks(diff, run=arch_store._run))
+        self.assertEqual(seen, {"0/old/k8s/app.yaml": "same\nold\n", "0/new/k8s/app.yaml": "same\nnew\n",
+                                "1/old/k8s": "x\fab\u2028cd\n", "1/new/k8s": "",
+                                "names.txt": "k8s/app.yaml\nk8s", "change.diff": diff})
 
     def test_a_large_diff_is_shown_in_parts_and_whole(self) -> None:
         files = [f"diff --git a/{n} b/{n}\n" + "".join(f"+{n} {i}\n" for i in range(40)) for n in ("x", "y", "z")]
