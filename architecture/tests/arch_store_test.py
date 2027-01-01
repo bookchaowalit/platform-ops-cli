@@ -22,7 +22,8 @@ class Recorder:
 
     def __init__(self, *, check: int = 0, commit: int = 0, review: str = "no findings", review_rc: int = 0,
                  pulled: dict[str, str] | None = None, review_err: str = "", backup: str | list[str] = "no findings",
-                 backup_rc: int = 0) -> None:
+                 backup_rc: int = 0, probe: tuple | None = None) -> None:
+        self.probe = probe
         self.calls: list[list[str]] = []
         self.check, self.commit, self.review, self.review_rc = check, commit, review, review_rc
         self.review_err, self.backup, self.backup_rc, self.shown = review_err, backup, backup_rc, []
@@ -49,12 +50,14 @@ class Recorder:
             self.check_env, self.check_cwd = env, Path(cwd).resolve()
             return subprocess.CompletedProcess(command, self.check, "", "")
         if command[0] == "codex":
+            if command[-1].startswith("Answer with") and self.probe is not None:
+                return subprocess.CompletedProcess(command, *self.probe)
             return subprocess.CompletedProcess(command, self.review_rc, self.review, self.review_err)
         if command[0] == "claude":
             self.backup_env = env
             self.shown.append(stdin)
             answer = self.backup[len(self.shown) - 1] if isinstance(self.backup, list) else self.backup
-            return subprocess.CompletedProcess(command, self.backup_rc, answer, "")
+            return subprocess.CompletedProcess(command, self.backup_rc, f"{answer}\nEND OF REVIEW\n", "")
         raise AssertionError(command)
 
     def ran(self, name: str) -> list[list[str]]:
@@ -267,13 +270,24 @@ class ArchStoreTest(unittest.TestCase):
             with self.subTest(stderr=stderr[:30]):
                 self.assertEqual(bool(arch_store.QUOTA.match(arch_store._error_line(stderr))), expected)
 
+    def test_the_limit_is_asked_again_without_the_edit(self) -> None:
+        # The first message could be a quoted document: Codex works, or fails for another reason.
+        for probe in ((0, "ok", ""), (1, "", "ERROR: stream disconnected")):
+            with self.subTest(probe=probe):
+                self.base = self.folder()
+                run = Recorder(review="", review_rc=1, review_err=self.LIMIT, probe=probe)
+                self.assertEqual(self.push_adr(run), 2)
+                self.assertEqual(run.ran("claude"), [])
+
     def test_an_unfinished_answer_of_the_backup_is_no_verdict(self) -> None:
         for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: a small nit", True), ("[P3]", False), ("[P4] docs/a.md: a small nit", False), ("[P3] docs/a.md \u2014 fix typo", True), ("[P3] docs/a.md: typo", True), ("[P3] docs/a.md:", False), ("- no findings", False),
                               ("- [P3] docs/a.md: a small nit\n- [P3] docs/b.md: a small nit", True), ("Text\n[P1] docs/a.md: wrong", True),
                               ("I could not read all of it.\n[P3] docs/a.md: nit", False), ("", False),
                               ("I could not read all of it.\nno findings", False)):
             with self.subTest(answer=answer):
-                self.assertEqual(arch_store._whole_verdict(answer), whole)
+                self.assertEqual(arch_store._whole_verdict(f"{answer}\nEND OF REVIEW\n"), whole)
+                if "[P1]" not in answer:  # cut off
+                    self.assertFalse(arch_store._whole_verdict(answer))
         run = Recorder(review="", review_rc=1, review_err=self.LIMIT, backup="I stopped early.\n[P3] docs/a.md: nit")
         self.assertEqual(self.push_adr(run), 2)
         self.assertEqual(run.ran("commit"), [])
@@ -308,6 +322,7 @@ class ArchStoreTest(unittest.TestCase):
         with unittest.mock.patch.object(arch_store, "_run", scan), \
                 unittest.mock.patch.object(arch_store.shutil, "which", lambda name: name):
             self.assertTrue(arch_store._leaks(diff, run=arch_store._run))
+        seen = {name: text for name, text in seen.items() if not name.endswith("diff.txt")}
         self.assertEqual(seen, {"0/old/k8s/app.yaml": "same\nold", "0/new/k8s/app.yaml": "same\nnew",
                                 "1/old/k8s": "x\fab\u2028cd", "1/new/k8s": "",
                                 "names.txt": "k8s/app.yaml\nk8s"})
