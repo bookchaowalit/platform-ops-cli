@@ -238,11 +238,11 @@ class ArchStoreTest(unittest.TestCase):
                 arch_store._claude_review(f"diff --git a/x b/x\n-db://{login}@host/db\n", self.base, run=run)
                 self.assertEqual(len(run.ran("claude")), calls)
         value = "a1B2" * 6
-        for line, calls in (("kind: Secret", 0), ('{"kind":"Secret"}', 0), ("kind:\n-  Secret", 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
+        for line, calls in (("kind: Secret", 0), ('{"kind":"Secret"}', 0), ("kind:\n+# note\n-  Secret", 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
                             ("token: the name of the key, see the runbook", 1), (f"commit {value}", 1)):
             with self.subTest(line=line[:8]):
                 run = Recorder()
-                arch_store._claude_review(f"diff --git a/x b/x\n-{line}\n", self.base, run=run)
+                arch_store._claude_review(f"diff --git a/x b/x\n@@ -1 +1 @@\n-{line}\n", self.base, run=run)
                 self.assertEqual(len(run.ran("claude")), calls)
 
     def test_the_backup_review_blocks_like_codex(self) -> None:
@@ -280,18 +280,23 @@ class ArchStoreTest(unittest.TestCase):
                 self.assertEqual(run.ran("claude"), [])
 
     def test_an_unfinished_answer_of_the_backup_is_no_verdict(self) -> None:
-        for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: a small nit", True), ("[P3]", False), ("[P3] I could not read this part.", False), ("[P3] docs/z.md: unlike docs/a.md", False),
-                              ("- **[P3]** `docs/a.md`: a small nit", True), ("[P4] docs/a.md: a small nit", False), ("[P3] docs/a.md \u2014 fix typo", True), ("[P3] docs/a.md: typo", True), ("[P3] docs/a.md:", False), ("- no findings", False),
-                              ("- [P3] docs/a.md: a small nit\n- [P3] docs/b.md: a small nit", True), ("Text\n[P1] docs/a.md: wrong", True),
-                              ("I could not read all of it.\n[P3] docs/a.md: nit", False), ("", False),
-                              ("I could not read all of it.\nno findings", False)):
+        end = "\nEND OF REVIEW\n"
+        for answer, whole in ((f"no findings{end}", True), (f"No findings.\n{end}", True), ("no findings", False), ("", False), (end, False),
+                              (f"[P1] docs/a.md: wrong{end}", True), ("Text\n- **[P2]** docs/a.md: wrong", True),
+                              (f"[P3] I could not read this part.{end}", False), (f"I could not read all.\nno findings{end}", False)):
             with self.subTest(answer=answer):
-                self.assertEqual(arch_store._whole_verdict(f"{answer}\nEND OF REVIEW\n", ["docs/a.md", "docs/b.md"]), whole)
-                if "[P1]" not in answer:  # cut off
-                    self.assertFalse(arch_store._whole_verdict(answer, ["docs/a.md", "docs/b.md"]))
+                self.assertEqual(arch_store._whole_verdict(answer), whole)
         run = Recorder(review="", review_rc=1, review_err=self.LIMIT, backup="I stopped early.\n[P3] docs/a.md: nit")
         self.assertEqual(self.push_adr(run), 2)
         self.assertEqual(run.ran("commit"), [])
+
+    def test_no_diff_is_no_review(self) -> None:
+        run = Recorder()
+        copy = self.working_copy(run)
+        with unittest.mock.patch.object(arch_store, "_diff", return_value=("", "")):
+            self.assertEqual(arch_store.review(copy, "HEAD", run=run, environ=self.env), 2)
+        broken = lambda command, **_: subprocess.CompletedProcess(command, 128, "part", "fatal")  # noqa: E731
+        self.assertEqual(arch_store._diff(copy, "HEAD", run=broken), ("", ""))
 
     def test_a_value_far_from_its_kind_is_not_shown(self) -> None:
         run = Recorder(review="", review_rc=1, review_err=self.LIMIT,
