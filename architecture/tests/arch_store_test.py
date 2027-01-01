@@ -238,7 +238,7 @@ class ArchStoreTest(unittest.TestCase):
                 arch_store._claude_review(f"diff --git a/x b/x\n-db://{login}@host/db\n", self.base, run=run)
                 self.assertEqual(len(run.ran("claude")), calls)
         value = "a1B2" * 6
-        for line, calls in (("kind: Secret", 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
+        for line, calls in (("kind: Secret", 0), ('{"kind":"Secret"}', 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
                             ("token: the name of the key, see the runbook", 1), (f"commit {value}", 1)):
             with self.subTest(line=line[:8]):
                 run = Recorder()
@@ -280,17 +280,29 @@ class ArchStoreTest(unittest.TestCase):
                 self.assertEqual(run.ran("claude"), [])
 
     def test_an_unfinished_answer_of_the_backup_is_no_verdict(self) -> None:
-        for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: a small nit", True), ("[P3]", False), ("[P4] docs/a.md: a small nit", False), ("[P3] docs/a.md \u2014 fix typo", True), ("[P3] docs/a.md: typo", True), ("[P3] docs/a.md:", False), ("- no findings", False),
+        for answer, whole in (("no findings", True), ("No findings.", True), ("[P3] docs/a.md: a small nit", True), ("[P3]", False), ("[P3] I could not read this part.", False), ("[P4] docs/a.md: a small nit", False), ("[P3] docs/a.md \u2014 fix typo", True), ("[P3] docs/a.md: typo", True), ("[P3] docs/a.md:", False), ("- no findings", False),
                               ("- [P3] docs/a.md: a small nit\n- [P3] docs/b.md: a small nit", True), ("Text\n[P1] docs/a.md: wrong", True),
                               ("I could not read all of it.\n[P3] docs/a.md: nit", False), ("", False),
                               ("I could not read all of it.\nno findings", False)):
             with self.subTest(answer=answer):
-                self.assertEqual(arch_store._whole_verdict(f"{answer}\nEND OF REVIEW\n"), whole)
+                self.assertEqual(arch_store._whole_verdict(f"{answer}\nEND OF REVIEW\n", ["docs/a.md", "docs/b.md"]), whole)
                 if "[P1]" not in answer:  # cut off
-                    self.assertFalse(arch_store._whole_verdict(answer))
+                    self.assertFalse(arch_store._whole_verdict(answer, ["docs/a.md", "docs/b.md"]))
         run = Recorder(review="", review_rc=1, review_err=self.LIMIT, backup="I stopped early.\n[P3] docs/a.md: nit")
         self.assertEqual(self.push_adr(run), 2)
         self.assertEqual(run.ran("commit"), [])
+
+    def test_a_value_far_from_its_kind_is_not_shown(self) -> None:
+        run = Recorder(review="", review_rc=1, review_err=self.LIMIT,
+                       pulled={"docs/s.yaml": "kind: Secret\n" + "#\n" * 20 + "data: old\n", "docs/b.md": "# B\n"})
+        copy = self.working_copy(run)
+        text = (copy / "docs/s.yaml").read_text(encoding="utf-8")
+        (copy / "docs/s.yaml").write_text(text.replace("old", "new"), encoding="utf-8")
+        adr = copy / "docs/architecture/decisions/ADR-0099.md"
+        adr.parent.mkdir(parents=True)
+        adr.write_text("# ADR\n", encoding="utf-8")
+        self.assertEqual(arch_store.push(copy, run=run, environ=self.env), 2)
+        self.assertEqual(run.ran("claude"), [])
 
     def test_a_path_is_named_whole(self) -> None:
         diff = ("diff --git a/docs/old b/target.md b/docs/old b/target.md\ndeleted file mode 100644\n@@ -1 +0,0 @@\n-x\n"
@@ -318,13 +330,12 @@ class ArchStoreTest(unittest.TestCase):
             return subprocess.CompletedProcess(command, 1, "", "")
 
         diff = "diff --git a/k8s/app.yaml b/k8s/app.yaml\n--- a/k8s/app.yaml\n+++ b/k8s/app.yaml\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n"
-        diff += "diff --git a/k8s b/k8s\ndeleted file mode 100644\n--- a/k8s\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\fab\u2028cd\n"
+        diff += "diff --git a/k8s b/k8s\ndeleted file mode 100644\n--- a/k8s\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\fab\u2028cd\n-first\nsecond half\n"
         with unittest.mock.patch.object(arch_store, "_run", scan), \
                 unittest.mock.patch.object(arch_store.shutil, "which", lambda name: name):
             self.assertTrue(arch_store._leaks(diff, run=arch_store._run))
-        seen = {name: text for name, text in seen.items() if not name.endswith("diff.txt")}
         self.assertEqual(seen, {"0/old/k8s/app.yaml": "same\nold", "0/new/k8s/app.yaml": "same\nnew",
-                                "1/old/k8s": "x\fab\u2028cd", "1/new/k8s": "",
+                                "1/old/k8s": "x\fab\u2028cd\nfirst\nsecond half", "1/new/k8s": "second half",
                                 "names.txt": "k8s/app.yaml\nk8s"})
 
     def test_a_large_diff_is_shown_in_parts_and_whole(self) -> None:
