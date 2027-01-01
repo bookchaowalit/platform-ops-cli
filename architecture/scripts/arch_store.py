@@ -239,13 +239,12 @@ def _diff(directory: Path, base: str, *, run: Runner) -> tuple[str, str]:
     scratch = tempfile.mkdtemp(prefix="arch-index-")
     env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
     git = [*GIT, "-C", str(directory)]
-    run([*git, "read-tree", base], env=env)
-    run([*git, "add", "-A"], env=env)
+    staged = [run([*git, "read-tree", base], env=env), run([*git, "add", "-A"], env=env)]
     both = [run([*git, "-c", "core.quotepath=false", "diff", "--cached", "--no-renames", "--no-color", f"-U{context}",
                   "--src-prefix=a/", "--dst-prefix=b/", base], env=env, capture=True)
             for context in (3, 1_000_000)]
     shutil.rmtree(scratch, ignore_errors=True)
-    if any(result.returncode != 0 for result in both):
+    if any(result.returncode != 0 for result in (*staged, *both)):
         return "", ""
     return both[0].stdout or "", both[1].stdout or ""
 
@@ -265,7 +264,7 @@ TOKENS = (re.compile(r"\b(?:gl[a-z]{2,6}-|npm_|pypi-|dop_v1_|hf_|[rs]k_(?:live|t
           re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"),
           re.compile(r"(?i)(?:token|secret|passw(?:or)?d|api[_-]?key|credential)[\"'`]?\s*[:=]\s*[\"'`]?"
                      r"(?=[\w+/.-]*\d)(?=[\w+/.-]*[a-z])[\w+/-]{20,}"))
-K8S_SECRET = re.compile(r"\bkind[\"']?\s*:\s*[\"']?Secret\b")  # its values have no shape of their own
+K8S_SECRET = re.compile(r"\bkind[\"']?\s*:\s*(?:#[^\n]*\n\s*)*[\"']?Secret\b")  # its values have no shape of their own
 # A login inside an address; an example such as user:password@ or ${NAME} is none.
 LOGIN = re.compile(r"://[^\s/:@]+:(?!(?:password|passwd|pass|secret|postgres|user|example|x+|\.+|…)@)[^\s/:@<>{}$*]{4,}@", re.I)
 CLAUDE_PARTS = 8  # a larger edit waits for Codex
@@ -341,11 +340,13 @@ def _parts(diff: str, size: int) -> list[str]:
     return [*parts, now] if now else parts
 
 
-def _sides(section: str) -> tuple[str, str]:
-    """(old text, new text) of one file of a diff, without git's marks."""
-    # Only a newline ends a line for git; a line without a mark was split at a carriage return.
+def _sides(section: str) -> tuple[str, str] | None:
+    """(old text, new text) of one file of a diff, without git's marks. None when a line has no mark: it was split at a
+    carriage return, and nobody can say which side the rest belongs to."""
     body = section.partition("\n@@")[2].removesuffix("\n").split("\n")[1:]
-    old, new = ("\n".join(x[1:] if x[:1] in ("+", "-", " ") else x for x in body if not x.startswith((other, "@@", "\\")))
+    if any(x[:1] not in ("+", "-", " ", "@", "\\") for x in body):
+        return None
+    old, new = ("\n".join(x[1:] for x in body if not x.startswith((other, "@@", "\\")))
                 for other in ("+", "-"))
     return old, new
 
@@ -357,8 +358,11 @@ def _leaks(diff: str, *, run: Runner) -> bool:
     gitleaks = shutil.which("gitleaks") if run is _run else None
     with tempfile.TemporaryDirectory(prefix="arch-leaks-") as folder:
         for number, (path, section) in enumerate(_sections(diff)):  # a file may become a folder: each has its own place
-            for side, text in zip(("old", "new"), _sides(section), strict=True):
-                if K8S_SECRET.search(text) or ".." in Path(path).parts or Path(path).is_absolute():
+            texts = _sides(section)
+            if texts is None:
+                return True
+            for side, text in zip(("old", "new"), texts, strict=True):
+                if "\r" in text or K8S_SECRET.search(text) or ".." in Path(path).parts or Path(path).is_absolute():
                     return True
                 target = Path(folder, str(number), side, path)
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -394,7 +398,7 @@ def _claude_review(diff: str, scratch: Path, *, run: Runner, environ=os.environ,
                      cwd=scratch, env=env, capture=True,
                      stdin=f"{CLAUDE_PROMPT}\n\n{listed}\n\nPart {number} of {len(parts)}:\n\n{part}")
         text = result.stdout or ""
-        answers.append(text.strip().removesuffix("END OF REVIEW").strip())
+        answers.append(re.sub(r"(?i)\s*end of review\.?\s*$", "", text).strip())
         if result.returncode != 0 or not _whole_verdict(text):  # one part without a verdict: the edit has none
             said = (result.stderr or "").strip().splitlines()[-1:]  # a start that failed is told only there
             return result.returncode or 1, "\n".join([*answers, *said])

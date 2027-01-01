@@ -238,7 +238,7 @@ class ArchStoreTest(unittest.TestCase):
                 arch_store._claude_review(f"diff --git a/x b/x\n-db://{login}@host/db\n", self.base, run=run)
                 self.assertEqual(len(run.ran("claude")), calls)
         value = "a1B2" * 6
-        for line, calls in (("kind: Secret", 0), ('{"kind":"Secret"}', 0), ("kind:\n+# note\n-  Secret", 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
+        for line, calls in (("kind: Secret", 0), ('{"kind":"Secret"}', 0), ("kind:\n+# note\n-  Secret", 0), ("kind: # note\n-  Secret", 0), ("half\rkey", 0), ("half\nkey", 0), (f"glpat-{value}", 0), (f"npm_{value}", 0), (f"api_key: {value}", 0), (f'"token"="{value}"', 0),
                             ("token: the name of the key, see the runbook", 1), (f"commit {value}", 1)):
             with self.subTest(line=line[:8]):
                 run = Recorder()
@@ -298,6 +298,17 @@ class ArchStoreTest(unittest.TestCase):
         broken = lambda command, **_: subprocess.CompletedProcess(command, 128, "part", "fatal")  # noqa: E731
         self.assertEqual(arch_store._diff(copy, "HEAD", run=broken), ("", ""))
 
+        def half(command, **kwargs):  # only the staging fails
+            done = run(command, **kwargs)
+            return subprocess.CompletedProcess(command, 128, "", "") if "add" in command else done
+
+        self.assertEqual(arch_store._diff(copy, "HEAD", run=half), ("", ""))
+
+    def test_the_closing_line_is_not_kept(self) -> None:
+        answer = lambda command, **_: subprocess.CompletedProcess(command, 0, "No findings.\nEnd of Review.\n", "")  # noqa: E731
+        diff = "diff --git a/x b/x\n@@ -1 +1 @@\n-a\n+b\n"
+        self.assertEqual(arch_store._claude_review(diff, self.base, run=answer, environ={}), (0, "No findings."))
+
     def test_a_value_far_from_its_kind_is_not_shown(self) -> None:
         run = Recorder(review="", review_rc=1, review_err=self.LIMIT,
                        pulled={"docs/s.yaml": "kind: Secret\n" + "#\n" * 20 + "data: old\n", "docs/b.md": "# B\n"})
@@ -336,12 +347,12 @@ class ArchStoreTest(unittest.TestCase):
             return subprocess.CompletedProcess(command, 1, "", "")
 
         diff = "diff --git a/k8s/app.yaml b/k8s/app.yaml\n--- a/k8s/app.yaml\n+++ b/k8s/app.yaml\n@@ -1,2 +1,2 @@\n same\n-old\n+new\n"
-        diff += "diff --git a/k8s b/k8s\ndeleted file mode 100644\n--- a/k8s\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\fab\u2028cd\n-first\nsecond half\n\\ No newline at end of file\n"
+        diff += "diff --git a/k8s b/k8s\ndeleted file mode 100644\n--- a/k8s\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\fab\u2028cd\n\\ No newline at end of file\n"
         with unittest.mock.patch.object(arch_store, "_run", scan), \
                 unittest.mock.patch.object(arch_store.shutil, "which", lambda name: name):
             self.assertTrue(arch_store._leaks(diff, run=arch_store._run))
         self.assertEqual(seen, {"0/old/k8s/app.yaml": "same\nold", "0/new/k8s/app.yaml": "same\nnew",
-                                "1/old/k8s": "x\fab\u2028cd\nfirst\nsecond half", "1/new/k8s": "second half",
+                                "1/old/k8s": "x\fab\u2028cd", "1/new/k8s": "",
                                 "names.txt": "k8s/app.yaml\nk8s"})
 
     def test_a_large_diff_is_shown_in_parts_and_whole(self) -> None:
